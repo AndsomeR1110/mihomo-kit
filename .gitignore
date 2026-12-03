@@ -1,6 +1,11 @@
 # 敏感文件：只保留模板
 config/private/*.yaml
+config/private/subscription.txt
+config/private/*.txt
 !config/private/*.example.yaml
+
+# 诊断报告（避免误提交）
+doctor-report-*.txt
 
 # 运行时生成
 config/ruleset/

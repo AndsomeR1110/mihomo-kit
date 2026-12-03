@@ -23,6 +23,7 @@ function DocWarn([string]$Text) { Doc ("  [注意] $Text") }
 function DocFail([string]$Text) { Doc ("  [失败] $Text") }
 
 $notes = @()   # 结尾的结论提示
+$exitCode = 1
 
 try {
     DocTitle "mihomo-kit 诊断报告"
@@ -31,8 +32,8 @@ try {
     Doc ("套件版本：$(Get-KitVersion)")
     if (Test-SubscriptionMode) {
         $u = Get-SubscriptionUrl
-        # 报告里不泄露 token：只显示到路径前缀
-        $uMasked = $u -replace '(/u/[^/]{6}).*', '$1…'
+        # 报告里不泄露 token / 查询参数 / Basic Auth
+        $uMasked = Protect-SecretUrl $u
         Doc ("节点来源：在线订阅（$uMasked）")
     } else {
         Doc '节点来源：本地文件 config\private\nodes.yaml'
@@ -49,8 +50,9 @@ try {
         if ($svc.Status -ne 'Running') { $notes += '服务未在运行：双击 start.cmd 启动；若网页全挂先看下面「系统代理」一节' }
     }
 
+    $ctrlPort = Get-ApiPort
     DocTitle '端口监听'
-    foreach ($p in @((Get-MixedPort), 9097)) {
+    foreach ($p in @((Get-MixedPort), $ctrlPort)) {
         $listen = Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue
         if ($listen) { DocOk "端口 $p 在监听" } else { DocWarn "端口 $p 没有监听（服务没跑或端口被改）" }
     }
@@ -64,7 +66,7 @@ try {
     try {
         $v = Invoke-Api '/version'
         if ($v.version) { DocOk "API 正常，内核 $($v.version)"; $apiOk = $true }
-    } catch { DocFail '内核 API 无响应（面板也会连不上；注意本套件面板端口是 9097，不是 9090）' }
+    } catch { DocFail "内核 API 无响应（面板也会连不上；注意本套件面板端口是 $ctrlPort，不是 9090）" }
     if ($apiOk) {
         foreach ($g in @('默认出口', '香港组', '美国组')) {
             try {
@@ -78,14 +80,16 @@ try {
         }
         try {
             $p = Invoke-Api '/providers/proxies/nodes'
+            $proxyList = @()
+            if ($null -ne $p -and $null -ne $p.proxies) { $proxyList = @($p.proxies) }
             $alive = 0
-            foreach ($n in $p.proxies) {
+            foreach ($n in $proxyList) {
                 $last = $n.history | Select-Object -Last 1
                 $delay = 0; if ($last) { $delay = $last.delay }
                 if ($delay -gt 0) { $alive++ }
                 Doc ("  节点 {0,-22} {1,5} ms" -f $n.name, $delay)
             }
-            Doc ("  可用节点：{0}/{1}" -f $alive, @($p.proxies).Count)
+            Doc ("  可用节点：{0}/{1}" -f $alive, $proxyList.Count)
             if ($alive -eq 0) { $notes += '所有节点延迟为 0（全部不通）：订阅/节点问题，把本报告发给分享者' }
         } catch { DocWarn '读取节点列表失败' }
     }
@@ -105,6 +109,7 @@ try {
     DocTitle 'TLS 连通对照（国内大站）'
     # 经验：校园网出口的上网行为管理偶发把 443 握手掐断（baidu 正常而 qq/zhihu 瞬断）。
     # 这里各测一次，失败集合若与网络路径无关，说明是网络侧问题，不是套件问题。
+    $tlsBad = $false
     foreach ($site in @('https://www.baidu.com', 'https://www.qq.com', 'https://www.taobao.com')) {
         $r = Invoke-Probe -Url $site
         if ($r.Code -match '^[23]') { DocOk "$site HTTP $($r.Code)" }
@@ -129,12 +134,12 @@ try {
     if ($tun) { DocOk ("TUN 网卡存在（{0}）" -f $tun.Status) }
     else { DocWarn 'TUN 网卡 Mihomo 不存在（服务没跑，或 TUN 创建失败——看内核日志）' }
 
-    DocTitle '最近内核日志（error/warn/fatal）'
+    DocTitle '最近内核日志（error/warn/fatal，已脱敏）'
     $f = Get-LatestCoreLog
     if ($f) {
         $bad = Get-Content -Path $f.FullName -Tail 300 -Encoding UTF8 -ErrorAction SilentlyContinue |
             Where-Object { $_ -match '\b(error|warn|fatal|warning)\b' } | Select-Object -Last 12
-        if ($bad) { $bad | ForEach-Object { Doc ("  $_") } }
+        if ($bad) { $bad | ForEach-Object { Doc ("  " + (Protect-LogLine $_)) } }
         else { DocOk "（最近 300 行没有 error/warn）" }
     } else { DocWarn '没有内核日志文件' }
 
@@ -150,12 +155,14 @@ try {
     Write-Host ''
     Write-Ok "报告已保存：$report"
     Write-Info '出问题时把这份报告发给分享者（或贴给你的 AI 助手）即可远程排障'
+    $exitCode = 0
 }
 catch {
     Write-Fail $_.Exception.Message
-    try { [IO.File]::WriteAllText($report, ($lines -join "`r`n") + "`r`n`r`n[诊断中断] $($_.Exception.Message)", (New-Object Text.UTF8Encoding($true))) } catch { }
+    try { [IO.File]::WriteAllText($report, ($lines -join "`r`n") + "`r`n`r`n[诊断中断] $(Protect-LogLine $_.Exception.Message)", (New-Object Text.UTF8Encoding($true))) } catch { }
 }
 finally {
     Stop-RunLog
     if (-not $NoPause) { Write-Host ''; Read-Host '按回车键关闭窗口' | Out-Null }
 }
+exit $exitCode

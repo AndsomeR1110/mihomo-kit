@@ -13,7 +13,7 @@ $ZipUrl = "https://github.com/$Repo/archive/refs/heads/main.zip"
 function Get-RemoteVersion {
     # 先按系统路由拉（内核在跑时经 TUN 可达 GitHub），失败再走 gh-proxy 镜像（国内直连可用的镜像）
     foreach ($u in @($RawVer, ('https://gh-proxy.com/' + $RawVer))) {
-        $r = Invoke-Native 'curl.exe' @('-sL', '--max-time', '20', $u)
+        $r = Invoke-Native 'curl.exe' @('-sSL', '--fail', '--max-time', '20', $u)
         $v = ($r.Output -join '').Trim()
         if ($r.ExitCode -eq 0 -and $v -match '^[0-9]+\.[0-9]+\.[0-9]+') { return $v }
     }
@@ -21,13 +21,22 @@ function Get-RemoteVersion {
 }
 
 function Save-RemoteZip([string]$Dest) {
+    $part = "$Dest.part"
     foreach ($u in @($ZipUrl, ('https://gh-proxy.com/' + $ZipUrl))) {
-        $r = Invoke-Native 'curl.exe' @('-sL', '--max-time', '180', '-o', $Dest, $u)
-        if ($r.ExitCode -eq 0 -and (Test-Path $Dest) -and (Get-Item $Dest).Length -gt 10KB) { return $true }
+        if (Test-Path $part) { Remove-Item $part -Force -ErrorAction SilentlyContinue }
+        $r = Invoke-Native 'curl.exe' @('-sSL', '--fail', '--max-time', '180', '-o', $part, $u)
+        if ($r.ExitCode -eq 0 -and (Test-Path $part) -and (Get-Item $part).Length -gt 10KB) {
+            Move-Item -Path $part -Destination $Dest -Force
+            return $true
+        }
+        if (Test-Path $part) { Remove-Item $part -Force -ErrorAction SilentlyContinue }
     }
     return $false
 }
 
+$exitCode = 1
+$zip = $null
+$stage = $null
 try {
     $cur = Get-KitVersion
     Write-Title "当前版本：$cur"
@@ -35,20 +44,28 @@ try {
     if (-not $remote) { throw '拿不到 GitHub 上的最新版本（网络不通？）。稍后再试，或向分享者要升级包' }
     Write-Info "最新版本：$remote"
 
-    if ($remote -eq $cur) {
+    $cmp = Compare-KitVersion $cur $remote
+    if ($cmp -eq 0) {
         Write-Ok '已是最新，无需升级'
+        $exitCode = 0
+    }
+    elseif ($null -ne $cmp -and $cmp -gt 0) {
+        Write-Warn2 "本地版本（$cur）高于远端版本（$remote），已跳过以避免降级"
+        $exitCode = 0
     }
     else {
         if ($CheckOnly) {
             Write-Warn2 '-CheckOnly：发现新版本，本次只提示不升级（去掉参数再跑一次即真正升级）'
+            $exitCode = 0
         }
         else {
             Write-Title "升级 $cur → $remote"
-            $zip = Join-Path $env:TEMP "mihomo-kit-update-$remote.zip"
+            $guid = [guid]::NewGuid().ToString('N')
+            $zip = Join-Path $env:TEMP "mihomo-kit-update-$remote-$guid.zip"
             if (-not (Save-RemoteZip $zip)) { throw '升级包下载失败（GitHub 与镜像都不通）。稍后再试，或向分享者要升级包' }
             Write-Ok '升级包已下载'
 
-            $stage = Join-Path $env:TEMP "mihomo-kit-update-stage-$remote"
+            $stage = Join-Path $env:TEMP "mihomo-kit-update-stage-$remote-$guid"
             if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
             Expand-Archive -Path $zip -DestinationPath $stage -Force
             $src = Join-Path $stage 'mihomo-kit-main'
@@ -57,13 +74,13 @@ try {
             # 只覆盖白名单（脚本/文档/启动器/图标），config、bin、logs、backup、tray 一律不动
             $copied = 0
             foreach ($f in (Get-ChildItem -Path $src -File)) {
-                if ($f.Name -eq '.gitignore') { continue }
+                if (-not (Test-UpdateRootFileAllowed $f.Name)) { continue }
                 Copy-Item $f.FullName (Join-Path $Root $f.Name) -Force
                 $copied++
             }
             $newScripts = Join-Path $src 'scripts'
             if (Test-Path $newScripts) {
-                foreach ($f in (Get-ChildItem -Path $newScripts -File)) {
+                foreach ($f in (Get-ChildItem -Path $newScripts -File -Filter '*.ps1')) {
                     Copy-Item $f.FullName (Join-Path $PSScriptRoot $f.Name) -Force
                     $copied++
                 }
@@ -75,10 +92,14 @@ try {
             else { Write-Warn2 "版本文件读出来是 $cur2，与预期 $remote 不一致，请截图本窗口发给分享者" }
 
             Write-Info '一般无需重启内核。若变更说明里提到配置结构变化：test-config.cmd → apply-config.cmd'
-            Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
-            Remove-Item $zip -Force -ErrorAction SilentlyContinue
+            $exitCode = 0
         }
     }
 }
 catch { Write-Fail $_.Exception.Message }
-finally { Wait-Close -NoPause:$NoPause }
+finally {
+    if ($stage) { Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue }
+    if ($zip)   { Remove-Item $zip -Force -ErrorAction SilentlyContinue }
+    Wait-Close -NoPause:$NoPause
+}
+exit $exitCode
