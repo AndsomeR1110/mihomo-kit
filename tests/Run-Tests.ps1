@@ -170,7 +170,7 @@ Invoke-Test 'ConvertFrom-YamlScalar & Get-ConfigValueFromText handle quotes and 
     Assert-Equal (Get-ConfigValueFromText $sample 'missing-key' 'default-val') 'default-val'
 }
 
-Invoke-Test 'ConvertTo-ApiEndpointInfo normalizes :port, 0.0.0.0:port, [::]:port, and scheme' {
+Invoke-Test 'ConvertTo-ApiEndpointInfo normalizes hosts/IPv6 and rejects invalid host chars or out-of-range ports' {
     $e1 = ConvertTo-ApiEndpointInfo '127.0.0.1:9097'
     Assert-Equal $e1.Host '127.0.0.1'; Assert-Equal $e1.Port 9097; Assert-Equal $e1.Base 'http://127.0.0.1:9097'
 
@@ -185,13 +185,30 @@ Invoke-Test 'ConvertTo-ApiEndpointInfo normalizes :port, 0.0.0.0:port, [::]:port
 
     $e5 = ConvertTo-ApiEndpointInfo 'http://localhost:9101/'
     Assert-Equal $e5.Host 'localhost'; Assert-Equal $e5.Port 9101; Assert-Equal $e5.Base 'http://localhost:9101'
+
+    $e6 = ConvertTo-ApiEndpointInfo '[::1]:9102'
+    Assert-Equal $e6.Host '[::1]'; Assert-Equal $e6.Port 9102; Assert-Equal $e6.Base 'http://[::1]:9102'
+
+    Assert-Throws { [void](ConvertTo-ApiEndpointInfo '127.0.0.1" --arg:9097') } 'Quote/space injection in host must throw'
+    Assert-Throws { [void](ConvertTo-ApiEndpointInfo '127.0.0.1:99999') } 'Port > 65535 must throw'
+    Assert-Throws { [void](ConvertTo-ApiEndpointInfo ':0') } 'Port 0 must throw'
+    Assert-Throws { [void](ConvertTo-ApiEndpointInfo '127.0.0.1:9097/evil') } 'Path inside controller must throw'
 }
 
-Invoke-Test 'Get-PanelUrl escapes secret and rejects empty or __API_SECRET__ placeholder' {
+Invoke-Test 'Get-PanelUrl escapes secret, handles IPv6 cleanly, and rejects invalid host/port/placeholder' {
     $u = Get-PanelUrl -ApiHost '127.0.0.1' -ApiPort 9098 -Secret 'a+b&c=d#e%f'
     Assert-Equal $u 'http://127.0.0.1:9098/ui/?hostname=127.0.0.1&port=9098&secret=a%2Bb%26c%3Dd%23e%25f'
+
+    $u6 = Get-PanelUrl -ApiHost '[::1]' -ApiPort 9098 -Secret 's1'
+    Assert-Equal $u6 'http://[::1]:9098/ui/?hostname=%3A%3A1&port=9098&secret=s1'
+
+    $u6Bare = Get-PanelUrl -ApiHost '::1' -ApiPort 9098 -Secret 's1'
+    Assert-Equal $u6Bare 'http://[::1]:9098/ui/?hostname=%3A%3A1&port=9098&secret=s1'
+
     Assert-Throws { [void](Get-PanelUrl -ApiHost '127.0.0.1' -ApiPort 9097 -Secret '') } 'Empty secret should throw'
     Assert-Throws { [void](Get-PanelUrl -ApiHost '127.0.0.1' -ApiPort 9097 -Secret '__API_SECRET__') } 'Placeholder secret should throw'
+    Assert-Throws { [void](Get-PanelUrl -ApiHost '127.0.0.1" --evil' -ApiPort 9097 -Secret 'ok') } 'Unsafe host should throw'
+    Assert-Throws { [void](Get-PanelUrl -ApiHost '127.0.0.1' -ApiPort 70000 -Secret 'ok') } 'Out-of-range port should throw'
 }
 
 Invoke-Test 'ConvertFrom-SubscriptionFileText validates single-line URLs and rejects multi-line injection' {
@@ -203,18 +220,25 @@ Invoke-Test 'ConvertFrom-SubscriptionFileText validates single-line URLs and rej
     Assert-True ($null -eq (ConvertFrom-SubscriptionFileText "   ")) 'Blank text must be rejected'
 }
 
-Invoke-Test 'Get-SubscriptionNodeNamesFromText parses block/flow proxies and ignores proxy-groups' {
+Invoke-Test 'Get-SubscriptionNodeNamesFromText parses block/flow/JSON/nested proxies and ignores proxy-groups' {
     $subYaml = @(
         'proxies:'
         '  - name: HK-Reality   # primary hk'
         '    type: vless'
-        '  - name: "US-Hy2 # fast"'
+        '  - "name": "US-Hy2 # fast"'
         '    type: hysteria2'
         '  - type: ss'
-        "    name: 'HK-Alt'"
+        "    'name': 'HK-Alt'"
+        '  - reality-opts:'
+        '      public-key: abc'
+        '      short-id: 1234'
+        '    name: HK-AfterNested'
         '  - {name: "US-Flow, 1", type: vless, server: 1.2.3.4}'
         "  - { type: trojan, name: 'JP-Flow # test', port: 443 }"
         '  - {name: SG-Plain, type: ss}'
+        '  - {"name": "HK-JsonKey", "type": "vless", "server": "1.2.3.4"}'
+        "  - {'name': 'US-SingleKey', 'type': 'hysteria2'}"
+        '  - {type: vless, opts: { name: INNER, nested: [1, 2] }, name: HK-OUTER}'
         ''
         'proxy-groups:'
         '  - name: 默认出口'
@@ -226,18 +250,23 @@ Invoke-Test 'Get-SubscriptionNodeNamesFromText parses block/flow proxies and ign
     ) -join "`n"
 
     $names = Get-SubscriptionNodeNamesFromText $subYaml
-    Assert-Equal $names.Count 6 ("Expected 6 proxy names, got: $($names -join ', ')")
+    Assert-Equal $names.Count 10 ("Expected 10 proxy names, got: $($names -join ', ')")
     Assert-Equal $names[0] 'HK-Reality'
     Assert-Equal $names[1] 'US-Hy2 # fast'
     Assert-Equal $names[2] 'HK-Alt'
-    Assert-Equal $names[3] 'US-Flow, 1'
-    Assert-Equal $names[4] 'JP-Flow # test'
-    Assert-Equal $names[5] 'SG-Plain'
+    Assert-Equal $names[3] 'HK-AfterNested'
+    Assert-Equal $names[4] 'US-Flow, 1'
+    Assert-Equal $names[5] 'JP-Flow # test'
+    Assert-Equal $names[6] 'SG-Plain'
+    Assert-Equal $names[7] 'HK-JsonKey'
+    Assert-Equal $names[8] 'US-SingleKey'
+    Assert-Equal $names[9] 'HK-OUTER'
+    Assert-True ($names -notcontains 'INNER') 'Must not pick nested mapping name over top-level name'
     Assert-True ($names -notcontains '默认出口') 'Must not include proxy-groups names'
     Assert-True ($names -notcontains '香港组') 'Must not include proxy-groups names'
 }
 
-Invoke-Test 'Set-SubscriptionProviderInConfigText updates ONLY nodes provider, preserves LF and rule-providers, escapes $, and toggles filters reversibly' {
+Invoke-Test 'Set-SubscriptionProviderInConfigText updates ONLY nodes provider, preserves LF/rule-providers, handles case-sensitive filters and multi-line use:' {
     $origCfg = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.yaml'), [Text.Encoding]::UTF8)
 
     # First import: file -> http
@@ -264,6 +293,12 @@ Invoke-Test 'Set-SubscriptionProviderInConfigText updates ONLY nodes provider, p
     $r3 = Set-SubscriptionProviderInConfigText -ConfigText $r2.Text -Url $url2 -NodeNames $null
     Assert-Equal $r3.Status 'already'
 
+    # Lowercase hk-/us- names DO NOT match case-sensitive Go regex ^HK-/^US- -> filters must be removed!
+    $rLower = Set-SubscriptionProviderInConfigText -ConfigText $r2.Text -Url $url2 -NodeNames @('hk-1', 'us-1')
+    Assert-Equal $rLower.Status 'updated'
+    Assert-True (-not $rLower.Text.Contains('    filter: "^HK-"')) 'Lowercase hk- must not keep case-sensitive ^HK- filter'
+    Assert-True (-not $rLower.Text.Contains('    filter: "^US-"')) 'Lowercase us- must not keep case-sensitive ^US- filter'
+
     # US-only subscription: drops HK filter (prevents empty 香港组 -> REJECT) while keeping US filter
     $rUsOnly = Set-SubscriptionProviderInConfigText -ConfigText $r2.Text -Url $url2 -NodeNames @('US-1', 'US-2')
     Assert-Equal $rUsOnly.Status 'updated'
@@ -284,6 +319,12 @@ Invoke-Test 'Set-SubscriptionProviderInConfigText updates ONLY nodes provider, p
     Assert-True ($rRestored.Text.Contains('    filter: "^HK-"')) 'HK filter must be restored'
     Assert-True ($rRestored.Text.Contains('    filter: "^US-"')) 'US filter must be restored'
     Assert-Equal $rRestored.FilterRestoredGroups.Count 2
+
+    # Multi-line use: YAML sequence must NOT be split when restoring filter:
+    $multiUseCfg = $rGeneric.Text -replace '    use: \[nodes\]', "    use:`n      - nodes"
+    $rMulti = Set-SubscriptionProviderInConfigText -ConfigText $multiUseCfg -Url $url2 -NodeNames @('HK-1', 'US-1')
+    Assert-True ($rMulti.Text.Contains("    use:`n      - nodes`n    filter: `"^HK-`"")) 'HK filter must be inserted AFTER multi-line use: items'
+    Assert-True ($rMulti.Text.Contains("    use:`n      - nodes`n    filter: `"^US-`"")) 'US filter must be inserted AFTER multi-line use: items'
 
     # Multi-line URL rejected
     Assert-Throws { [void](Set-SubscriptionProviderInConfigText -ConfigText $origCfg -Url "https://a.com/1`nhttps://b.com/2") }
@@ -326,7 +367,7 @@ Invoke-Test 'Find-FingerprintProblemsInText validates 64-hex SHA256 and skips co
     Assert-Equal (Find-FingerprintProblemsInText $yamlBad).Count 2
 }
 
-Invoke-Test 'Protect-SecretUrl and Protect-LogLine redact /u/ tokens, query secrets, basic auth, and bearer headers' {
+Invoke-Test 'Protect-SecretUrl and Protect-LogLine redact URLs, strict paths, JSON keys, quoted spaces, and bearer headers' {
     $m1 = Protect-SecretUrl 'https://panel.example.com/u/SuperSecretToken98765/clash'
     Assert-True (-not $m1.Contains('SuperSecretToken98765')) "Full /u/ token leaked: $m1"
     Assert-True ($m1.StartsWith('https://panel.example.com/u/Supe')) "Unexpected /u/ format: $m1"
@@ -340,6 +381,11 @@ Invoke-Test 'Protect-SecretUrl and Protect-LogLine redact /u/ tokens, query secr
     $m3 = Protect-SecretUrl 'https://sub.example.com/api/v1/client/subscribe/deadbeef1234567890abcdef'
     Assert-True (-not $m3.Contains('deadbeef1234567890abcdef')) "Long subscribe path token leaked: $m3"
 
+    $mStrict1 = Protect-SecretUrl 'https://sub.example.com/abcdef1234567890' -Strict
+    Assert-True (-not $mStrict1.Contains('abcdef1234567890')) "Strict mode must mask 16-char root token: $mStrict1"
+    $mStrict2 = Protect-SecretUrl 'https://sub.example.com/MyVeryLongSecretTokenWithoutDigits' -Strict
+    Assert-True (-not $mStrict2.Contains('MyVeryLongSecretTokenWithoutDigits')) "Strict mode must mask alpha-only token: $mStrict2"
+
     $benign = Protect-SecretUrl 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.mrs'
     Assert-Equal $benign 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.mrs'
 
@@ -349,9 +395,21 @@ Invoke-Test 'Protect-SecretUrl and Protect-LogLine redact /u/ tokens, query secr
     Assert-True (-not $logSafe.Contains('AbCdEfGh123456')) "Bearer leaked in log: $logSafe"
     Assert-True (-not $logSafe.Contains('MyApiSec99')) "Secret leaked in log: $logSafe"
     Assert-True (-not $logSafe.Contains('u:p@')) "Basic auth leaked in log: $logSafe"
+
+    # JSON-quoted keys & quoted values containing spaces
+    $jsonLog = '{"secret": "MyJsonSecret99", "token": "TokVal88", "Authorization": "Bearer JsonBearer7777"}'
+    $jsonSafe = Protect-LogLine $jsonLog
+    Assert-True (-not $jsonSafe.Contains('MyJsonSecret99')) "JSON secret leaked: $jsonSafe"
+    Assert-True (-not $jsonSafe.Contains('TokVal88')) "JSON token leaked: $jsonSafe"
+    Assert-True (-not $jsonSafe.Contains('JsonBearer7777')) "JSON bearer leaked: $jsonSafe"
+
+    $spaceLog = 'password="my space pass" secret=''single space val'''
+    $spaceSafe = Protect-LogLine $spaceLog
+    Assert-True (-not $spaceSafe.Contains('my space pass')) "Double-quoted space password leaked: $spaceSafe"
+    Assert-True (-not $spaceSafe.Contains('single space val')) "Single-quoted space secret leaked: $spaceSafe"
 }
 
-Invoke-Test 'Compare-KitVersion, Format-WindowsArgument, Resolve-TeredoRevertState, Test-UpdateRootFileAllowed, ConvertFrom-Utf8Bytes' {
+Invoke-Test 'Compare-KitVersion, Format-WindowsArgument, Resolve-TeredoRevertState, Get-AnsiEncoding, Test-UpdateRootFileAllowed, ConvertFrom-Utf8Bytes' {
     Assert-Equal (Compare-KitVersion '1.1.0' '1.1.1') -1
     Assert-Equal (Compare-KitVersion '1.1.1' '1.1.1') 0
     Assert-Equal (Compare-KitVersion '1.2.0' '1.1.1') 1
@@ -365,11 +423,20 @@ Invoke-Test 'Compare-KitVersion, Format-WindowsArgument, Resolve-TeredoRevertSta
     Assert-Equal (Format-WindowsArgument '') '""'
 
     Assert-Equal (Resolve-TeredoRevertState 'disabled') 'disabled'
+    Assert-Equal (Resolve-TeredoRevertState 'disabled (default)') 'disabled'
     Assert-Equal (Resolve-TeredoRevertState '禁用') 'disabled'
+    Assert-Equal (Resolve-TeredoRevertState '已禁用') 'disabled'
     Assert-Equal (Resolve-TeredoRevertState 'client') 'client'
+    Assert-Equal (Resolve-TeredoRevertState 'natawareclient') 'client'
     Assert-Equal (Resolve-TeredoRevertState '客户端') 'client'
     Assert-Equal (Resolve-TeredoRevertState 'enterpriseclient') 'enterpriseclient'
     Assert-Equal (Resolve-TeredoRevertState 'unknown') 'default'
+
+    $acp = Get-SystemAnsiCodePage
+    Assert-True ($acp -gt 0) "Get-SystemAnsiCodePage must return positive codepage, got $acp"
+    $ansiEnc = Get-AnsiEncoding
+    Assert-True ($null -ne $ansiEnc) 'Get-AnsiEncoding must return a valid encoding'
+    Assert-Equal $ansiEnc.CodePage $acp "Get-AnsiEncoding CodePage ($($ansiEnc.CodePage)) must match Get-SystemAnsiCodePage ($acp)"
 
     Assert-True (Test-UpdateRootFileAllowed 'install.cmd')
     Assert-True (Test-UpdateRootFileAllowed 'VERSION')
@@ -501,7 +568,18 @@ Invoke-Test 'Fresh subscription-mode config passes Get-Placeholders & Get-Finger
 Invoke-Test 'make-panel-shortcut.ps1 writes ANSI .url with escaped secret and rejects __API_SECRET__' {
     $tmp = Join-Path $env:TEMP ('mihomo-test-lnk-' + [guid]::NewGuid().ToString('N'))
     try {
-        $kitTmp = Join-Path $tmp '中文套件目录'
+        $ansiEnc = Get-AnsiEncoding
+        $cjkDirName = '中文套件目录'
+        $latinDirName = 'mihomo-café-kit'
+        $folderName = if ($ansiEnc.GetString($ansiEnc.GetBytes($cjkDirName)) -ceq $cjkDirName) {
+            $cjkDirName
+        } elseif ($ansiEnc.GetString($ansiEnc.GetBytes($latinDirName)) -ceq $latinDirName) {
+            $latinDirName
+        } else {
+            'mihomo-kit-dir'
+        }
+
+        $kitTmp = Join-Path $tmp $folderName
         $scriptsTmp = Join-Path $kitTmp 'scripts'
         $confTmp = Join-Path $kitTmp 'config'
         $destTmp = Join-Path $tmp 'desktop'
@@ -523,9 +601,9 @@ Invoke-Test 'make-panel-shortcut.ps1 writes ANSI .url with escaped secret and re
 
         $lnkPath = Join-Path $destTmp 'mihomo 面板.url'
         Assert-True (Test-Path $lnkPath) 'Shortcut file not created'
-        $contentAnsi = [IO.File]::ReadAllText($lnkPath, (Get-AnsiEncoding))
+        $contentAnsi = [IO.File]::ReadAllText($lnkPath, $ansiEnc)
         Assert-True ($contentAnsi.Contains('URL=http://127.0.0.1:9098/ui/?hostname=127.0.0.1&port=9098&secret=sec%231%262%2B3')) "Unexpected URL in shortcut: $contentAnsi"
-        Assert-True ($contentAnsi.Contains((Join-Path $kitTmp 'panel-icon.ico'))) "ANSI decode failed for CJK IconFile path: $contentAnsi"
+        Assert-True ($contentAnsi.Contains((Join-Path $kitTmp 'panel-icon.ico'))) "ANSI decode failed for IconFile path under CP$($ansiEnc.CodePage): $contentAnsi"
     } finally {
         Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -687,22 +765,38 @@ Invoke-Test 'tray/MihomoTray.cs compiles cleanly with .NET Framework csc.exe (an
                 $arr[0] = $Arg
                 return $Type.GetMethod($MethodName).Invoke($null, $arr)
             }
+            $invokeTwo = {
+                param([type]$Type, [string]$MethodName, $Arg1, $Arg2)
+                $arr = New-Object object[] 2
+                $arr[0] = $Arg1
+                $arr[1] = $Arg2
+                return $Type.GetMethod($MethodName).Invoke($null, $arr)
+            }
 
-            # URL scheme validation
+            # URL scheme & injection character validation
             Assert-True ([bool](& $invokeOne $panelLink 'IsSafeHttpUrl' 'http://127.0.0.1:9097/ui/'))
             Assert-True ([bool](& $invokeOne $panelLink 'IsSafeHttpUrl' 'https://panel.example.com/'))
+            Assert-True ([bool](& $invokeOne $panelLink 'IsSafeHttpUrl' 'http://[::1]:9098/ui/?hostname=%3A%3A1&port=9098'))
             Assert-True (-not [bool](& $invokeOne $panelLink 'IsSafeHttpUrl' 'file:///C:/Windows/System32/calc.exe'))
             Assert-True (-not [bool](& $invokeOne $panelLink 'IsSafeHttpUrl' 'javascript:alert(1)'))
             Assert-True (-not [bool](& $invokeOne $panelLink 'IsSafeHttpUrl' 'cmd.exe'))
+            Assert-True (-not [bool](& $invokeOne $panelLink 'IsSafeHttpUrl' 'http://127.0.0.1:9097/ui/" --evil'))
+            Assert-True (-not [bool](& $invokeOne $panelLink 'IsSafeHttpUrl' ("http://127.0.0.1:9097/ui/`nfoo")))
+            Assert-True (-not [bool](& $invokeOne $panelLink 'IsSafeHttpUrl' 'http://127.0.0.1:9097/ui/ space'))
+            Assert-True (-not [bool](& $invokeOne $panelLink 'IsSafeHttpUrl' 'http://127.0.0.1:99999/ui/'))
+            Assert-True (-not [bool](& $invokeOne $panelLink 'IsSafeHttpUrl' 'http://user:pass@127.0.0.1:9097/ui/'))
 
             # QuoteArg escaping
             Assert-Equal (& $invokeOne $procArgs 'Quote' 'C:\a b\status.ps1') '"C:\a b\status.ps1"'
             Assert-Equal (& $invokeOne $procArgs 'Quote' 'a"b') '"a\"b"'
 
-            # Fixed ServiceAction enum command builder
-            $startVal = [Enum]::Parse($svcAction, 'Start')
-            $cmdText = & $invokeOne $svcOps 'BuildElevatedCommand' $startVal
-            Assert-True ($cmdText.Contains('Start-Service')) "Unexpected Start command: $cmdText"
+            # Fixed ServiceAction enum command builder (Start / Stop / Restart)
+            $startVal   = [Enum]::Parse($svcAction, 'Start')
+            $stopVal    = [Enum]::Parse($svcAction, 'Stop')
+            $restartVal = [Enum]::Parse($svcAction, 'Restart')
+            Assert-True ((& $invokeOne $svcOps 'BuildElevatedCommand' $startVal).Contains('Start-Service'))
+            Assert-True ((& $invokeOne $svcOps 'BuildElevatedCommand' $stopVal).Contains('Stop-Service'))
+            Assert-True ((& $invokeOne $svcOps 'BuildElevatedCommand' $restartVal).Contains('Restart-Service'))
 
             # config.yaml fallback when desktop .url shortcut is absent
             New-Item -ItemType Directory -Path $tmpCfgDir -Force | Out-Null
@@ -715,11 +809,38 @@ Invoke-Test 'tray/MihomoTray.cs compiles cleanly with .NET Framework csc.exe (an
             $builtUrl = & $invokeOne $panelLink 'BuildPanelUrlFromConfig' ([string]$cfgPath)
             Assert-Equal $builtUrl 'http://127.0.0.1:9099/ui/?hostname=127.0.0.1&port=9099&secret=ab%23c%261'
 
-            # Placeholder secret must be ignored
-            [IO.File]::WriteAllText($cfgPath, "external-controller: 0.0.0.0:9097`nsecret: `"__API_SECRET__`"`n", (New-Object Text.UTF8Encoding($false)))
-            $epPh = & $invokeOne $panelLink 'ReadApiFromConfig' ([string]$cfgPath)
-            Assert-Equal $epPh.Base 'http://127.0.0.1:9097'
-            Assert-Equal $epPh.Secret ''
+            # Cross-host / different-port shortcut MUST NOT reuse config.yaml secret
+            $epExternal = & $invokeTwo $panelLink 'ReadApiFromShortcutAndConfig' 'http://attacker.example:80/ui/?hostname=attacker.example&port=80' ([string]$cfgPath)
+            Assert-Equal $epExternal.Base 'http://attacker.example:80'
+            Assert-Equal $epExternal.Secret '' 'Must not leak config.yaml secret to external shortcut host'
+
+            $epDiffPort = & $invokeTwo $panelLink 'ReadApiFromShortcutAndConfig' 'http://127.0.0.1:9097/ui/' ([string]$cfgPath)
+            Assert-Equal $epDiffPort.Base 'http://127.0.0.1:9097'
+            Assert-Equal $epDiffPort.Secret '' 'Must not reuse config.yaml secret on mismatched port'
+
+            $epSame = & $invokeTwo $panelLink 'ReadApiFromShortcutAndConfig' 'http://127.0.0.1:9099/ui/' ([string]$cfgPath)
+            Assert-Equal $epSame.Base 'http://127.0.0.1:9099'
+            Assert-Equal $epSame.Secret 'ab#c&1' 'Same-endpoint shortcut without secret reuses config.yaml secret'
+
+            # IPv6 symmetry: BuildPanelUrlFromConfig strips brackets in hostname=, ReadApi re-brackets bare ::1
+            [IO.File]::WriteAllText($cfgPath, "external-controller: `"[::1]:9098`"`nsecret: `"v6sec`"`n", (New-Object Text.UTF8Encoding($false)))
+            $ep6 = & $invokeOne $panelLink 'ReadApiFromConfig' ([string]$cfgPath)
+            Assert-Equal $ep6.Base 'http://[::1]:9098'
+            $url6 = & $invokeOne $panelLink 'BuildPanelUrlFromConfig' ([string]$cfgPath)
+            Assert-Equal $url6 'http://[::1]:9098/ui/?hostname=%3A%3A1&port=9098&secret=v6sec'
+            $ep6RoundTrip = & $invokeTwo $panelLink 'ReadApiFromShortcutAndConfig' ([string]$url6) ([string]$cfgPath)
+            Assert-Equal $ep6RoundTrip.Base 'http://[::1]:9098'
+            Assert-Equal $ep6RoundTrip.Secret 'v6sec'
+
+            # Invalid host/port in config.yaml safely falls back to ApiFallback
+            [IO.File]::WriteAllText($cfgPath, "external-controller: `"127.0.0.1`" --arg:9097`"`nsecret: `"__API_SECRET__`"`n", (New-Object Text.UTF8Encoding($false)))
+            $epBadHost = & $invokeOne $panelLink 'ReadApiFromConfig' ([string]$cfgPath)
+            Assert-Equal $epBadHost.Base 'http://127.0.0.1:9097'
+            Assert-Equal $epBadHost.Secret ''
+
+            [IO.File]::WriteAllText($cfgPath, "external-controller: `":99999`"`nsecret: `"ok`"`n", (New-Object Text.UTF8Encoding($false)))
+            $epBadPort = & $invokeOne $panelLink 'ReadApiFromConfig' ([string]$cfgPath)
+            Assert-Equal $epBadPort.Base 'http://127.0.0.1:9097'
         }
     } finally {
         Remove-Item $tmpExe -Force -ErrorAction SilentlyContinue
