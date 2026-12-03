@@ -25,3 +25,4 @@ if ($TestOnly) {
 }
 Write-Host '开始编译并部署托盘……' -ForegroundColor Cyan
 & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $trayDir 'build.ps1')
+exit $LASTEXITCODE
