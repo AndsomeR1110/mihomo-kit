@@ -33,15 +33,209 @@ function Get-KitVersion {
     return 'unknown'
 }
 
+function Compare-KitVersion([string]$Current, [string]$Remote) {
+    if ([string]::IsNullOrWhiteSpace($Current) -or [string]::IsNullOrWhiteSpace($Remote)) { return $null }
+    $mCur = [regex]::Match($Current.Trim(), '^v?(\d+(?:\.\d+){1,3})')
+    $mRem = [regex]::Match($Remote.Trim(), '^v?(\d+(?:\.\d+){1,3})')
+    if (-not $mCur.Success -or -not $mRem.Success) { return $null }
+    try {
+        $vCur = [version]$mCur.Groups[1].Value
+        $vRem = [version]$mRem.Groups[1].Value
+        return $vCur.CompareTo($vRem)
+    } catch { return $null }
+}
+
+function Test-UpdateRootFileAllowed([string]$FileName) {
+    if ([string]::IsNullOrWhiteSpace($FileName)) { return $false }
+    if ($FileName -match '(?i)^[^\\/]+\.cmd$') { return $true }
+    $allowed = @(
+        'VERSION', 'CHANGELOG.md', 'README.md',
+        'AGENT-INSTALL.md', 'AGENT-PROMPT.txt',
+        'panel-icon.ico', 'panel-icon-off.ico', 'panel-icon.svg'
+    )
+    return ($allowed -contains $FileName)
+}
+
+function Resolve-TeredoRevertState([string]$SavedState) {
+    if ([string]::IsNullOrWhiteSpace($SavedState)) { return 'default' }
+    $s = $SavedState.Trim().ToLowerInvariant()
+    switch ($s) {
+        'disabled'         { return 'disabled' }
+        '禁用'             { return 'disabled' }
+        'client'           { return 'client' }
+        '客户端'           { return 'client' }
+        'enterpriseclient' { return 'enterpriseclient' }
+        '企业客户端'       { return 'enterpriseclient' }
+        'default'          { return 'default' }
+        '默认'             { return 'default' }
+        default            { return 'default' }
+    }
+}
+
+# ---------- 编码与参数转义 ----------
+function ConvertFrom-Utf8Bytes([byte[]]$Bytes) {
+    if ($null -eq $Bytes -or $Bytes.Length -eq 0) { return '' }
+    $offset = 0
+    if ($Bytes.Length -ge 3 -and $Bytes[0] -eq 0xEF -and $Bytes[1] -eq 0xBB -and $Bytes[2] -eq 0xBF) {
+        $offset = 3
+    }
+    return [Text.Encoding]::UTF8.GetString($Bytes, $offset, $Bytes.Length - $offset)
+}
+
+function Get-AnsiEncoding {
+    try {
+        $acp = [System.Globalization.CultureInfo]::InstalledUICulture.TextInfo.ANSICodePage
+        if ($acp -le 0) { $acp = [System.Globalization.CultureInfo]::CurrentCulture.TextInfo.ANSICodePage }
+        if ($acp -gt 0) {
+            try { return [Text.Encoding]::GetEncoding($acp) } catch {
+                $prov = [type]::GetType('System.Text.CodePagesEncodingProvider, System.Text.Encoding.CodePages')
+                if ($prov) {
+                    [Text.Encoding]::RegisterProvider($prov::Instance)
+                    return [Text.Encoding]::GetEncoding($acp)
+                }
+            }
+        }
+    } catch { }
+    return [Text.Encoding]::Default
+}
+
+function Format-WindowsArgument([string]$Value) {
+    if ($null -eq $Value -or $Value.Length -eq 0) { return '""' }
+    if ($Value -notmatch '[\s"]') { return $Value }
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append('"')
+    $slashes = 0
+    for ($i = 0; $i -lt $Value.Length; $i++) {
+        $ch = $Value[$i]
+        if ($ch -eq '\') {
+            $slashes++
+        } elseif ($ch -eq '"') {
+            if ($slashes -gt 0) { [void]$sb.Append('\', $slashes * 2); $slashes = 0 }
+            [void]$sb.Append('\"')
+        } else {
+            if ($slashes -gt 0) { [void]$sb.Append('\', $slashes); $slashes = 0 }
+            [void]$sb.Append($ch)
+        }
+    }
+    if ($slashes -gt 0) { [void]$sb.Append('\', $slashes * 2) }
+    [void]$sb.Append('"')
+    return $sb.ToString()
+}
+
+# ---------- 凭据脱敏 ----------
+function Protect-SecretUrl([string]$Url) {
+    if ([string]::IsNullOrWhiteSpace($Url)) { return '' }
+    $trimmed = $Url.Trim()
+    $uri = $null
+    if ([Uri]::TryCreate($trimmed, [UriKind]::Absolute, [ref]$uri) -and ($uri.Scheme -eq 'http' -or $uri.Scheme -eq 'https')) {
+        $prefix = $uri.Scheme + '://'
+        if (-not [string]::IsNullOrEmpty($uri.UserInfo)) { $prefix += '***@' }
+        $prefix += $uri.Authority
+
+        $path = $uri.AbsolutePath
+        $mShort = [regex]::Match($path, '^(.*/u/)([^/]+)(.*)$', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+        if ($mShort.Success) {
+            $tok = $mShort.Groups[2].Value
+            $kept = if ($tok.Length -gt 6) { $tok.Substring(0, 4) + '…' } else { '***' }
+            $path = $mShort.Groups[1].Value + $kept
+        } else {
+            $segs = $path -split '/'
+            $sensitiveParents = @('u', 's', 'sub', 'subscribe', 'token', 'secret', 'key', 'link', 'clash', 'mihomo')
+            for ($i = 1; $i -lt $segs.Length; $i++) {
+                $seg = $segs[$i]
+                if ([string]::IsNullOrEmpty($seg)) { continue }
+                $prev = $segs[$i - 1].ToLowerInvariant()
+                $isAfterSensitive = ($sensitiveParents -contains $prev)
+                $isLongToken = ($seg.Length -ge 20 -and $seg -notmatch '\.' -and $seg -match '^[A-Za-z0-9_-]+$' -and $seg -match '[0-9]')
+                if ($isAfterSensitive -or $isLongToken) {
+                    $segs[$i] = if ($seg.Length -gt 6) { $seg.Substring(0, 4) + '…' } else { '***' }
+                }
+            }
+            $path = ($segs -join '/')
+        }
+
+        $query = ''
+        if (-not [string]::IsNullOrEmpty($uri.Query) -and $uri.Query.Length -gt 1) {
+            $pairs = $uri.Query.Substring(1) -split '&'
+            $maskedPairs = @()
+            foreach ($pair in $pairs) {
+                if ([string]::IsNullOrEmpty($pair)) { continue }
+                $eq = $pair.IndexOf('=')
+                if ($eq -gt 0) { $maskedPairs += ($pair.Substring(0, $eq) + '=***') }
+                else { $maskedPairs += '***' }
+            }
+            if ($maskedPairs.Count -gt 0) { $query = '?' + ($maskedPairs -join '&') }
+        }
+
+        $frag = if (-not [string]::IsNullOrEmpty($uri.Fragment)) { '#***' } else { '' }
+        return ($prefix + $path + $query + $frag)
+    }
+
+    $fallback = $trimmed -replace '(?i)(https?://)[^/@\s]+@', '$1***@'
+    $fallback = $fallback -replace '(?i)(/u/)([^/\s]{4})[^/\s]*.*', '$1$2…'
+    $fallback = $fallback -replace '([?&][^=&\s]+=)[^&\s#]+', '$1***'
+    return $fallback
+}
+
+function Protect-LogLine([string]$Line) {
+    if ([string]::IsNullOrEmpty($Line)) { return $Line }
+    $out = [regex]::Replace($Line, 'https?://[^\s"''<>)\]]+', {
+        param($m)
+        $raw = $m.Value
+        $trail = ''
+        if ($raw -match '([.,;]+)$') {
+            $trail = $Matches[1]
+            $raw = $raw.Substring(0, $raw.Length - $trail.Length)
+        }
+        return (Protect-SecretUrl $raw) + $trail
+    })
+    $out = [regex]::Replace($out, '(?i)(\bauthorization\s*[:=]\s*bearer\s+)([^\s"'',;}\]]+)', '$1***')
+    $out = [regex]::Replace($out, '(?i)(\bbearer\s+)([A-Za-z0-9._~+/=-]{8,})', '$1***')
+    $out = [regex]::Replace($out, '(?i)(\b(?:token|secret|password|passwd|apikey|api_key|sub_token|access_token)\s*[:=]\s*)(["'']?)([^"''\s,;}\]]+)\2', '$1$2***$2')
+    return $out
+}
+
 # ---------- 订阅模式 ----------
 # config\private\subscription.txt 里放一行订阅链接（https://…）即进入订阅模式：
 # 节点改为在线订阅拉取，不再需要 nodes.yaml（面板分发的 token 订阅即用此方式）
 $SubscriptionFile = Join-Path $PrivDir 'subscription.txt'
+
+function ConvertFrom-SubscriptionFileText([string]$Text) {
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $null }
+    $clean = $Text.TrimStart([char]0xFEFF)
+    $rawLines = ($clean -replace "`r`n", "`n" -replace "`r", "`n") -split "`n"
+    $lines = @()
+    foreach ($l in $rawLines) {
+        $t = $l.Trim()
+        if ($t.Length -eq 0 -or $t.StartsWith('#')) { continue }
+        $lines += $t
+    }
+    if ($lines.Count -ne 1) { return $null }
+    $u = $lines[0]
+    if ($u -notmatch '^https?://[^\s\x00-\x1F\x7F]+$') { return $null }
+    $parsed = $null
+    if (-not [Uri]::TryCreate($u, [UriKind]::Absolute, [ref]$parsed)) { return $null }
+    if ($parsed.Scheme -ne 'http' -and $parsed.Scheme -ne 'https') { return $null }
+    if ([string]::IsNullOrWhiteSpace($parsed.Host)) { return $null }
+    return $u
+}
+
 function Test-SubscriptionMode {
     if (-not (Test-Path $SubscriptionFile)) { return $false }
-    try { return (([IO.File]::ReadAllText($SubscriptionFile, [Text.Encoding]::UTF8)).Trim() -match '^https?://') } catch { return $false }
+    try {
+        $u = ConvertFrom-SubscriptionFileText ([IO.File]::ReadAllText($SubscriptionFile, [Text.Encoding]::UTF8))
+        return (-not [string]::IsNullOrEmpty($u))
+    } catch { return $false }
 }
-function Get-SubscriptionUrl { return ([IO.File]::ReadAllText($SubscriptionFile, [Text.Encoding]::UTF8)).Trim() }
+
+function Get-SubscriptionUrl {
+    if (-not (Test-Path $SubscriptionFile)) { throw '找不到 config\private\subscription.txt' }
+    $u = ConvertFrom-SubscriptionFileText ([IO.File]::ReadAllText($SubscriptionFile, [Text.Encoding]::UTF8))
+    if (-not $u) {
+        throw 'config\private\subscription.txt 格式无效：应只包含一行以 http:// 或 https:// 开头的订阅链接（不要换行或夹杂其他文字）'
+    }
+    return $u
+}
 
 # 需要一起备份/回滚的文件（相对 config 目录）；订阅模式下 nodes.yaml 换成 subscription.txt
 function Get-ManagedFiles {
@@ -75,23 +269,32 @@ function Test-IsAdmin {
 function Invoke-SelfElevate {
     param([string]$ScriptPath, [System.Collections.IDictionary]$BoundParams)
     if (Test-IsAdmin) { return }
-    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $ScriptPath))
-    foreach ($key in $BoundParams.Keys) {
-        $val = $BoundParams[$key]
-        if ($val -is [System.Management.Automation.SwitchParameter]) {
-            if ($val.IsPresent) { $argList += "-$key" }
-        } else {
-            $argList += "-$key"
-            $argList += ('"{0}"' -f $val)
+    $argParts = @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Format-WindowsArgument $ScriptPath)
+    )
+    if ($BoundParams) {
+        foreach ($key in $BoundParams.Keys) {
+            $val = $BoundParams[$key]
+            if ($val -is [System.Management.Automation.SwitchParameter]) {
+                if ($val.IsPresent) { $argParts += "-$key" }
+            } elseif ($val -is [bool]) {
+                if ($val) { $argParts += "-$key" }
+            } else {
+                $argParts += "-$key"
+                $argParts += (Format-WindowsArgument ([string]$val))
+            }
         }
     }
+    $argString = ($argParts -join ' ')
     Write-Host '需要管理员权限，正在请求提权（请在弹窗中点“是”）……' -ForegroundColor Yellow
     try {
-        Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList $argList | Out-Null
+        $proc = Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList $argString -Wait -PassThru
+        if ($proc) { exit $proc.ExitCode }
+        exit 0
     } catch {
         Write-Host '已取消提权，脚本未执行。' -ForegroundColor Red
+        exit 1
     }
-    exit
 }
 
 # 每次运行写一份记录到 logs\scripts\，方便 agent 或事后查看
@@ -133,28 +336,148 @@ function Get-ConfigText {
     return [IO.File]::ReadAllText($ConfigFile, [Text.Encoding]::UTF8)
 }
 
-function Get-ConfigValue([string]$Key, [string]$Default) {
-    $text = Get-ConfigText
-    $m = [regex]::Match($text, "(?m)^$([regex]::Escape($Key)):\s*`"?([^`"\r\n#]+?)`"?\s*(#.*)?$")
-    if ($m.Success) { return $m.Groups[1].Value.Trim() }
+function ConvertFrom-YamlScalar([string]$Raw) {
+    if ($null -eq $Raw) { return '' }
+    $s = $Raw.TrimStart()
+    if ($s.Length -eq 0) { return '' }
+    $first = $s[0]
+    if ($first -eq '"') {
+        $sb = New-Object System.Text.StringBuilder
+        $escaped = $false
+        for ($i = 1; $i -lt $s.Length; $i++) {
+            $ch = $s[$i]
+            if ($escaped) {
+                switch ($ch) {
+                    'n'  { [void]$sb.Append("`n") }
+                    'r'  { [void]$sb.Append("`r") }
+                    't'  { [void]$sb.Append("`t") }
+                    '"'  { [void]$sb.Append('"') }
+                    '\'  { [void]$sb.Append('\') }
+                    default { [void]$sb.Append($ch) }
+                }
+                $escaped = $false
+            } elseif ($ch -eq '\') {
+                $escaped = $true
+            } elseif ($ch -eq '"') {
+                break
+            } else {
+                [void]$sb.Append($ch)
+            }
+        }
+        return $sb.ToString()
+    }
+    if ($first -eq "'") {
+        $sb = New-Object System.Text.StringBuilder
+        for ($i = 1; $i -lt $s.Length; $i++) {
+            $ch = $s[$i]
+            if ($ch -eq "'") {
+                if (($i + 1) -lt $s.Length -and $s[$i + 1] -eq "'") {
+                    [void]$sb.Append("'")
+                    $i++
+                } else {
+                    break
+                }
+            } else {
+                [void]$sb.Append($ch)
+            }
+        }
+        return $sb.ToString()
+    }
+    if ($s.StartsWith('#')) { return '' }
+    $uncommented = [regex]::Replace($s, '\s+#.*$', '')
+    return $uncommented.Trim()
+}
+
+function Get-ConfigValueFromText([string]$Text, [string]$Key, [string]$Default = '') {
+    if ([string]::IsNullOrEmpty($Text)) { return $Default }
+    $m = [regex]::Match($Text, "(?m)^$([regex]::Escape($Key))\s*:\s*([^\r\n]*)$")
+    if (-not $m.Success) { return $Default }
+    $raw = $m.Groups[1].Value.TrimStart()
+    $val = ConvertFrom-YamlScalar $raw
+    if ($val.Length -gt 0) { return $val }
+    if ($raw -match '^(""|'''')') { return '' }
     return $Default
 }
 
-function Get-ApiBase   { return 'http://' + (Get-ConfigValue 'external-controller' '127.0.0.1:9097') }
+function ConvertTo-ApiEndpointInfo([string]$Controller) {
+    $c = if ([string]::IsNullOrWhiteSpace($Controller)) { '127.0.0.1:9097' } else { $Controller.Trim() }
+    $c = $c -replace '(?i)^https?://', ''
+    $c = $c -replace '/.*$', ''
+    $apiHost = '127.0.0.1'
+    $apiPort = 9097
+    if ($c -match '^\[([^\]]+)\]:(\d+)$') {
+        $h = $Matches[1].Trim()
+        $apiHost = if ($h -eq '::' -or $h -eq '0:0:0:0:0:0:0:0') { '127.0.0.1' } else { "[$h]" }
+        $apiPort = [int]$Matches[2]
+    } elseif ($c -match '^:(\d+)$') {
+        $apiHost = '127.0.0.1'
+        $apiPort = [int]$Matches[1]
+    } elseif ($c -match '^([^:]+):(\d+)$') {
+        $h = $Matches[1].Trim()
+        $apiHost = if ($h -eq '0.0.0.0' -or $h -eq '*') { '127.0.0.1' } else { $h }
+        $apiPort = [int]$Matches[2]
+    }
+    return [pscustomobject]@{
+        Host = $apiHost
+        Port = $apiPort
+        Base = ('http://{0}:{1}' -f $apiHost, $apiPort)
+    }
+}
+
+function Get-PanelUrl([string]$ApiHost, [int]$ApiPort, [string]$Secret) {
+    if ([string]::IsNullOrWhiteSpace($Secret) -or $Secret -eq '__API_SECRET__') {
+        throw 'config.yaml 里没有有效的 secret（仍是空值或 __API_SECRET__ 占位符），请先运行 prepare.cmd'
+    }
+    $h = if ([string]::IsNullOrWhiteSpace($ApiHost)) { '127.0.0.1' } else { $ApiHost.Trim() }
+    $hostForQuery = $h.Trim('[', ']')
+    return ('http://{0}:{1}/ui/?hostname={2}&port={1}&secret={3}' -f `
+        $h, $ApiPort, [uri]::EscapeDataString($hostForQuery), [uri]::EscapeDataString($Secret))
+}
+
+function Get-ConfigValue([string]$Key, [string]$Default) {
+    return (Get-ConfigValueFromText (Get-ConfigText) $Key $Default)
+}
+
+function Get-ApiEndpointInfo {
+    return (ConvertTo-ApiEndpointInfo (Get-ConfigValue 'external-controller' '127.0.0.1:9097'))
+}
+
+function Get-ApiBase   { return (Get-ApiEndpointInfo).Base }
+function Get-ApiHost   { return (Get-ApiEndpointInfo).Host }
+function Get-ApiPort   { return (Get-ApiEndpointInfo).Port }
 function Get-ApiSecret { return (Get-ConfigValue 'secret' '') }
 function Get-MixedPort { return [int](Get-ConfigValue 'mixed-port' '7897') }
 
 # ---------- API ----------
 function Invoke-Api {
     param([string]$Path, [string]$Method = 'GET', [int]$TimeoutSec = 3)
-    $headers = @{ Authorization = 'Bearer ' + (Get-ApiSecret) }
-    # PS5.1 对不带 charset 的 JSON 响应按 ISO-8859-1 解码，中文会乱（“美国组”→“ç¾…”）；按字节还原后统一按 UTF-8 解
-    $resp = Invoke-WebRequest -Uri ((Get-ApiBase) + $Path) -Headers $headers -Method $Method `
-        -TimeoutSec $TimeoutSec -UseBasicParsing
-    if ($resp.Content -is [byte[]]) {
-        $text = [Text.Encoding]::UTF8.GetString($resp.Content)
-    } else {
-        $text = [Text.Encoding]::UTF8.GetString([Text.Encoding]::GetEncoding(28591).GetBytes($resp.Content))
+    $uri = (Get-ApiBase) + $Path
+    $req = [System.Net.HttpWebRequest]::Create($uri)
+    $req.Method = $Method
+    $req.Proxy = $null
+    $req.Timeout = $TimeoutSec * 1000
+    $req.ReadWriteTimeout = $TimeoutSec * 1000
+    $req.KeepAlive = $false
+    $secret = Get-ApiSecret
+    if (-not [string]::IsNullOrEmpty($secret)) {
+        $req.Headers.Add('Authorization', 'Bearer ' + $secret)
+    }
+    $resp = $req.GetResponse()
+    try {
+        $stream = $resp.GetResponseStream()
+        try {
+            $ms = New-Object System.IO.MemoryStream
+            try {
+                $stream.CopyTo($ms)
+                $text = ConvertFrom-Utf8Bytes ($ms.ToArray())
+            } finally {
+                $ms.Dispose()
+            }
+        } finally {
+            if ($stream) { $stream.Dispose() }
+        }
+    } finally {
+        $resp.Close()
     }
     if ([string]::IsNullOrWhiteSpace($text)) { return $null }
     return $text | ConvertFrom-Json
@@ -185,6 +508,7 @@ function Invoke-Probe {
     param([string]$Url, [switch]$ViaMixedPort, [int]$TimeoutSec = 10)
     $args2 = @('-s', '--max-time', "$TimeoutSec", '-w', "`n__HTTP__%{http_code}")
     if ($ViaMixedPort) { $args2 += @('-x', ('http://127.0.0.1:{0}' -f (Get-MixedPort))) }
+    else { $args2 += @('--noproxy', '*') }
     $args2 += $Url
     $r = Invoke-Native 'curl.exe' $args2
     $text = ($r.Output -join "`n")
@@ -242,90 +566,426 @@ function Test-VergeRunning {
 }
 
 # ---------- 系统代理 ----------
+function Update-WinInetProxySettings {
+    try {
+        if (-not ('MihomoKit.WinInetNative' -as [type])) {
+            Add-Type -Namespace 'MihomoKit' -Name 'WinInetNative' -MemberDefinition @'
+[DllImport("wininet.dll", SetLastError = true)]
+public static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength);
+'@ -ErrorAction Stop
+        }
+        [void][MihomoKit.WinInetNative]::InternetSetOption([IntPtr]::Zero, 39, [IntPtr]::Zero, 0)
+        [void][MihomoKit.WinInetNative]::InternetSetOption([IntPtr]::Zero, 37, [IntPtr]::Zero, 0)
+    } catch { }
+}
+
 function Disable-SystemProxy {
     $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
     $cur = (Get-ItemProperty -Path $key -Name ProxyEnable -ErrorAction SilentlyContinue).ProxyEnable
     if ($cur -eq 1) {
         Set-ItemProperty -Path $key -Name ProxyEnable -Value 0
+        Update-WinInetProxySettings
         return $true
     }
     return $false
 }
 
 # ---------- 配置检查 ----------
+function Remove-YamlComments([string]$Text) {
+    if ([string]::IsNullOrEmpty($Text)) { return '' }
+    $lines = ($Text -replace "`r`n", "`n" -replace "`r", "`n") -split "`n"
+    $out = New-Object System.Collections.Generic.List[string]
+    foreach ($line in $lines) {
+        if ($line -match '^\s*#') {
+            $out.Add('')
+            continue
+        }
+        $inSingle = $false
+        $inDouble = $false
+        $escaped = $false
+        $cut = -1
+        for ($i = 0; $i -lt $line.Length; $i++) {
+            $ch = $line[$i]
+            if ($inDouble) {
+                if ($escaped) { $escaped = $false }
+                elseif ($ch -eq '\') { $escaped = $true }
+                elseif ($ch -eq '"') { $inDouble = $false }
+            } elseif ($inSingle) {
+                if ($ch -eq "'") {
+                    if (($i + 1) -lt $line.Length -and $line[$i + 1] -eq "'") { $i++ }
+                    else { $inSingle = $false }
+                }
+            } else {
+                if ($ch -eq '"') { $inDouble = $true }
+                elseif ($ch -eq "'") { $inSingle = $true }
+                elseif ($ch -eq '#' -and ($i -eq 0 -or [char]::IsWhiteSpace($line[$i - 1]))) {
+                    $cut = $i
+                    break
+                }
+            }
+        }
+        if ($cut -ge 0) { $out.Add($line.Substring(0, $cut)) }
+        else { $out.Add($line) }
+    }
+    return ($out -join "`n")
+}
+
+function Find-PlaceholdersInText([string]$Text) {
+    if ([string]::IsNullOrEmpty($Text)) { return @() }
+    $clean = Remove-YamlComments $Text
+    $seen = New-Object System.Collections.Generic.List[string]
+    foreach ($m in [regex]::Matches($clean, '__[A-Z0-9_]+__')) {
+        if (-not $seen.Contains($m.Value)) { $seen.Add($m.Value) }
+    }
+    return @($seen)
+}
+
 function Get-Placeholders {
     $found = @()
     foreach ($rel in (Get-ManagedFiles)) {
         $path = Join-Path $ConfDir $rel
         if (-not (Test-Path $path)) { $found += "缺少文件 config\$rel"; continue }
         $text = [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8)
-        foreach ($m in [regex]::Matches($text, '__[A-Z0-9_]+__')) { $found += "config\$rel 中仍有占位符 $($m.Value)" }
+        foreach ($ph in (Find-PlaceholdersInText $text)) { $found += "config\$rel 中仍有占位符 $ph" }
     }
     return $found
 }
 
 # ---------- 订阅模式：改写 config.yaml ----------
-# 直连拉一次订阅，提取节点名列表（拉不到返回 $null）
-function Get-SubscriptionNodeNames([string]$Url, [int]$TimeoutSec = 25) {
-    $r = Invoke-Native 'curl.exe' @('-sL', '--max-time', "$TimeoutSec", $Url)
-    if ($r.ExitCode -ne 0) { return $null }
-    $names = @()
-    foreach ($m in [regex]::Matches(($r.Output -join "`n"), '(?m)^\s*-\s*name:\s*["'']?(.+?)["'']?\s*$')) {
-        $names += $m.Groups[1].Value.Trim()
+function Get-FlowMappingNameValue([string]$Inner) {
+    if ([string]::IsNullOrWhiteSpace($Inner)) { return $null }
+    $inSingle = $false
+    $inDouble = $false
+    $escaped = $false
+    $len = $Inner.Length
+    $i = 0
+    while ($i -lt $len) {
+        $ch = $Inner[$i]
+        if ($inDouble) {
+            if ($escaped) { $escaped = $false }
+            elseif ($ch -eq '\') { $escaped = $true }
+            elseif ($ch -eq '"') { $inDouble = $false }
+            $i++
+            continue
+        }
+        if ($inSingle) {
+            if ($ch -eq "'") {
+                if (($i + 1) -lt $len -and $Inner[$i + 1] -eq "'") { $i += 2; continue }
+                $inSingle = $false
+            }
+            $i++
+            continue
+        }
+        if ($ch -eq '"') { $inDouble = $true; $i++; continue }
+        if ($ch -eq "'") { $inSingle = $true; $i++; continue }
+
+        $atKeyBoundary = ($i -eq 0 -or $Inner[$i - 1] -eq ',' -or [char]::IsWhiteSpace($Inner[$i - 1]))
+        if ($atKeyBoundary -and $Inner.Substring($i) -match '^(?:["'']?name["'']?)\s*:\s*') {
+            $valStart = $i + $Matches[0].Length
+            if ($valStart -ge $len) { return $null }
+            $rem = $Inner.Substring($valStart)
+            if ($rem.StartsWith('"') -or $rem.StartsWith("'")) {
+                return (ConvertFrom-YamlScalar $rem)
+            }
+            $endIdx = $rem.IndexOfAny([char[]]@(',', '}'))
+            $rawVal = if ($endIdx -ge 0) { $rem.Substring(0, $endIdx) } else { $rem }
+            return $rawVal.Trim()
+        }
+        $i++
     }
-    return $names
+    return $null
 }
 
-# 把 config.yaml 的 nodes provider 换成在线订阅（file → http），并按订阅节点名有无 HK-/US- 前缀决定是否去掉分组 filter
-function Enable-SubscriptionProvider {
-    $url = Get-SubscriptionUrl
-    $text = Get-ConfigText
-
-    # 已经是订阅型且 URL 一致 → 无需改写
-    if ($text -match ('(?m)^    url: "' + [regex]::Escape($url) + '"')) { return 'already' }
-
-    $nl = "`r`n"
-    if ($text -match '(?m)^  nodes:\r?\n    type: file\r?\n    path: \./private/nodes\.yaml\r?\n') {
-        $newBlock = '  nodes:' + $nl + '    type: http' + $nl + '    url: "' + $url + '"' + $nl +
-                    '    interval: 86400' + $nl + '    path: ./private/subscription-cache.yaml' + $nl
-        $text = [regex]::Replace($text, '(?m)^  nodes:\r?\n    type: file\r?\n    path: \./private/nodes\.yaml\r?\n', { param($m) $newBlock })
+function Get-SubscriptionNodeNamesFromText([string]$Text) {
+    if ([string]::IsNullOrWhiteSpace($Text)) { return @() }
+    $lines = ($Text -replace "`r`n", "`n" -replace "`r", "`n") -split "`n"
+    $hasProxiesHeader = $false
+    $startIdx = 0
+    for ($i = 0; $i -lt $lines.Length; $i++) {
+        if ($lines[$i] -match '^proxies\s*:\s*(?:#.*)?$') {
+            $hasProxiesHeader = $true
+            $startIdx = $i + 1
+            break
+        }
     }
-    elseif ($text -match '(?m)^  nodes:\r?\n    type: http\r?\n') {
-        # 订阅型但 URL 变了（换 token / 换面板）→ 只换 URL 行
-        $text = [regex]::Replace($text, '(?m)^    url: "[^"]*"$', '    url: "' + $url + '"')
+
+    $names = New-Object System.Collections.Generic.List[string]
+    $inBlockItem = $false
+    $itemDashIndent = -1
+    $itemPropIndent = -1
+
+    for ($i = $startIdx; $i -lt $lines.Length; $i++) {
+        $line = $lines[$i]
+        if ($line -match '^\s*(?:#.*)?$') { continue }
+
+        if ($hasProxiesHeader) {
+            if ($line -match '^[A-Za-z0-9_-]+\s*:') { break }
+        } else {
+            if ($line -match '^(?:proxy-groups|rules|rule-providers|dns|tun|sniffer)\s*:') { break }
+        }
+
+        if ($inBlockItem) {
+            $leadLen = ($line -replace '^(\s*).*$', '$1').Length
+            if ($leadLen -le $itemDashIndent) {
+                $inBlockItem = $false
+            } else {
+                if ($itemPropIndent -lt 0) { $itemPropIndent = $leadLen }
+                if ($leadLen -eq $itemPropIndent -and $line -match '^\s+name\s*:\s*(.+)$') {
+                    $val = ConvertFrom-YamlScalar $Matches[1]
+                    if (-not [string]::IsNullOrWhiteSpace($val)) { $names.Add($val) }
+                    $inBlockItem = $false
+                }
+                continue
+            }
+        }
+
+        if ($line -match '^\s*-\s*\{(.*)\}\s*(?:#.*)?$') {
+            $val = Get-FlowMappingNameValue $Matches[1]
+            if (-not [string]::IsNullOrWhiteSpace($val)) { $names.Add($val) }
+        } elseif ($line -match '^\s*-\s+name\s*:\s*(.+)$') {
+            $val = ConvertFrom-YamlScalar $Matches[1]
+            if (-not [string]::IsNullOrWhiteSpace($val)) { $names.Add($val) }
+        } elseif ($line -match '^(\s*)-\s+[A-Za-z0-9_-]+\s*:') {
+            $inBlockItem = $true
+            $itemDashIndent = $Matches[1].Length
+            $itemPropIndent = -1
+        }
     }
-    else {
+
+    return @($names)
+}
+
+# 直连拉一次订阅，提取节点名列表（拉不到返回 $null）
+function Get-SubscriptionNodeNames([string]$Url, [int]$TimeoutSec = 25) {
+    $r = Invoke-Native 'curl.exe' @('-sSL', '--fail', '-A', 'mihomo/1.19.32', '--max-time', "$TimeoutSec", $Url)
+    if ($r.ExitCode -ne 0) { return $null }
+    return (Get-SubscriptionNodeNamesFromText ($r.Output -join "`n"))
+}
+
+function Set-SubscriptionProviderInConfigText {
+    param(
+        [string]$ConfigText,
+        [string]$Url,
+        [object]$NodeNames = $null
+    )
+    $cleanUrl = ConvertFrom-SubscriptionFileText $Url
+    if (-not $cleanUrl) {
+        throw '订阅链接格式无效（必须为单行 http:// 或 https:// 地址）'
+    }
+
+    $crlfCount = ([regex]::Matches($ConfigText, "`r`n")).Count
+    $bareLfCount = ([regex]::Matches($ConfigText, "(?<!`r)`n")).Count
+    $nl = if ($crlfCount -gt $bareLfCount) { "`r`n" } else { "`n" }
+    $hadTrailingNewline = ($ConfigText -match '\r?\n$')
+
+    $rawLines = ($ConfigText -replace "`r`n", "`n" -replace "`r", "`n") -split "`n"
+    $lines = New-Object System.Collections.Generic.List[string]
+    foreach ($l in $rawLines) { $lines.Add($l) }
+    if ($hadTrailingNewline -and $lines.Count -gt 0 -and $lines[$lines.Count - 1] -eq '') {
+        $lines.RemoveAt($lines.Count - 1)
+    }
+
+    # 1) 严格限定在顶层 proxy-providers -> nodes 区块内改写
+    $ppStart = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -match '^proxy-providers\s*:\s*(?:#.*)?$') { $ppStart = $i; break }
+    }
+    if ($ppStart -lt 0) { throw 'config.yaml 缺少 proxy-providers 段，无法切换订阅模式' }
+
+    $ppEnd = $lines.Count
+    for ($i = $ppStart + 1; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -match '^\S' -and -not $lines[$i].StartsWith('#')) { $ppEnd = $i; break }
+    }
+
+    $nodesStart = -1
+    for ($i = $ppStart + 1; $i -lt $ppEnd; $i++) {
+        if ($lines[$i] -match '^  nodes\s*:\s*(?:#.*)?$') { $nodesStart = $i; break }
+    }
+    if ($nodesStart -lt 0) { throw 'config.yaml 的 proxy-providers 下缺少 nodes 配置，无法切换订阅模式' }
+
+    $nodesEnd = $ppEnd
+    for ($i = $nodesStart + 1; $i -lt $ppEnd; $i++) {
+        $l = $lines[$i]
+        if ($l -match '^\s*(?:#.*)?$') { continue }
+        if ($l -match '^(?:\S|  \S)') { $nodesEnd = $i; break }
+    }
+
+    $typeIdx = -1; $typeVal = ''
+    $pathIdx = -1
+    $urlIdx = -1; $existingUrl = ''
+    $intervalIdx = -1
+    for ($i = $nodesStart + 1; $i -lt $nodesEnd; $i++) {
+        $l = $lines[$i]
+        if ($l -match '^    type\s*:\s*(.+)$') { $typeIdx = $i; $typeVal = ConvertFrom-YamlScalar $Matches[1] }
+        elseif ($l -match '^    path\s*:\s*(.+)$') { $pathIdx = $i }
+        elseif ($l -match '^    url\s*:\s*(.+)$') { $urlIdx = $i; $existingUrl = ConvertFrom-YamlScalar $Matches[1] }
+        elseif ($l -match '^    interval\s*:\s*(.+)$') { $intervalIdx = $i }
+    }
+
+    $yamlUrl = $cleanUrl.Replace('\', '\\').Replace('"', '\"')
+    $urlChanged = $false
+
+    if ($typeVal -eq 'file') {
+        $newNodeLines = New-Object System.Collections.Generic.List[string]
+        $newNodeLines.Add('    type: http')
+        $newNodeLines.Add('    url: "' + $yamlUrl + '"')
+        if ($intervalIdx -lt 0) { $newNodeLines.Add('    interval: 86400') }
+        $newNodeLines.Add('    path: ./private/subscription-cache.yaml')
+        for ($i = $nodesStart + 1; $i -lt $nodesEnd; $i++) {
+            if ($i -eq $typeIdx -or $i -eq $pathIdx -or $i -eq $urlIdx) { continue }
+            $newNodeLines.Add($lines[$i])
+        }
+        $removeCount = $nodesEnd - ($nodesStart + 1)
+        if ($removeCount -gt 0) { $lines.RemoveRange($nodesStart + 1, $removeCount) }
+        $lines.InsertRange($nodesStart + 1, $newNodeLines)
+        $urlChanged = $true
+    } elseif ($typeVal -eq 'http') {
+        if ($urlIdx -ge 0) {
+            if ($existingUrl -cne $cleanUrl) {
+                $lines[$urlIdx] = '    url: "' + $yamlUrl + '"'
+                $urlChanged = $true
+            }
+        } else {
+            $lines.Insert($typeIdx + 1, '    url: "' + $yamlUrl + '"')
+            $urlChanged = $true
+        }
+    } else {
         throw 'config.yaml 的 proxy-providers.nodes 不是预期的 file/http 型，请手动检查后再试'
     }
 
-    # 订阅里没有 HK-/US- 前缀时去掉两组 filter（否则组会是空的）；保留 empty-fallback 防误直连
-    $names = Get-SubscriptionNodeNames $url
-    if ($null -eq $names) { Write-Warn2 '订阅暂时拉不到（稍后内核会自己再拉），本次跳过节点前缀检测' }
-    else {
-        $hasHK = @($names | Where-Object { $_ -like 'HK-*' }).Count -gt 0
-        $hasUS = @($names | Where-Object { $_ -like 'US-*' }).Count -gt 0
-        if ($names.Count -gt 0 -and -not ($hasHK -and $hasUS)) {
-            $text = [regex]::Replace($text, '(?m)^\s+filter: "\^(?:HK|US)-"\s*$', '')
-            Write-Warn2 '订阅节点没有 HK-/US- 前缀，已取消分组过滤（全部节点在两组均可用）'
+    # 2) 按订阅节点前缀动态维护 proxy-groups 中的香港组/美国组 filter（可移除，也可恢复）
+    $filterChanged = $false
+    $filterRemovedGroups = New-Object System.Collections.Generic.List[string]
+    $filterRestoredGroups = New-Object System.Collections.Generic.List[string]
+
+    if ($null -ne $NodeNames) {
+        $nameList = @($NodeNames | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        if ($nameList.Count -gt 0) {
+            $hasHK = @($nameList | Where-Object { $_ -like 'HK-*' }).Count -gt 0
+            $hasUS = @($nameList | Where-Object { $_ -like 'US-*' }).Count -gt 0
+            $groupTargets = @(
+                @{ Name = '香港组'; Filter = '^HK-'; Want = $hasHK },
+                @{ Name = '美国组'; Filter = '^US-'; Want = $hasUS }
+            )
+
+            $pgStart = -1
+            for ($i = 0; $i -lt $lines.Count; $i++) {
+                if ($lines[$i] -match '^proxy-groups\s*:\s*(?:#.*)?$') { $pgStart = $i; break }
+            }
+            if ($pgStart -ge 0) {
+                foreach ($gt in $groupTargets) {
+                    $pgEnd = $lines.Count
+                    for ($i = $pgStart + 1; $i -lt $lines.Count; $i++) {
+                        if ($lines[$i] -match '^\S' -and -not $lines[$i].StartsWith('#')) { $pgEnd = $i; break }
+                    }
+
+                    $gStart = -1
+                    for ($i = $pgStart + 1; $i -lt $pgEnd; $i++) {
+                        if ($lines[$i] -match '^  -\s+name\s*:\s*(.+)$') {
+                            if ((ConvertFrom-YamlScalar $Matches[1]) -eq $gt.Name) { $gStart = $i; break }
+                        }
+                    }
+                    if ($gStart -lt 0) { continue }
+
+                    $gEnd = $pgEnd
+                    for ($i = $gStart + 1; $i -lt $pgEnd; $i++) {
+                        if ($lines[$i] -match '^  -\s+') { $gEnd = $i; break }
+                    }
+
+                    $filterIdx = -1; $existingFilter = ''
+                    $useIdx = -1
+                    for ($i = $gStart + 1; $i -lt $gEnd; $i++) {
+                        if ($lines[$i] -match '^    filter\s*:\s*(.+)$') {
+                            $filterIdx = $i
+                            $existingFilter = ConvertFrom-YamlScalar $Matches[1]
+                        } elseif ($lines[$i] -match '^    use\s*:\s*') {
+                            $useIdx = $i
+                        }
+                    }
+
+                    if ($gt.Want) {
+                        if ($filterIdx -lt 0) {
+                            $insertAt = if ($useIdx -ge 0) { $useIdx + 1 } else { $gStart + 1 }
+                            $lines.Insert($insertAt, ('    filter: "{0}"' -f $gt.Filter))
+                            $filterChanged = $true
+                            $filterRestoredGroups.Add($gt.Name)
+                        }
+                    } else {
+                        if ($filterIdx -ge 0 -and $existingFilter -ceq $gt.Filter) {
+                            $lines.RemoveAt($filterIdx)
+                            $filterChanged = $true
+                            $filterRemovedGroups.Add($gt.Name)
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    $resultText = ($lines -join $nl)
+    if ($hadTrailingNewline) { $resultText += $nl }
+    $status = if ($urlChanged -or $filterChanged) { 'updated' } else { 'already' }
+    return [pscustomobject]@{
+        Status               = $status
+        Text                 = $resultText
+        UrlChanged           = $urlChanged
+        FilterChanged        = $filterChanged
+        FilterRemovedGroups  = @($filterRemovedGroups)
+        FilterRestoredGroups = @($filterRestoredGroups)
+    }
+}
+
+# 把 config.yaml 的 nodes provider 换成在线订阅（file → http），并按订阅节点名有无 HK-/US- 前缀维护分组 filter
+function Enable-SubscriptionProvider {
+    param([switch]$ForceCheckFilters)
+    $url = Get-SubscriptionUrl
+    $text = Get-ConfigText
+
+    if (-not $ForceCheckFilters) {
+        $probeOnly = Set-SubscriptionProviderInConfigText -ConfigText $text -Url $url -NodeNames $null
+        if ($probeOnly.Status -eq 'already') { return 'already' }
+    }
+
+    # 订阅里没有对应 HK-/US- 前缀时去掉该组 filter（否则组会是空的）；有前缀时自动恢复；保留 empty-fallback 防误直连
+    $names = Get-SubscriptionNodeNames $url
+    if ($null -eq $names) {
+        Write-Warn2 '订阅暂时拉不到（稍后内核会自己再拉），本次跳过节点前缀检测'
+    } else {
         Write-Info ("订阅节点数：{0}" -f $names.Count)
     }
 
-    [IO.File]::WriteAllText($ConfigFile, $text, (New-Object Text.UTF8Encoding($false)))
+    $res = Set-SubscriptionProviderInConfigText -ConfigText $text -Url $url -NodeNames $names
+    if ($res.FilterRemovedGroups.Count -gt 0) {
+        Write-Warn2 ("订阅节点缺少对应前缀，已取消以下分组的过滤（全部节点可用）：{0}" -f ($res.FilterRemovedGroups -join '、'))
+    }
+    if ($res.FilterRestoredGroups.Count -gt 0) {
+        Write-Ok ("订阅节点包含 HK-/US- 前缀，已恢复分组过滤：{0}" -f ($res.FilterRestoredGroups -join '、'))
+    }
+
+    if ($res.Status -eq 'already') { return 'already' }
+    [IO.File]::WriteAllText($ConfigFile, $res.Text, (New-Object Text.UTF8Encoding($false)))
     return 'updated'
 }
 
 # mihomo -t 不检查 Hy2 证书指纹格式，这里补一道
-function Get-FingerprintProblems {
-    $path = Join-Path $PrivDir 'nodes.yaml'
-    if (-not (Test-Path $path)) { return @() }
+function Find-FingerprintProblemsInText([string]$Text) {
+    if ([string]::IsNullOrEmpty($Text)) { return @() }
+    $clean = Remove-YamlComments $Text
     $bad = @()
-    $text = [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8)
-    foreach ($m in [regex]::Matches($text, '(?m)^\s*fingerprint:\s*"?([^"\r\n#]+?)"?\s*$')) {
-        $hex = ($m.Groups[1].Value -replace ':', '').Trim()
-        if ($hex -notmatch '^[0-9A-Fa-f]{64}$') { $bad += "证书指纹格式不对：$($m.Groups[1].Value)" }
+    foreach ($m in [regex]::Matches($clean, '(?m)^\s*(?:-\s+)?fingerprint\s*:\s*(.+)$')) {
+        $rawVal = ConvertFrom-YamlScalar $m.Groups[1].Value
+        $hex = ($rawVal -replace ':', '').Trim()
+        if ($hex -notmatch '^[0-9A-Fa-f]{64}$') { $bad += "证书指纹格式不对：$rawVal" }
     }
     return $bad
+}
+
+function Get-FingerprintProblems {
+    if (Test-SubscriptionMode) { return @() }
+    $path = Join-Path $PrivDir 'nodes.yaml'
+    if (-not (Test-Path $path)) { return @() }
+    $text = [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8)
+    return (Find-FingerprintProblemsInText $text)
 }
 
 function Test-MihomoConfig {
@@ -342,6 +1002,11 @@ function Test-MihomoConfig {
 
 # ---------- 快照 ----------
 function Save-Snapshot([string]$Dest) {
+    $isSub = Test-SubscriptionMode
+    $staleRel = if ($isSub) { 'private\nodes.yaml' } else { 'private\subscription.txt' }
+    $stalePath = Join-Path $Dest $staleRel
+    if (Test-Path $stalePath) { Remove-Item -Path $stalePath -Force -ErrorAction SilentlyContinue }
+
     foreach ($rel in (Get-ManagedFiles)) {
         $src = Join-Path $ConfDir $rel
         if (Test-Path $src) {
@@ -353,13 +1018,18 @@ function Save-Snapshot([string]$Dest) {
 }
 
 function Restore-Snapshot([string]$Src) {
-    foreach ($rel in (Get-ManagedFiles)) {
+    $snapHasSub = Test-Path (Join-Path $Src 'private\subscription.txt')
+    $candidates = @('config.yaml', 'private\infra-direct.yaml', 'private\nodes.yaml', 'private\subscription.txt')
+    foreach ($rel in $candidates) {
         $from = Join-Path $Src $rel
         if (Test-Path $from) {
             $to = Join-Path $ConfDir $rel
             New-Item -ItemType Directory -Path (Split-Path -Parent $to) -Force | Out-Null
             Copy-Item -Path $from -Destination $to -Force
         }
+    }
+    if (-not $snapHasSub -and (Test-Path $SubscriptionFile)) {
+        Remove-Item -Path $SubscriptionFile -Force -ErrorAction SilentlyContinue
     }
 }
 
