@@ -35,7 +35,7 @@ try {
     if ($FromPanel) { Write-Ok '已从面板导入文件接收订阅链接' }
 
     # 打码显示（面板 token / 查询参数 / Basic Auth 属凭据，日志不整段落盘）
-    $masked = Protect-SecretUrl $Url
+    $masked = Protect-SecretUrl $Url -Strict
     Write-Info "订阅链接：$masked"
 
     if (-not (Test-Path $MihomoExe)) {
@@ -69,7 +69,7 @@ try {
         # 4) 配置校验
         $t = Test-MihomoConfig
         if (-not $t.Ok) {
-            $t.Lines | Select-Object -Last 8 | ForEach-Object { Write-Info $_ }
+            $t.Lines | Select-Object -Last 8 | ForEach-Object { Write-Info (Protect-LogLine $_) }
             throw '配置校验未通过：链接可能拉不到节点或配置存在问题'
         }
         Write-Ok '配置校验通过'
@@ -93,7 +93,7 @@ try {
 
     # 5) 生效
     $svc = Get-MihomoService
-    $restartedOk = $false
+    $restartFailed = $false
     if ($svc -and $svc.Status -eq 'Running') {
         if ($NoRestart) {
             Write-Warn2 '-NoRestart：本次不重启，稍后双击 restart.cmd 生效'
@@ -103,6 +103,7 @@ try {
             if ($ans -notmatch '^[nN]') {
                 $restartScript = Join-Path $PSScriptRoot 'restart.ps1'
                 if (Test-IsAdmin) {
+                    $global:LASTEXITCODE = 0
                     & $restartScript -NoPause
                     $restartExit = $LASTEXITCODE
                 } else {
@@ -122,13 +123,14 @@ try {
                     $ver = Wait-Api 25
                     if ($ver) {
                         Save-Snapshot $AppliedDir
-                        $restartedOk = $true
                         Write-Ok "服务已重启（内核 $ver），订阅已加载并更新最近应用快照"
                     } else {
                         Write-Warn2 '重启完成但内核 API 暂未响应，几秒后请双击 status.cmd 确认'
+                        $restartFailed = $true
                     }
                 } elseif ($restartExit -gt 0) {
                     Write-Warn2 "服务重启返回异常（退出码 $restartExit），请双击 status.cmd 或 logs.cmd 排查"
+                    $restartFailed = $true
                 }
             }
             else {
@@ -141,9 +143,13 @@ try {
     }
 
     Write-Host ''
-    Write-Ok '导入完成。打开面板（panel.cmd）就能看到新节点与延迟'
+    if (-not $restartFailed) {
+        Write-Ok '导入完成。打开面板（panel.cmd）就能看到新节点与延迟'
+        $exitCode = 0
+    } else {
+        Write-Warn2 '订阅已写入并校验通过，但重启阶段出现异常；请运行 status.cmd / restart.cmd 确认'
+    }
     Write-Info "想换回文件模式：从 backup\history\subscription-import\$bakName 还原 config.yaml（或运行 rollback.cmd），删除 config\private\subscription.txt，放回 nodes.yaml 后双击 apply-config.cmd"
-    $exitCode = 0
 }
 catch {
     if ($_.Exception.Message -ne 'CANCEL-STOP') { Write-Fail $_.Exception.Message }

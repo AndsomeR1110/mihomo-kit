@@ -59,17 +59,11 @@ function Test-UpdateRootFileAllowed([string]$FileName) {
 function Resolve-TeredoRevertState([string]$SavedState) {
     if ([string]::IsNullOrWhiteSpace($SavedState)) { return 'default' }
     $s = $SavedState.Trim().ToLowerInvariant()
-    switch ($s) {
-        'disabled'         { return 'disabled' }
-        '禁用'             { return 'disabled' }
-        'client'           { return 'client' }
-        '客户端'           { return 'client' }
-        'enterpriseclient' { return 'enterpriseclient' }
-        '企业客户端'       { return 'enterpriseclient' }
-        'default'          { return 'default' }
-        '默认'             { return 'default' }
-        default            { return 'default' }
-    }
+    if ($s -match '^(?:disabled|禁用|已禁用)(?:\s*\(.*\))?$') { return 'disabled' }
+    if ($s -match '^(?:enterpriseclient|企业客户端)(?:\s*\(.*\))?$') { return 'enterpriseclient' }
+    if ($s -match '^(?:natawareclient|client|客户端)(?:\s*\(.*\))?$') { return 'client' }
+    if ($s -match '^(?:default|默认)(?:\s*\(.*\))?$') { return 'default' }
+    return 'default'
 }
 
 # ---------- 编码与参数转义 ----------
@@ -82,20 +76,45 @@ function ConvertFrom-Utf8Bytes([byte[]]$Bytes) {
     return [Text.Encoding]::UTF8.GetString($Bytes, $offset, $Bytes.Length - $offset)
 }
 
-function Get-AnsiEncoding {
+function Get-SystemAnsiCodePage {
+    try {
+        if (-not ('MihomoKit.CodePageNative' -as [type])) {
+            Add-Type -Namespace 'MihomoKit' -Name 'CodePageNative' -MemberDefinition @'
+[DllImport("kernel32.dll")]
+public static extern uint GetACP();
+'@ -ErrorAction Stop
+        }
+        $acp = [int][MihomoKit.CodePageNative]::GetACP()
+        if ($acp -gt 0) { return $acp }
+    } catch { }
+    try {
+        $regAcp = (Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Nls\CodePage' -Name 'ACP' -ErrorAction Stop).ACP
+        $parsed = 0
+        if ([int]::TryParse([string]$regAcp, [ref]$parsed) -and $parsed -gt 0) { return $parsed }
+    } catch { }
     try {
         $acp = [System.Globalization.CultureInfo]::InstalledUICulture.TextInfo.ANSICodePage
-        if ($acp -le 0) { $acp = [System.Globalization.CultureInfo]::CurrentCulture.TextInfo.ANSICodePage }
-        if ($acp -gt 0) {
-            try { return [Text.Encoding]::GetEncoding($acp) } catch {
+        if ($acp -gt 0) { return $acp }
+    } catch { }
+    return 0
+}
+
+function Get-AnsiEncoding {
+    $acp = Get-SystemAnsiCodePage
+    if ($acp -eq 65001) {
+        return (New-Object Text.UTF8Encoding($false))
+    }
+    if ($acp -gt 0) {
+        try { return [Text.Encoding]::GetEncoding($acp) } catch {
+            try {
                 $prov = [type]::GetType('System.Text.CodePagesEncodingProvider, System.Text.Encoding.CodePages')
                 if ($prov) {
                     [Text.Encoding]::RegisterProvider($prov::Instance)
                     return [Text.Encoding]::GetEncoding($acp)
                 }
-            }
+            } catch { }
         }
-    } catch { }
+    }
     return [Text.Encoding]::Default
 }
 
@@ -123,7 +142,11 @@ function Format-WindowsArgument([string]$Value) {
 }
 
 # ---------- 凭据脱敏 ----------
-function Protect-SecretUrl([string]$Url) {
+function Protect-SecretUrl {
+    param(
+        [string]$Url,
+        [switch]$Strict
+    )
     if ([string]::IsNullOrWhiteSpace($Url)) { return '' }
     $trimmed = $Url.Trim()
     $uri = $null
@@ -141,13 +164,15 @@ function Protect-SecretUrl([string]$Url) {
         } else {
             $segs = $path -split '/'
             $sensitiveParents = @('u', 's', 'sub', 'subscribe', 'token', 'secret', 'key', 'link', 'clash', 'mihomo')
+            $staticSafeSegments = @('api', 'v1', 'v2', 'v3', 'client', 'u', 's', 'sub', 'subscribe', 'token', 'secret', 'key', 'link', 'clash', 'mihomo', 'nodes', 'proxy', 'proxies', 'config', 'yaml')
             for ($i = 1; $i -lt $segs.Length; $i++) {
                 $seg = $segs[$i]
                 if ([string]::IsNullOrEmpty($seg)) { continue }
                 $prev = $segs[$i - 1].ToLowerInvariant()
                 $isAfterSensitive = ($sensitiveParents -contains $prev)
                 $isLongToken = ($seg.Length -ge 20 -and $seg -notmatch '\.' -and $seg -match '^[A-Za-z0-9_-]+$' -and $seg -match '[0-9]')
-                if ($isAfterSensitive -or $isLongToken) {
+                $isStrictSecret = ($Strict -and ($staticSafeSegments -notcontains $seg.ToLowerInvariant()))
+                if ($isAfterSensitive -or $isLongToken -or $isStrictSecret) {
                     $segs[$i] = if ($seg.Length -gt 6) { $seg.Substring(0, 4) + '…' } else { '***' }
                 }
             }
@@ -189,9 +214,12 @@ function Protect-LogLine([string]$Line) {
         }
         return (Protect-SecretUrl $raw) + $trail
     })
-    $out = [regex]::Replace($out, '(?i)(\bauthorization\s*[:=]\s*bearer\s+)([^\s"'',;}\]]+)', '$1***')
+    $out = [regex]::Replace($out, '(?i)(["'']?\bauthorization["'']?\s*[:=]\s*["'']?bearer\s+)([^"''\s,;}\]]+)', '$1***')
     $out = [regex]::Replace($out, '(?i)(\bbearer\s+)([A-Za-z0-9._~+/=-]{8,})', '$1***')
-    $out = [regex]::Replace($out, '(?i)(\b(?:token|secret|password|passwd|apikey|api_key|sub_token|access_token)\s*[:=]\s*)(["'']?)([^"''\s,;}\]]+)\2', '$1$2***$2')
+    $secretKey = '(?:token|secret|password|passwd|apikey|api_key|sub_token|access_token)'
+    $out = [regex]::Replace($out, "(?i)((?:^|[\s,{(\[])[`"']?$secretKey[`"']?\s*[:=]\s*`")(?:[^`"\\]|\\.)*(`")", '$1***$2')
+    $out = [regex]::Replace($out, "(?i)((?:^|[\s,{(\[])[`"']?$secretKey[`"']?\s*[:=]\s*')(?:[^'\\]|\\.)*(')", '$1***$2')
+    $out = [regex]::Replace($out, "(?i)((?:^|[\s,{(\[])[`"']?$secretKey[`"']?\s*[:=]\s*)([^`"'\s,;}\]]+)", '$1***')
     return $out
 }
 
@@ -297,16 +325,28 @@ function Invoke-SelfElevate {
     }
 }
 
-# 每次运行写一份记录到 logs\scripts\，方便 agent 或事后查看
+# 每次运行写一份记录到 logs\scripts\，方便 agent 或事后查看（支持子脚本嵌套调用，避免提前结束父脚本记录）
 function Start-RunLog([string]$Name) {
+    if ($null -eq $global:MihomoKitRunLogDepth) { $global:MihomoKitRunLogDepth = 0 }
+    if ($global:MihomoKitRunLogDepth -gt 0) {
+        $global:MihomoKitRunLogDepth++
+        return
+    }
     if (-not (Test-Path $ScriptLogDir)) { New-Item -ItemType Directory -Path $ScriptLogDir -Force | Out-Null }
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $path = Join-Path $ScriptLogDir "$Name-$stamp.log"
-    try { Start-Transcript -Path $path -Force | Out-Null } catch { }
+    try {
+        Start-Transcript -Path $path -Force | Out-Null
+        $global:MihomoKitRunLogDepth = 1
+    } catch { }
 }
 
 function Stop-RunLog {
-    try { Stop-Transcript | Out-Null } catch { }
+    if ($null -eq $global:MihomoKitRunLogDepth -or $global:MihomoKitRunLogDepth -le 0) { return }
+    $global:MihomoKitRunLogDepth--
+    if ($global:MihomoKitRunLogDepth -eq 0) {
+        try { Stop-Transcript | Out-Null } catch { }
+    }
 }
 
 function Wait-Close([switch]$NoPause) {
@@ -399,24 +439,58 @@ function Get-ConfigValueFromText([string]$Text, [string]$Key, [string]$Default =
     return $Default
 }
 
+function Test-ValidHostToken([string]$HostName) {
+    if ([string]::IsNullOrWhiteSpace($HostName)) { return $false }
+    if ($HostName -match '[\s"''<>\\/\x00-\x1F\x7F]') { return $false }
+    $ip = $null
+    if ([System.Net.IPAddress]::TryParse($HostName, [ref]$ip)) { return $true }
+    return ($HostName -match '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$')
+}
+
 function ConvertTo-ApiEndpointInfo([string]$Controller) {
     $c = if ([string]::IsNullOrWhiteSpace($Controller)) { '127.0.0.1:9097' } else { $Controller.Trim() }
-    $c = $c -replace '(?i)^https?://', ''
-    $c = $c -replace '/.*$', ''
-    $apiHost = '127.0.0.1'
-    $apiPort = 9097
-    if ($c -match '^\[([^\]]+)\]:(\d+)$') {
-        $h = $Matches[1].Trim()
-        $apiHost = if ($h -eq '::' -or $h -eq '0:0:0:0:0:0:0:0') { '127.0.0.1' } else { "[$h]" }
-        $apiPort = [int]$Matches[2]
-    } elseif ($c -match '^:(\d+)$') {
-        $apiHost = '127.0.0.1'
-        $apiPort = [int]$Matches[1]
-    } elseif ($c -match '^([^:]+):(\d+)$') {
-        $h = $Matches[1].Trim()
-        $apiHost = if ($h -eq '0.0.0.0' -or $h -eq '*') { '127.0.0.1' } else { $h }
-        $apiPort = [int]$Matches[2]
+    if ($c -match '[\s"''<>\\\x00-\x1F\x7F]') {
+        throw "config.yaml 的 external-controller 包含非法字符：$Controller"
     }
+    $c = $c -replace '(?i)^https?://', ''
+    $c = $c -replace '/+$', ''
+    if ($c.Contains('/')) {
+        throw "config.yaml 的 external-controller 格式无效：$Controller"
+    }
+
+    $rawHost = ''
+    $portStr = ''
+    if ($c -match '^\[([^\]]+)\]:(\d+)$') {
+        $rawHost = $Matches[1].Trim()
+        $portStr = $Matches[2]
+    } elseif ($c -match '^:(\d+)$') {
+        $rawHost = '127.0.0.1'
+        $portStr = $Matches[1]
+    } elseif ($c -match '^([^:]+):(\d+)$') {
+        $rawHost = $Matches[1].Trim()
+        $portStr = $Matches[2]
+    } else {
+        throw "config.yaml 的 external-controller 格式无效：$Controller"
+    }
+
+    $apiPort = 0
+    if (-not [int]::TryParse($portStr, [ref]$apiPort) -or $apiPort -lt 1 -or $apiPort -gt 65535) {
+        throw "config.yaml 的 external-controller 端口无效（需在 1..65535）：$Controller"
+    }
+
+    if ($rawHost -eq '0.0.0.0' -or $rawHost -eq '*' -or $rawHost -eq '::' -or $rawHost -eq '0:0:0:0:0:0:0:0') {
+        $rawHost = '127.0.0.1'
+    }
+    if (-not (Test-ValidHostToken $rawHost)) {
+        throw "config.yaml 的 external-controller 主机名无效：$Controller"
+    }
+
+    $ip = $null
+    $apiHost = $rawHost
+    if ([System.Net.IPAddress]::TryParse($rawHost, [ref]$ip) -and $ip.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6) {
+        $apiHost = '[{0}]' -f $ip.ToString()
+    }
+
     return [pscustomobject]@{
         Host = $apiHost
         Port = $apiPort
@@ -428,10 +502,25 @@ function Get-PanelUrl([string]$ApiHost, [int]$ApiPort, [string]$Secret) {
     if ([string]::IsNullOrWhiteSpace($Secret) -or $Secret -eq '__API_SECRET__') {
         throw 'config.yaml 里没有有效的 secret（仍是空值或 __API_SECRET__ 占位符），请先运行 prepare.cmd'
     }
-    $h = if ([string]::IsNullOrWhiteSpace($ApiHost)) { '127.0.0.1' } else { $ApiHost.Trim() }
-    $hostForQuery = $h.Trim('[', ']')
+    if ($ApiPort -lt 1 -or $ApiPort -gt 65535) {
+        throw "面板端口无效（需在 1..65535）：$ApiPort"
+    }
+    $hRaw = if ([string]::IsNullOrWhiteSpace($ApiHost)) { '127.0.0.1' } else { $ApiHost.Trim() }
+    $hBare = $hRaw.Trim('[', ']')
+    if ($hBare -eq '0.0.0.0' -or $hBare -eq '*' -or $hBare -eq '::' -or $hBare -eq '0:0:0:0:0:0:0:0') {
+        $hBare = '127.0.0.1'
+    }
+    if (-not (Test-ValidHostToken $hBare)) {
+        throw "面板主机名无效：$ApiHost"
+    }
+    $ip = $null
+    $authorityHost = $hBare
+    if ([System.Net.IPAddress]::TryParse($hBare, [ref]$ip) -and $ip.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6) {
+        $hBare = $ip.ToString()
+        $authorityHost = '[{0}]' -f $hBare
+    }
     return ('http://{0}:{1}/ui/?hostname={2}&port={1}&secret={3}' -f `
-        $h, $ApiPort, [uri]::EscapeDataString($hostForQuery), [uri]::EscapeDataString($Secret))
+        $authorityHost, $ApiPort, [uri]::EscapeDataString($hBare), [uri]::EscapeDataString($Secret))
 }
 
 function Get-ConfigValue([string]$Key, [string]$Default) {
@@ -654,12 +743,77 @@ function Get-Placeholders {
 # ---------- 订阅模式：改写 config.yaml ----------
 function Get-FlowMappingNameValue([string]$Inner) {
     if ([string]::IsNullOrWhiteSpace($Inner)) { return $null }
+    $len = $Inner.Length
+    $i = 0
+    $braceDepth = 0
+    $bracketDepth = 0
     $inSingle = $false
     $inDouble = $false
     $escaped = $false
-    $len = $Inner.Length
-    $i = 0
+    $expectKey = $true
+
     while ($i -lt $len) {
+        if ($expectKey -and $braceDepth -eq 0 -and $bracketDepth -eq 0 -and -not $inSingle -and -not $inDouble) {
+            while ($i -lt $len -and [char]::IsWhiteSpace($Inner[$i])) { $i++ }
+            if ($i -ge $len) { break }
+
+            $key = $null
+            $kStart = $i
+            $ch = $Inner[$i]
+            if ($ch -eq '"') {
+                $i++
+                $sb = New-Object System.Text.StringBuilder
+                $kEsc = $false
+                while ($i -lt $len) {
+                    $c = $Inner[$i]
+                    if ($kEsc) { [void]$sb.Append($c); $kEsc = $false }
+                    elseif ($c -eq '\') { $kEsc = $true }
+                    elseif ($c -eq '"') { $i++; break }
+                    else { [void]$sb.Append($c) }
+                    $i++
+                }
+                $key = $sb.ToString()
+            } elseif ($ch -eq "'") {
+                $i++
+                $sb = New-Object System.Text.StringBuilder
+                while ($i -lt $len) {
+                    $c = $Inner[$i]
+                    if ($c -eq "'") {
+                        if (($i + 1) -lt $len -and $Inner[$i + 1] -eq "'") { [void]$sb.Append("'"); $i += 2; continue }
+                        $i++; break
+                    }
+                    [void]$sb.Append($c)
+                    $i++
+                }
+                $key = $sb.ToString()
+            } else {
+                while ($i -lt $len -and $Inner[$i] -ne ':' -and $Inner[$i] -ne ',' -and $Inner[$i] -ne '{' -and $Inner[$i] -ne '}') { $i++ }
+                $key = $Inner.Substring($kStart, $i - $kStart).Trim()
+            }
+
+            while ($i -lt $len -and [char]::IsWhiteSpace($Inner[$i])) { $i++ }
+            if ($i -lt $len -and $Inner[$i] -eq ':') {
+                $i++
+                while ($i -lt $len -and [char]::IsWhiteSpace($Inner[$i])) { $i++ }
+                if ($key -ceq 'name') {
+                    if ($i -ge $len) { return $null }
+                    $rem = $Inner.Substring($i)
+                    if ($rem.StartsWith('"') -or $rem.StartsWith("'")) {
+                        return (ConvertFrom-YamlScalar $rem)
+                    }
+                    $endIdx = $rem.IndexOfAny([char[]]@(',', '}'))
+                    $rawVal = if ($endIdx -ge 0) { $rem.Substring(0, $endIdx) } else { $rem }
+                    return $rawVal.Trim()
+                }
+                $expectKey = $false
+                continue
+            } else {
+                $expectKey = $false
+                if ($i -eq $kStart) { $i++ }
+                continue
+            }
+        }
+
         $ch = $Inner[$i]
         if ($inDouble) {
             if ($escaped) { $escaped = $false }
@@ -676,21 +830,14 @@ function Get-FlowMappingNameValue([string]$Inner) {
             $i++
             continue
         }
-        if ($ch -eq '"') { $inDouble = $true; $i++; continue }
-        if ($ch -eq "'") { $inSingle = $true; $i++; continue }
 
-        $atKeyBoundary = ($i -eq 0 -or $Inner[$i - 1] -eq ',' -or [char]::IsWhiteSpace($Inner[$i - 1]))
-        if ($atKeyBoundary -and $Inner.Substring($i) -match '^(?:["'']?name["'']?)\s*:\s*') {
-            $valStart = $i + $Matches[0].Length
-            if ($valStart -ge $len) { return $null }
-            $rem = $Inner.Substring($valStart)
-            if ($rem.StartsWith('"') -or $rem.StartsWith("'")) {
-                return (ConvertFrom-YamlScalar $rem)
-            }
-            $endIdx = $rem.IndexOfAny([char[]]@(',', '}'))
-            $rawVal = if ($endIdx -ge 0) { $rem.Substring(0, $endIdx) } else { $rem }
-            return $rawVal.Trim()
-        }
+        if ($ch -eq '"') { $inDouble = $true }
+        elseif ($ch -eq "'") { $inSingle = $true }
+        elseif ($ch -eq '{') { $braceDepth++ }
+        elseif ($ch -eq '}') { if ($braceDepth -gt 0) { $braceDepth-- } }
+        elseif ($ch -eq '[') { $bracketDepth++ }
+        elseif ($ch -eq ']') { if ($bracketDepth -gt 0) { $bracketDepth-- } }
+        elseif ($ch -eq ',' -and $braceDepth -eq 0 -and $bracketDepth -eq 0) { $expectKey = $true }
         $i++
     }
     return $null
@@ -711,8 +858,9 @@ function Get-SubscriptionNodeNamesFromText([string]$Text) {
 
     $names = New-Object System.Collections.Generic.List[string]
     $inBlockItem = $false
+    $itemFoundName = $false
     $itemDashIndent = -1
-    $itemPropIndent = -1
+    $itemKeyIndent = -1
 
     for ($i = $startIdx; $i -lt $lines.Length; $i++) {
         $line = $lines[$i]
@@ -728,12 +876,13 @@ function Get-SubscriptionNodeNamesFromText([string]$Text) {
             $leadLen = ($line -replace '^(\s*).*$', '$1').Length
             if ($leadLen -le $itemDashIndent) {
                 $inBlockItem = $false
+                $itemFoundName = $false
             } else {
-                if ($itemPropIndent -lt 0) { $itemPropIndent = $leadLen }
-                if ($leadLen -eq $itemPropIndent -and $line -match '^\s+name\s*:\s*(.+)$') {
+                if ($itemKeyIndent -lt 0) { $itemKeyIndent = $leadLen }
+                if (-not $itemFoundName -and $leadLen -eq $itemKeyIndent -and $line -match '^\s+(?:["'']?name["'']?)\s*:\s*(.+)$') {
                     $val = ConvertFrom-YamlScalar $Matches[1]
                     if (-not [string]::IsNullOrWhiteSpace($val)) { $names.Add($val) }
-                    $inBlockItem = $false
+                    $itemFoundName = $true
                 }
                 continue
             }
@@ -742,13 +891,23 @@ function Get-SubscriptionNodeNamesFromText([string]$Text) {
         if ($line -match '^\s*-\s*\{(.*)\}\s*(?:#.*)?$') {
             $val = Get-FlowMappingNameValue $Matches[1]
             if (-not [string]::IsNullOrWhiteSpace($val)) { $names.Add($val) }
-        } elseif ($line -match '^\s*-\s+name\s*:\s*(.+)$') {
-            $val = ConvertFrom-YamlScalar $Matches[1]
+        } elseif ($line -match '^(\s*)-\s+(?:["'']?name["'']?)\s*:\s*(.+)$') {
+            $val = ConvertFrom-YamlScalar $Matches[2]
             if (-not [string]::IsNullOrWhiteSpace($val)) { $names.Add($val) }
-        } elseif ($line -match '^(\s*)-\s+[A-Za-z0-9_-]+\s*:') {
             $inBlockItem = $true
+            $itemFoundName = $true
             $itemDashIndent = $Matches[1].Length
-            $itemPropIndent = -1
+            $itemKeyIndent = $Matches[1].Length + 2
+        } elseif ($line -match '^((\s*)-\s+)(?:["'']?[A-Za-z0-9_-]+["'']?)\s*:') {
+            $inBlockItem = $true
+            $itemFoundName = $false
+            $itemDashIndent = $Matches[2].Length
+            $itemKeyIndent = $Matches[1].Length
+        } elseif ($line -match '^(\s*)-\s*(?:#.*)?$') {
+            $inBlockItem = $true
+            $itemFoundName = $false
+            $itemDashIndent = $Matches[1].Length
+            $itemKeyIndent = -1
         }
     }
 
@@ -861,8 +1020,8 @@ function Set-SubscriptionProviderInConfigText {
     if ($null -ne $NodeNames) {
         $nameList = @($NodeNames | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
         if ($nameList.Count -gt 0) {
-            $hasHK = @($nameList | Where-Object { $_ -like 'HK-*' }).Count -gt 0
-            $hasUS = @($nameList | Where-Object { $_ -like 'US-*' }).Count -gt 0
+            $hasHK = @($nameList | Where-Object { $_ -clike 'HK-*' }).Count -gt 0
+            $hasUS = @($nameList | Where-Object { $_ -clike 'US-*' }).Count -gt 0
             $groupTargets = @(
                 @{ Name = '香港组'; Filter = '^HK-'; Want = $hasHK },
                 @{ Name = '美国组'; Filter = '^US-'; Want = $hasUS }
@@ -905,7 +1064,14 @@ function Set-SubscriptionProviderInConfigText {
 
                     if ($gt.Want) {
                         if ($filterIdx -lt 0) {
-                            $insertAt = if ($useIdx -ge 0) { $useIdx + 1 } else { $gStart + 1 }
+                            if ($useIdx -ge 0) {
+                                $insertAt = $useIdx + 1
+                                while ($insertAt -lt $gEnd -and ($lines[$insertAt] -match '^\s{5,}\S' -or $lines[$insertAt] -match '^\s{4,}-\s')) {
+                                    $insertAt++
+                                }
+                            } else {
+                                $insertAt = $gStart + 1
+                            }
                             $lines.Insert($insertAt, ('    filter: "{0}"' -f $gt.Filter))
                             $filterChanged = $true
                             $filterRestoredGroups.Add($gt.Name)
@@ -1044,5 +1210,5 @@ function Show-RecentLog([int]$Lines = 30) {
     $f = Get-LatestCoreLog
     if (-not $f) { Write-Info '（还没有内核日志）'; return }
     Write-Info "日志文件：$($f.FullName)"
-    Get-Content -Path $f.FullName -Tail $Lines -Encoding UTF8 | ForEach-Object { Write-Host "    $_" }
+    Get-Content -Path $f.FullName -Tail $Lines -Encoding UTF8 | ForEach-Object { Write-Host ("    " + (Protect-LogLine $_)) }
 }

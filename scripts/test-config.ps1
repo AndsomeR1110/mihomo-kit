@@ -8,7 +8,7 @@ try {
     Write-Title '检查配置'
     if (-not (Test-Path $MihomoExe)) { throw '找不到 bin\mihomo.exe，请先运行 prepare.cmd' }
     $r = Test-MihomoConfig
-    $r.Lines | Select-Object -Last 8 | ForEach-Object { Write-Info $_ }
+    $r.Lines | Select-Object -Last 8 | ForEach-Object { Write-Info (Protect-LogLine $_) }
     if ($r.Ok) { Write-Ok '配置检查通过'; $exit = 0 }
     else { Write-Fail '配置检查未通过，未做任何改动' }
 }

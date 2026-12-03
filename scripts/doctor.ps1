@@ -33,7 +33,7 @@ try {
     if (Test-SubscriptionMode) {
         $u = Get-SubscriptionUrl
         # 报告里不泄露 token / 查询参数 / Basic Auth
-        $uMasked = Protect-SecretUrl $u
+        $uMasked = Protect-SecretUrl $u -Strict
         Doc ("节点来源：在线订阅（$uMasked）")
     } else {
         Doc '节点来源：本地文件 config\private\nodes.yaml'

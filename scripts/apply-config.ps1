@@ -11,7 +11,7 @@ try {
     Write-Title '1/4 检查新配置'
     $t = Test-MihomoConfig
     if (-not $t.Ok) {
-        $t.Lines | Select-Object -Last 8 | ForEach-Object { Write-Info $_ }
+        $t.Lines | Select-Object -Last 8 | ForEach-Object { Write-Info (Protect-LogLine $_) }
         throw '新配置检查未通过，未做任何改动，服务继续使用原配置'
     }
     Write-Ok '检查通过'
