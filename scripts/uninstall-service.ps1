@@ -4,16 +4,38 @@ param([switch]$NoPause)
 Invoke-SelfElevate -ScriptPath $PSCommandPath -BoundParams $PSBoundParameters
 Start-RunLog 'uninstall-service'
 
+$exitCode = 1
 try {
     Write-Title '注销服务'
-    if (-not (Get-MihomoService)) { Write-Ok '服务本来就没有注册'; return }
-    Stop-MihomoService
-    $r = Invoke-Native $WinSWExe @('uninstall')
-    $r.Output | ForEach-Object { Write-Info $_ }
-    Start-Sleep -Seconds 2
-    if (Get-MihomoService) { Write-Warn2 '服务仍显示存在，重启电脑后会消失' }
-    else { Write-Ok '服务已注销，现在是直连状态' }
-    Write-Info '如需恢复 IPv6：system-tweaks.cmd -Revert'
+    if (-not (Get-MihomoService)) {
+        Write-Ok '服务本来就没有注册'
+        $exitCode = 0
+    } else {
+        Stop-MihomoService
+        $uninstalled = $false
+        if (Test-Path $WinSWExe) {
+            $r = Invoke-Native $WinSWExe @('uninstall')
+            $r.Output | ForEach-Object { Write-Info $_ }
+            if ($r.ExitCode -eq 0) { $uninstalled = $true }
+        } else {
+            Write-Warn2 '未找到 bin\mihomo-service.exe，改用 sc.exe delete 注销服务'
+        }
+        if (-not $uninstalled -and (Get-MihomoService)) {
+            $sc = Invoke-Native 'sc.exe' @('delete', $ServiceName)
+            $sc.Output | ForEach-Object { Write-Info $_ }
+            if ($sc.ExitCode -eq 0) { $uninstalled = $true }
+        }
+        Start-Sleep -Seconds 2
+        if (Get-MihomoService) {
+            Write-Warn2 '服务仍显示存在，重启电脑后会消失'
+            if ($uninstalled) { $exitCode = 0 }
+        } else {
+            Write-Ok '服务已注销，现在是直连状态'
+            $exitCode = 0
+        }
+        Write-Info '如需恢复 IPv6：双击 system-tweaks-revert.cmd'
+    }
 }
 catch { Write-Fail $_.Exception.Message }
 finally { Wait-Close -NoPause:$NoPause }
+exit $exitCode

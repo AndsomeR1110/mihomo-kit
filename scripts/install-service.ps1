@@ -5,6 +5,7 @@ param([switch]$Force, [switch]$NoPause)
 Invoke-SelfElevate -ScriptPath $PSCommandPath -BoundParams $PSBoundParameters
 Start-RunLog 'install-service'
 
+$exitCode = 1
 try {
     Write-Title '1/5 前置检查'
     foreach ($f in @($MihomoExe, $WinSWExe, (Join-Path $BinDir 'mihomo-service.xml'))) {
@@ -30,9 +31,25 @@ try {
 
     Write-Title '3/5 注册服务'
     $svc = Get-MihomoService
+    $needRegister = $true
     if ($svc) {
-        Write-Ok '服务已存在，跳过注册'
-    } else {
+        $regPath = $null
+        try {
+            $svcInfo = Get-CimInstance -ClassName Win32_Service -Filter ("Name='{0}'" -f $ServiceName) -ErrorAction Stop
+            if ($svcInfo -and $svcInfo.PathName) { $regPath = ($svcInfo.PathName.Trim() -replace '^"(.*)"$', '$1') }
+        } catch { }
+        if ($regPath -and ($regPath -ine $WinSWExe)) {
+            Write-Warn2 "检测到已有服务指向旧目录（$regPath），正在重新注册到当前目录（$WinSWExe）……"
+            Stop-MihomoService
+            $del = Invoke-Native 'sc.exe' @('delete', $ServiceName)
+            $del.Output | ForEach-Object { Write-Info $_ }
+            Start-Sleep -Seconds 2
+        } else {
+            Write-Ok '服务已存在，跳过注册'
+            $needRegister = $false
+        }
+    }
+    if ($needRegister) {
         $r = Invoke-Native $WinSWExe @('install')
         $r.Output | ForEach-Object { Write-Info $_ }
         if (-not (Get-MihomoService)) {
@@ -65,6 +82,8 @@ try {
 
     Write-Host ''
     Write-Ok "完成。面板：$(Get-ApiBase)/ui （后端地址 $(Get-ApiBase)，密钥见 config.yaml 的 secret）"
+    $exitCode = 0
 }
 catch { Write-Fail $_.Exception.Message }
 finally { Wait-Close -NoPause:$NoPause }
+exit $exitCode

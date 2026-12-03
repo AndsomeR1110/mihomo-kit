@@ -228,7 +228,7 @@ sniffer:
 # ---------- TUN ----------
 tun:
   enable: true
-  stack: gvisor               # 纯用户态，不依赖 Windows 防火墙放行；观察期可试 mips（上游默认）
+  stack: gvisor               # 纯用户态，不依赖 Windows 防火墙放行；观察期可试 mixed（上游默认）
   device: Mihomo
   auto-route: true
   auto-detect-interface: true # 换网（学校/宿舍/热点）后自动跟随新网卡

@@ -5,6 +5,7 @@ param([switch]$NoPause)
 Invoke-SelfElevate -ScriptPath $PSCommandPath -BoundParams $PSBoundParameters
 Start-RunLog 'rescue'
 
+$exitCode = 1
 try {
     Write-Title '1/4 停止 mihomo'
     if (Get-MihomoService) {
@@ -27,10 +28,12 @@ try {
     if ($r.Code -eq '200') { Write-Ok '直连正常（百度可访问）' }
     else {
         Write-Warn2 "直连仍不通（HTTP $($r.Code)）。可能需要重新登录校园网，或检查 Wi-Fi 本身"
-        Write-Info '如果之前执行过 system-tweaks -Apply，也可以运行 system-tweaks.cmd -Revert 排除 IPv6 设置的影响'
+        Write-Info '如果之前执行过系统调整，也可以双击 system-tweaks-revert.cmd 排除 IPv6 设置的影响'
     }
     Write-Host ''
     Write-Info '下一步：排查后用 start.cmd 恢复代理；或打开 Clash Verge 并开启系统代理临时替代'
+    $exitCode = 0
 }
 catch { Write-Fail $_.Exception.Message }
 finally { Wait-Close -NoPause:$NoPause }
+exit $exitCode
