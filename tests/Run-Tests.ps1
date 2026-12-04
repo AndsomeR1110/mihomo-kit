@@ -686,7 +686,11 @@ Invoke-Test 'make-panel-shortcut.ps1 writes ANSI .url with escaped secret and re
         Assert-True (Test-Path $lnkPath) 'Shortcut file not created'
         $contentAnsi = [IO.File]::ReadAllText($lnkPath, $ansiEnc)
         Assert-True ($contentAnsi.Contains('URL=http://127.0.0.1:9098/ui/?hostname=127.0.0.1&port=9098&secret=sec%231%262%2B3')) "Unexpected URL in shortcut: $contentAnsi"
-        Assert-True ($contentAnsi.Contains((Join-Path $kitTmp 'panel-icon.ico'))) "ANSI decode failed for IconFile path under CP$($ansiEnc.CodePage): $contentAnsi"
+        $iconMatch = [regex]::Match($contentAnsi, '(?m)^IconFile=(.+?)\r?$')
+        Assert-True $iconMatch.Success "Missing IconFile line in shortcut: $contentAnsi"
+        $writtenIcon = $iconMatch.Groups[1].Value.Trim()
+        Assert-True ($writtenIcon.EndsWith("\$folderName\panel-icon.ico")) "ANSI decode failed for IconFile folder '$folderName' under CP$($ansiEnc.CodePage): $writtenIcon"
+        Assert-True (Test-Path -LiteralPath $writtenIcon) "IconFile target does not exist on disk: $writtenIcon"
     } finally {
         Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
     }
