@@ -24,19 +24,27 @@ $RuleSets = [ordered]@{
 }
 
 function Get-File([string]$Url, [string]$OutFile) {
-    # 国内网络优先走 gh-proxy.com 镜像，失败回退直连；30 秒速度低于 10KB/s 视为失败
-    foreach ($u in @(($Mirror + $Url), $Url)) {
+    # 指定 -Proxy 时优先直连，未指定时国内网络优先走 gh-proxy.com 镜像、失败回退直连；先下到 .part 再原子替换
+    $urls = if ($Proxy) { @($Url, ($Mirror + $Url)) } else { @(($Mirror + $Url), $Url) }
+    $part = "$OutFile.part"
+    foreach ($u in $urls) {
+        if (Test-Path $part) { Remove-Item $part -Force -ErrorAction SilentlyContinue }
         $a = @('-sSL', '--fail', '--retry', '1', '--connect-timeout', '8', '--max-time', '300',
-               '--speed-limit', '10240', '--speed-time', '30', '-o', $OutFile)
+               '--speed-limit', '10240', '--speed-time', '30', '-o', $part)
         if ($Proxy) { $a += @('-x', $Proxy) }
         $a += $u
         $r = Invoke-Native 'curl.exe' $a
-        if ($r.ExitCode -eq 0 -and (Test-Path $OutFile) -and (Get-Item $OutFile).Length -gt 0) { return $true }
+        if ($r.ExitCode -eq 0 -and (Test-Path $part) -and (Get-Item $part).Length -gt 0) {
+            Move-Item -Path $part -Destination $OutFile -Force
+            return $true
+        }
+        if (Test-Path $part) { Remove-Item $part -Force -ErrorAction SilentlyContinue }
     }
     return $false
 }
 
 $failed = 0
+$exitCode = 1
 try {
     Write-Title '1/6 创建目录'
     foreach ($d in @($BinDir, $PrivDir, (Join-Path $ConfDir 'ruleset'), (Join-Path $ConfDir 'ui'), $LogDir, $BackupDir)) {
@@ -48,24 +56,27 @@ try {
     if ((Test-Path $MihomoExe) -and -not $Force) {
         Write-Ok '已存在 bin\mihomo.exe（加 -Force 可覆盖）'
     } else {
-        $zip = Join-Path $env:TEMP 'mihomo-kernel.zip'
-        $tmp = Join-Path $env:TEMP 'mihomo-kernel-extract'
-        if (Get-File $KernelUrl $zip) {
-            if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
-            Expand-Archive -Path $zip -DestinationPath $tmp -Force
-            $inner = Get-ChildItem $tmp -Filter '*.exe' -Recurse | Select-Object -First 1
-            if ($inner) {
-                Copy-Item -Path $inner.FullName -Destination $MihomoExe -Force
-                Write-Ok '已下载并解压到 bin\mihomo.exe'
+        $zip = Join-Path $env:TEMP ('mihomo-kernel-' + [guid]::NewGuid().ToString('N') + '.zip')
+        $tmp = Join-Path $env:TEMP ('mihomo-kernel-extract-' + [guid]::NewGuid().ToString('N'))
+        try {
+            if (Get-File $KernelUrl $zip) {
+                if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
+                Expand-Archive -Path $zip -DestinationPath $tmp -Force
+                $inner = Get-ChildItem $tmp -Filter '*.exe' -Recurse | Select-Object -First 1
+                if ($inner) {
+                    Copy-Item -Path $inner.FullName -Destination $MihomoExe -Force
+                    Write-Ok '已下载并解压到 bin\mihomo.exe'
+                } else {
+                    Write-Fail '内核压缩包里没有找到 exe'
+                    $failed++
+                }
             } else {
-                Write-Fail '内核压缩包里没有找到 exe'
+                Write-Fail "内核下载失败（直连与镜像都没成功）：$KernelUrl"
                 $failed++
             }
+        } finally {
             Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
             Remove-Item $zip -Force -ErrorAction SilentlyContinue
-        } else {
-            Write-Fail "内核下载失败（直连与镜像都没成功）：$KernelUrl"
-            $failed++
         }
     }
     if (Test-Path $MihomoExe) {
@@ -87,19 +98,23 @@ try {
     if ((Test-Path (Join-Path $uiDir 'index.html')) -and -not $Force) {
         Write-Ok '面板已存在'
     } else {
-        $zip = Join-Path $env:TEMP 'zashboard-dist.zip'
-        $tmp = Join-Path $env:TEMP 'zashboard-extract'
-        if (Get-File $UiUrl $zip) {
-            if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
-            Expand-Archive -Path $zip -DestinationPath $tmp -Force
-            $inner = Join-Path $tmp 'dist'
-            if (-not (Test-Path $inner)) { $inner = $tmp }
-            Get-ChildItem $uiDir -Force | Remove-Item -Recurse -Force
-            Copy-Item -Path (Join-Path $inner '*') -Destination $uiDir -Recurse -Force
-            Remove-Item $tmp -Recurse -Force; Remove-Item $zip -Force
-            Write-Ok '已解压到 config\ui'
-        } else {
-            Write-Fail "下载失败：$UiUrl"; $failed++
+        $zip = Join-Path $env:TEMP ('zashboard-dist-' + [guid]::NewGuid().ToString('N') + '.zip')
+        $tmp = Join-Path $env:TEMP ('zashboard-extract-' + [guid]::NewGuid().ToString('N'))
+        try {
+            if (Get-File $UiUrl $zip) {
+                if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
+                Expand-Archive -Path $zip -DestinationPath $tmp -Force
+                $inner = Join-Path $tmp 'dist'
+                if (-not (Test-Path $inner)) { $inner = $tmp }
+                Get-ChildItem $uiDir -Force | Remove-Item -Recurse -Force
+                Copy-Item -Path (Join-Path $inner '*') -Destination $uiDir -Recurse -Force
+                Write-Ok '已解压到 config\ui'
+            } else {
+                Write-Fail "下载失败：$UiUrl"; $failed++
+            }
+        } finally {
+            Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item $zip -Force -ErrorAction SilentlyContinue
         }
     }
 
@@ -122,7 +137,8 @@ try {
     $text = Get-ConfigText
     if ($text.Contains('__API_SECRET__')) {
         $bytes = New-Object byte[] 24
-        [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+        $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+        try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
         $secret = -join ($bytes | ForEach-Object { $_.ToString('x2') })
         $text = $text.Replace('__API_SECRET__', $secret)
         [IO.File]::WriteAllText($ConfigFile, $text, (New-Object Text.UTF8Encoding($false)))
@@ -130,7 +146,12 @@ try {
     } else {
         Write-Ok '面板密钥已存在'
     }
-    foreach ($n in @('nodes', 'infra-direct')) {
+    $isSub = Test-SubscriptionMode
+    $privTemplates = if ($isSub) { @('infra-direct') } else { @('nodes', 'infra-direct') }
+    if ($isSub) {
+        Write-Ok '检测到订阅模式（config\private\subscription.txt），跳过生成 nodes.yaml 模板'
+    }
+    foreach ($n in $privTemplates) {
         $real = Join-Path $PrivDir "$n.yaml"
         $tpl  = Join-Path $PrivDir "$n.example.yaml"
         if (-not (Test-Path $real) -and (Test-Path $tpl)) {
@@ -147,8 +168,14 @@ try {
         Write-Warn2 '还有占位符没填：'
         $ph | ForEach-Object { Write-Info "- $_" }
     }
-    if ($failed -eq 0) { Write-Ok '准备完成。下一步：填好 private 下的两个文件，然后运行 test-config.cmd' }
-    else { Write-Fail "$failed 项失败，请检查网络或代理后重试（已完成的项不会重复下载）" }
+    if ($failed -eq 0) {
+        $nextHint = if ($isSub) { '准备完成。下一步：填好 config\private\infra-direct.yaml，然后运行 test-config.cmd' }
+                    else { '准备完成。下一步：填好 private 下的两个文件，然后运行 test-config.cmd' }
+        Write-Ok $nextHint
+        $exitCode = 0
+    } else {
+        Write-Fail "$failed 项失败，请检查网络或代理后重试（已完成的项不会重复下载）"
+    }
 }
 catch {
     Write-Fail $_.Exception.Message
@@ -156,3 +183,4 @@ catch {
 finally {
     Wait-Close -NoPause:$NoPause
 }
+exit $exitCode

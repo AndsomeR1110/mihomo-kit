@@ -13,6 +13,7 @@ param(
 Invoke-SelfElevate -ScriptPath $PSCommandPath -BoundParams $PSBoundParameters
 Start-RunLog 'install'
 
+$exitCode = 1
 try {
     Write-Title '1/7 安装位置检查'
     if ($Root -match ' ') { throw "目录路径里有空格：$Root`n请把整个文件夹移到没有空格的路径（例如 C:\mihomo 或 D:\mihomo）后重试" }
@@ -26,8 +27,7 @@ try {
     $svc = Get-MihomoService
     $svcRunning = ($svc -and $svc.Status -eq 'Running')
     if ($svc) { Write-Ok "服务 mihomo 已存在（$($svc.Status)），本次将重新应用配置" }
-    $base = Get-ApiBase
-    $ctrlPort = [int](($base -split ':')[2])
+    $ctrlPort = Get-ApiPort
     $taken = @()
     if (-not $svcRunning) {
         foreach ($p in @((Get-MixedPort), $ctrlPort)) {
@@ -40,7 +40,9 @@ try {
     Write-Ok '没有端口冲突'
 
     Write-Title '3/7 下载补齐（已有文件自动跳过）'
+    $global:LASTEXITCODE = 0
     & "$PSScriptRoot\prepare.ps1" -Proxy $Proxy -NoPause
+    if ($LASTEXITCODE -ne 0) { throw "准备阶段（prepare.ps1）未完成（退出码 $LASTEXITCODE），请检查网络或代理后重试" }
     foreach ($f in @($MihomoExe, $WinSWExe, (Join-Path $ConfDir 'ui\index.html'))) {
         if (-not (Test-Path $f)) { throw "缺少 $f，下载没有完成。请检查网络后重试 install.cmd" }
     }
@@ -50,13 +52,19 @@ try {
     Write-Ok '程序文件齐全'
 
     Write-Title '4/7 私有文件检查'
-    if (Test-SubscriptionMode) {
-        # 订阅模式：节点在线拉取，只要 infra-direct.yaml + subscription.txt 里的链接
-        if (-not (Test-Path (Join-Path $PrivDir 'infra-direct.yaml'))) {
-            Write-Info '说明：订阅模式仍需要 infra-direct.yaml（分享者提供）→ 放进 config\private\'
-            throw '订阅模式缺 config\private\infra-direct.yaml'
+    $hasNonEmptySubFile = (Test-Path $SubscriptionFile) -and -not [string]::IsNullOrWhiteSpace([IO.File]::ReadAllText($SubscriptionFile, [Text.Encoding]::UTF8))
+    if ($hasNonEmptySubFile) {
+        # 订阅模式：节点在线拉取，校验 subscription.txt 单行格式以及 infra-direct.yaml / config.yaml 占位符
+        $subUrl = Get-SubscriptionUrl
+        $ph = Get-Placeholders
+        if ($ph.Count -gt 0) {
+            $ph | ForEach-Object { Write-Warn2 $_ }
+            Write-Host ''
+            Write-Info '说明：订阅模式仍需要填好 config\private\infra-direct.yaml（或向分享者索取后覆盖）。'
+            Write-Info '填好后重新运行 install.cmd（之前的进度都会保留）'
+            throw '订阅模式私有文件未就绪（存在缺失文件或未替换占位符）'
         }
-        Write-Info ("订阅链接：{0}" -f (Get-SubscriptionUrl))
+        Write-Info ("订阅链接：{0}" -f (Protect-SecretUrl $subUrl -Strict))
         $sub = Enable-SubscriptionProvider
         if ($sub -eq 'already') { Write-Ok '订阅模式：config.yaml 已指向此订阅' }
         else { Write-Ok '订阅模式：config.yaml 已切换为在线订阅' }
@@ -86,7 +94,7 @@ try {
     if ($ApplyTweaks) { $wantTweaks = $true }
     elseif ($Yes)     { $wantTweaks = $false }
     else {
-        $ans2 = Read-Host '关闭网卡 IPv6 与 Teredo，防止流量绕过代理（校园网建议 Y，随时可用 system-tweaks-revert 恢复）？[y/N]'
+        $ans2 = Read-Host '关闭网卡 IPv6 与 Teredo，防止流量绕过代理（校园网建议 Y，随时可用 system-tweaks-revert.cmd 恢复）？[y/N]'
         $wantTweaks = $ans2 -match '^[yY]'
     }
     $shortcutText = '否'; if ($wantShortcut) { $shortcutText = '是' }
@@ -95,7 +103,9 @@ try {
 
     if ($wantTweaks) {
         Write-Title '6/7 系统调整'
+        $global:LASTEXITCODE = 0
         & "$PSScriptRoot\system-tweaks.ps1" -Apply -NoPause
+        if ($LASTEXITCODE -ne 0) { throw "系统调整（system-tweaks.ps1）执行失败（退出码 $LASTEXITCODE）" }
     } else {
         Write-Title '6/7 系统调整（跳过）'
     }
@@ -103,17 +113,22 @@ try {
     Write-Title '7/7 配置检查与服务安装'
     $t = Test-MihomoConfig
     if (-not $t.Ok) {
-        $t.Lines | Select-Object -Last 8 | ForEach-Object { Write-Info $_ }
+        $t.Lines | Select-Object -Last 8 | ForEach-Object { Write-Info (Protect-LogLine $_) }
         throw '配置检查未通过'
     }
     Write-Ok '配置检查通过'
 
     if ($DryRun) {
         Write-Warn2 '-DryRun：到此为止，不注册服务、不改动网络'
+        $exitCode = 0
         throw 'DRYRUN-STOP'
     }
 
+    $global:LASTEXITCODE = 0
     & "$PSScriptRoot\install-service.ps1" -NoPause
+    if ($LASTEXITCODE -ne 0) {
+        throw "服务安装或启动失败（install-service.ps1 退出码 $LASTEXITCODE）。可运行 rescue.cmd 恢复直连，然后看日志排查（logs.cmd）"
+    }
 
     $ok = $false
     $svc2 = Get-MihomoService
@@ -123,8 +138,11 @@ try {
     } else {
         Write-Ok '服务运行中'
         if ($wantShortcut) {
+            $global:LASTEXITCODE = 0
             & "$PSScriptRoot\make-panel-shortcut.ps1" -NoPause
+            if ($LASTEXITCODE -ne 0) { throw "创建桌面快捷方式失败（make-panel-shortcut.ps1 退出码 $LASTEXITCODE）" }
         }
+        $exitCode = 0
     }
 
     Write-Host ''
@@ -139,3 +157,4 @@ catch {
 finally {
     Wait-Close -NoPause:$NoPause
 }
+exit $exitCode

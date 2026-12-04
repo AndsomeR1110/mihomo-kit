@@ -4,13 +4,14 @@ param([switch]$NoPause)
 Invoke-SelfElevate -ScriptPath $PSCommandPath -BoundParams $PSBoundParameters
 Start-RunLog 'apply-config'
 
+$exitCode = 1
 try {
     if (-not (Get-MihomoService)) { throw '服务未注册，请先运行 install-service.cmd' }
 
     Write-Title '1/4 检查新配置'
     $t = Test-MihomoConfig
     if (-not $t.Ok) {
-        $t.Lines | Select-Object -Last 8 | ForEach-Object { Write-Info $_ }
+        $t.Lines | Select-Object -Last 8 | ForEach-Object { Write-Info (Protect-LogLine $_) }
         throw '新配置检查未通过，未做任何改动，服务继续使用原配置'
     }
     Write-Ok '检查通过'
@@ -39,16 +40,18 @@ try {
         } else {
             Write-Fail '没有可退回的版本，请运行 rescue.cmd 恢复直连'
         }
-        return
+    } else {
+        Write-Ok "内核已就绪：$ver"
+        Save-Snapshot $AppliedDir
+        if (Test-Egress) { Write-Ok '默认出口连通' }
+        else { Write-Warn2 '默认出口不通。若是新配置导致的，运行 rollback.cmd 退回“已知可用”版本' }
+        $u = Get-Trace $ProbeAI
+        if ($u.Loc -eq 'US') { Write-Ok 'AI 出口为美国' }
+        else { Write-Warn2 ("AI 出口检查：ip={0} loc={1}" -f $u.Ip, $u.Loc) }
+        Write-Info '新配置稳定用几天后，运行 mark-good.cmd 把它保存为“已知可用”版本'
+        $exitCode = 0
     }
-    Write-Ok "内核已就绪：$ver"
-    Save-Snapshot $AppliedDir
-    if (Test-Egress) { Write-Ok '默认出口连通' }
-    else { Write-Warn2 '默认出口不通。若是新配置导致的，运行 rollback.cmd 退回“已知可用”版本' }
-    $u = Get-Trace $ProbeAI
-    if ($u.Loc -eq 'US') { Write-Ok 'AI 出口为美国' }
-    else { Write-Warn2 ("AI 出口检查：ip={0} loc={1}" -f $u.Ip, $u.Loc) }
-    Write-Info '新配置稳定用几天后，运行 mark-good.cmd 把它保存为“已知可用”版本'
 }
 catch { Write-Fail $_.Exception.Message }
 finally { Wait-Close -NoPause:$NoPause }
+exit $exitCode

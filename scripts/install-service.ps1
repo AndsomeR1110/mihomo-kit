@@ -5,6 +5,7 @@ param([switch]$Force, [switch]$NoPause)
 Invoke-SelfElevate -ScriptPath $PSCommandPath -BoundParams $PSBoundParameters
 Start-RunLog 'install-service'
 
+$exitCode = 1
 try {
     Write-Title '1/5 前置检查'
     foreach ($f in @($MihomoExe, $WinSWExe, (Join-Path $BinDir 'mihomo-service.xml'))) {
@@ -19,7 +20,7 @@ try {
 
     $t = Test-MihomoConfig
     if (-not $t.Ok) {
-        $t.Lines | Select-Object -Last 8 | ForEach-Object { Write-Info $_ }
+        $t.Lines | Select-Object -Last 8 | ForEach-Object { Write-Info (Protect-LogLine $_) }
         throw '配置检查未通过'
     }
     Write-Ok '配置检查通过'
@@ -29,14 +30,51 @@ try {
     else { Write-Ok '系统代理本来就是关闭的' }
 
     Write-Title '3/5 注册服务'
+    $getRegisteredPath = {
+        try {
+            $svcInfo = Get-CimInstance -ClassName Win32_Service -Filter ("Name='{0}'" -f $ServiceName) -ErrorAction Stop
+            if ($svcInfo -and $svcInfo.PathName) {
+                $raw = $svcInfo.PathName.Trim()
+                if ($raw -match '^"([^"]+)"') { return $Matches[1] }
+                return (($raw -split '\s+', 2)[0])
+            }
+        } catch { }
+        return $null
+    }
     $svc = Get-MihomoService
+    $needRegister = $true
     if ($svc) {
-        Write-Ok '服务已存在，跳过注册'
-    } else {
+        $regPath = & $getRegisteredPath
+        if ($regPath -and ($regPath -ine $WinSWExe)) {
+            Write-Warn2 "检测到已有服务指向旧目录（$regPath），正在重新注册到当前目录（$WinSWExe）……"
+            Stop-MihomoService
+            $del = Invoke-Native 'sc.exe' @('delete', $ServiceName)
+            $del.Output | ForEach-Object { Write-Info $_ }
+            if ($del.ExitCode -ne 0 -and $del.ExitCode -ne 1060) {
+                throw "卸载旧服务失败（sc.exe delete 退出码 $($del.ExitCode)），请关闭服务管理器或托盘程序后重试"
+            }
+            $gone = $false
+            for ($waitIdx = 0; $waitIdx -lt 20; $waitIdx++) {
+                if (-not (Get-MihomoService)) { $gone = $true; break }
+                Start-Sleep -Milliseconds 500
+            }
+            if (-not $gone) {
+                throw '旧服务仍在等待删除（可能被 services.msc 或托盘程序占用），请关闭相关窗口或重启电脑后再重试'
+            }
+        } else {
+            Write-Ok '服务已存在，跳过注册'
+            $needRegister = $false
+        }
+    }
+    if ($needRegister) {
         $r = Invoke-Native $WinSWExe @('install')
         $r.Output | ForEach-Object { Write-Info $_ }
-        if (-not (Get-MihomoService)) {
-            throw ('服务注册失败。如果 360 等安全软件弹窗拦截，请选择“允许”，并把本目录（' + $Root + '）加入信任区后重试')
+        if ($r.ExitCode -ne 0 -or -not (Get-MihomoService)) {
+            throw ('服务注册失败（退出码 {0}）。如果 360 等安全软件弹窗拦截，请选择“允许”，并把本目录（{1}）加入信任区后重试' -f $r.ExitCode, $Root)
+        }
+        $afterPath = & $getRegisteredPath
+        if ($afterPath -and ($afterPath -ine $WinSWExe)) {
+            throw "服务注册后路径仍指向旧目录（$afterPath），请重启电脑后重试"
         }
         Write-Ok '服务 mihomo 已注册（开机自启，崩溃自动拉起）'
     }
@@ -65,6 +103,8 @@ try {
 
     Write-Host ''
     Write-Ok "完成。面板：$(Get-ApiBase)/ui （后端地址 $(Get-ApiBase)，密钥见 config.yaml 的 secret）"
+    $exitCode = 0
 }
 catch { Write-Fail $_.Exception.Message }
 finally { Wait-Close -NoPause:$NoPause }
+exit $exitCode

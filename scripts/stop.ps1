@@ -4,11 +4,14 @@ param([switch]$NoPause)
 Invoke-SelfElevate -ScriptPath $PSCommandPath -BoundParams $PSBoundParameters
 Start-RunLog 'stop'
 
+$exitCode = 1
 try {
     Write-Title '停止'
     Stop-MihomoService
     Write-Ok '已停止，现在是直连状态。'
     Write-Info '重新开启：start.cmd；临时改用 Clash Verge：直接打开 Clash Verge 并开启系统代理'
+    $exitCode = 0
 }
 catch { Write-Fail $_.Exception.Message }
 finally { Wait-Close -NoPause:$NoPause }
+exit $exitCode
