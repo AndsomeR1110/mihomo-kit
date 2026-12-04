@@ -159,7 +159,11 @@ function Protect-SecretUrl {
         $mShort = [regex]::Match($path, '^(.*/u/)([^/]+)(.*)$', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
         if ($mShort.Success) {
             $tok = $mShort.Groups[2].Value
-            $kept = if ($tok.Length -gt 6) { $tok.Substring(0, 4) + '…' } else { '***' }
+            if ($tok -eq '***' -or ($tok.Length -eq 5 -and $tok[4] -eq [char]0x2026)) {
+                $kept = $tok
+            } else {
+                $kept = if ($tok.Length -gt 6) { $tok.Substring(0, 4) + '…' } else { '***' }
+            }
             $path = $mShort.Groups[1].Value + $kept
         } else {
             $segs = $path -split '/'
@@ -168,6 +172,7 @@ function Protect-SecretUrl {
             for ($i = 1; $i -lt $segs.Length; $i++) {
                 $seg = $segs[$i]
                 if ([string]::IsNullOrEmpty($seg)) { continue }
+                if ($seg -eq '***' -or ($seg.Length -eq 5 -and $seg[4] -eq [char]0x2026)) { continue }
                 $prev = $segs[$i - 1].ToLowerInvariant()
                 $isAfterSensitive = ($sensitiveParents -contains $prev)
                 $isLongToken = ($seg.Length -ge 20 -and $seg -notmatch '\.' -and $seg -match '^[A-Za-z0-9_-]+$' -and $seg -match '[0-9]')
@@ -196,31 +201,180 @@ function Protect-SecretUrl {
         return ($prefix + $path + $query + $frag)
     }
 
-    $fallback = $trimmed -replace '(?i)(https?://)[^/@\s]+@', '$1***@'
-    $fallback = $fallback -replace '(?i)(/u/)([^/\s]{4})[^/\s]*.*', '$1$2…'
+    $fallback = $trimmed -replace '(?i)([a-z][a-z0-9+.-]*://)[^/@\s]+@', '$1***@'
+    $fallback = [regex]::Replace($fallback, '(?i)(/u/)([^/\s]+).*', {
+        param($m)
+        $tok = $m.Groups[2].Value
+        if ($tok -eq '***' -or ($tok.Length -eq 5 -and $tok[4] -eq [char]0x2026)) {
+            return $m.Groups[1].Value + $tok
+        }
+        $kept = if ($tok.Length -gt 6) { $tok.Substring(0, 4) + '…' } else { '***' }
+        return $m.Groups[1].Value + $kept
+    })
     $fallback = $fallback -replace '([?&][^=&\s]+=)[^&\s#]+', '$1***'
+    $fallback = $fallback -replace '#.*$', '#***'
     return $fallback
 }
 
 function Protect-LogLine([string]$Line) {
     if ([string]::IsNullOrEmpty($Line)) { return $Line }
-    $out = [regex]::Replace($Line, 'https?://[^\s"''<>)\]]+', {
+    $out = [regex]::Replace($Line, '(?i)(?:https?|socks[45]h?)://[^\s"''<>)\]]+', {
         param($m)
         $raw = $m.Value
         $trail = ''
-        if ($raw -match '([.,;]+)$') {
+        if ($raw -match '([.,;\\]+)$') {
             $trail = $Matches[1]
             $raw = $raw.Substring(0, $raw.Length - $trail.Length)
         }
         return (Protect-SecretUrl $raw) + $trail
     })
-    $out = [regex]::Replace($out, '(?i)(["'']?\bauthorization["'']?\s*[:=]\s*["'']?bearer\s+)([^"''\s,;}\]]+)', '$1***')
+    $out = [regex]::Replace($out, '(?i)((?<![A-Za-z0-9_])(?:\\["'']|["''])?authorization(?:\\["'']|["''])?\s*[:=]\s*(?:\\["'']|["''])?bearer\s+)((?:[^"''\\\s,;}\]]|\\(?!["'']))+)', '$1***')
     $out = [regex]::Replace($out, '(?i)(\bbearer\s+)([A-Za-z0-9._~+/=-]{8,})', '$1***')
-    $secretKey = '(?:token|secret|password|passwd|apikey|api_key|sub_token|access_token)'
-    $out = [regex]::Replace($out, "(?i)((?:^|[\s,{(\[])[`"']?$secretKey[`"']?\s*[:=]\s*`")(?:[^`"\\]|\\.)*(`")", '$1***$2')
-    $out = [regex]::Replace($out, "(?i)((?:^|[\s,{(\[])[`"']?$secretKey[`"']?\s*[:=]\s*')(?:[^'\\]|\\.)*(')", '$1***$2')
-    $out = [regex]::Replace($out, "(?i)((?:^|[\s,{(\[])[`"']?$secretKey[`"']?\s*[:=]\s*)([^`"'\s,;}\]]+)", '$1***')
+    $secretKey = '(?:token|secret|password|passwd|apikey|api_key|api-key|sub_token|access_token)'
+    $keyLead   = '(?<![A-Za-z0-9_])(?:\\["'']|["''])?' + $secretKey + '(?:\\["'']|["''])?\s*[:=]\s*'
+    # 1) Go-escaped quoted values inside msg="..." (e.g. secret=\"val\" or \"secret\":\"val\")
+    $out = [regex]::Replace($out, '(?i)(' + $keyLead + '\\")(?:\\\\\\"|\\\\\\\\|\\\\[^"\\]|\\[^"\\]|[^"\\])*(\\")', '$1***$2')
+    $out = [regex]::Replace($out, '(?i)(' + $keyLead + '\\'')(?:\\\\\\''|\\\\\\\\|\\\\[^''\\]|\\[^''\\]|[^''\\])*(\\'')', '$1***$2')
+    # 2) Standard double- and single-quoted values (including values with spaces)
+    $out = [regex]::Replace($out, '(?i)(' + $keyLead + '")(?:[^"\\]|\\.)*(")', '$1***$2')
+    $out = [regex]::Replace($out, '(?i)(' + $keyLead + ''')(?:[^''\\]|\\.)*('')', '$1***$2')
+    # 3) Unquoted values (stopping before quotes, escaped quotes, whitespace, '&', or delimiters)
+    $out = [regex]::Replace($out, '(?i)(' + $keyLead + ')(?!["'']|\\["''])((?:[^"''\\\s,&;}\]]|\\(?!["'']))+)', '$1***')
     return $out
+}
+
+function Protect-TranscriptLine([string]$Line) {
+    if ([string]::IsNullOrEmpty($Line)) { return $Line }
+    $out = [regex]::Replace($Line, '(?i)((?:^|[\s"''&(;])-(?:url|proxy)(?:\s+|:\s*))(?:"((?:[^"\\]|\\.)*)"|''([^'']*)''|([^\s"''<>)\];]+))', {
+        param($m)
+        $prefix = $m.Groups[1].Value
+        $quote = ''
+        $val = ''
+        if ($m.Groups[2].Success) { $quote = '"'; $val = $m.Groups[2].Value }
+        elseif ($m.Groups[3].Success) { $quote = "'"; $val = $m.Groups[3].Value }
+        else {
+            $val = $m.Groups[4].Value
+            if ($val -match '^-[A-Za-z]') { return $m.Value }
+        }
+        if ([string]::IsNullOrWhiteSpace($val)) { return $m.Value }
+        $masked = if ($val -match '(?i)^[a-z][a-z0-9+.-]*://') { Protect-SecretUrl $val -Strict } else { '***' }
+        return ($prefix + $quote + $masked + $quote)
+    })
+    $out = [regex]::Replace($out, '(?i)(?:https?|socks[45]h?)://[^\s"''<>)\]]+', {
+        param($m)
+        $raw = $m.Value
+        $trail = ''
+        if ($raw -match '([.,;\\]+)$') {
+            $trail = $Matches[1]
+            $raw = $raw.Substring(0, $raw.Length - $trail.Length)
+        }
+        return (Protect-SecretUrl $raw -Strict) + $trail
+    })
+    return (Protect-LogLine $out)
+}
+
+function Protect-TranscriptText([string]$Text) {
+    if ([string]::IsNullOrEmpty($Text)) { return $Text }
+    $nl = if ($Text.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $hadTrailingNewline = ($Text -match '\r?\n$')
+    $rawLines = ($Text -replace "`r`n", "`n" -replace "`r", "`n") -split "`n"
+    $lines = New-Object System.Collections.Generic.List[string]
+    foreach ($l in $rawLines) { $lines.Add($l) }
+    if ($hadTrailingNewline -and $lines.Count -gt 0 -and $lines[$lines.Count - 1] -eq '') {
+        $lines.RemoveAt($lines.Count - 1)
+    }
+
+    # Unwrap Start-Transcript console-width line wraps on Host Application header & long URLs before redacting
+    $unwrapped = New-Object System.Collections.Generic.List[string]
+    $i = 0
+    while ($i -lt $lines.Count) {
+        if ($lines[$i] -match '^\*{10,}$') {
+            $end = -1
+            for ($j = $i + 1; $j -lt [Math]::Min($lines.Count, $i + 60); $j++) {
+                if ($lines[$j] -match '^\*{10,}$') { $end = $j; break }
+            }
+            if ($end -gt ($i + 5)) {
+                $psVerIdx = -1
+                for ($j = $i + 1; $j -lt $end; $j++) {
+                    if ($lines[$j] -match '^PSVersion\s*:') { $psVerIdx = $j; break }
+                }
+                if ($psVerIdx -gt ($i + 2)) {
+                    $pidIdx = $psVerIdx - 1
+                    if ($lines[$pidIdx] -notmatch '^[^:/\\]+:\s*\d+\s*$') { $pidIdx = -1 }
+
+                    $hostStart = -1
+                    $searchLimit = if ($pidIdx -gt 0) { $pidIdx } else { $psVerIdx }
+                    for ($j = $i + 1; $j -lt $searchLimit; $j++) {
+                        if ($lines[$j] -match '^(?:Host Application|主机应用程序)\s*:') { $hostStart = $j; break }
+                    }
+                    if ($hostStart -lt 0 -and $pidIdx -gt ($i + 2)) {
+                        for ($j = $pidIdx - 1; $j -gt ($i + 1); $j--) {
+                            if ($lines[$j] -match '\(Microsoft Windows' -or $lines[$j] -match '^Machine\s*:') {
+                                if (($j + 1) -lt $pidIdx) { $hostStart = $j + 1 }
+                                break
+                            }
+                        }
+                    }
+
+                    $unwrapped.Add($lines[$i])
+                    $j = $i + 1
+                    while ($j -lt $end) {
+                        if ($j -eq $hostStart -and $searchLimit -gt $hostStart) {
+                            $joined = ''
+                            for ($k = $hostStart; $k -lt $searchLimit; $k++) {
+                                $joined += $lines[$k]
+                            }
+                            $unwrapped.Add($joined)
+                            $j = $searchLimit
+                        } else {
+                            $unwrapped.Add($lines[$j])
+                            $j++
+                        }
+                    }
+                    $unwrapped.Add($lines[$end])
+                    $i = $end + 1
+                    continue
+                }
+            }
+        }
+
+        $cur = $lines[$i]
+        while (($i + 1) -lt $lines.Count -and
+               $lines[$i].Length -ge 50 -and
+               $cur -match '(?i)(?:https?|socks[45]h?)://[^\s"''<>)\]]+$' -and
+               $lines[$i + 1] -match '^[^\s*]' -and
+               $lines[$i + 1] -notmatch '^(?:PS>|== |\+\s|At\s|所在位置\s)') {
+            $cur += $lines[$i + 1]
+            $i++
+        }
+        $unwrapped.Add($cur)
+        $i++
+    }
+
+    $sanitized = New-Object System.Collections.Generic.List[string]
+    foreach ($line in $unwrapped) {
+        $sanitized.Add((Protect-TranscriptLine $line))
+    }
+
+    $result = ($sanitized -join $nl)
+    if ($hadTrailingNewline) { $result += $nl }
+    return $result
+}
+
+function Protect-TranscriptFile([string]$Path) {
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path)) { return }
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        try {
+            $bytes = [IO.File]::ReadAllBytes($Path)
+            $hasBom = ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)
+            $text = ConvertFrom-Utf8Bytes $bytes
+            $sanitized = Protect-TranscriptText $text
+            [IO.File]::WriteAllText($Path, $sanitized, (New-Object Text.UTF8Encoding($hasBom)))
+            return
+        } catch {
+            if ($attempt -lt 3) { Start-Sleep -Milliseconds 50 }
+        }
+    }
 }
 
 # ---------- 订阅模式 ----------
@@ -338,14 +492,24 @@ function Start-RunLog([string]$Name) {
     try {
         Start-Transcript -Path $path -Force | Out-Null
         $global:MihomoKitRunLogDepth = 1
-    } catch { }
+        $global:MihomoKitRunLogPath = $path
+    } catch {
+        $global:MihomoKitRunLogPath = $null
+    }
 }
 
 function Stop-RunLog {
     if ($null -eq $global:MihomoKitRunLogDepth -or $global:MihomoKitRunLogDepth -le 0) { return }
     $global:MihomoKitRunLogDepth--
     if ($global:MihomoKitRunLogDepth -eq 0) {
+        $logPath = $global:MihomoKitRunLogPath
+        $global:MihomoKitRunLogPath = $null
         try { Stop-Transcript | Out-Null } catch { }
+        try {
+            if (-not [string]::IsNullOrWhiteSpace($logPath) -and (Test-Path -LiteralPath $logPath)) {
+                Protect-TranscriptFile -Path $logPath
+            }
+        } catch { }
     }
 }
 
@@ -387,7 +551,7 @@ function ConvertFrom-YamlScalar([string]$Raw) {
         for ($i = 1; $i -lt $s.Length; $i++) {
             $ch = $s[$i]
             if ($escaped) {
-                switch ($ch) {
+                switch -CaseSensitive ($ch) {
                     'n'  { [void]$sb.Append("`n") }
                     'r'  { [void]$sb.Append("`r") }
                     't'  { [void]$sb.Append("`t") }
@@ -441,7 +605,7 @@ function Get-ConfigValueFromText([string]$Text, [string]$Key, [string]$Default =
 
 function Test-ValidHostToken([string]$HostName) {
     if ([string]::IsNullOrWhiteSpace($HostName)) { return $false }
-    if ($HostName -match '[\s"''<>\\/\x00-\x1F\x7F]') { return $false }
+    if ($HostName -match '[\s"''<>\\/\x00-\x1F\x7F%]') { return $false }
     $ip = $null
     if ([System.Net.IPAddress]::TryParse($HostName, [ref]$ip)) { return $true }
     return ($HostName -match '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$')
@@ -551,19 +715,22 @@ function Invoke-Api {
     if (-not [string]::IsNullOrEmpty($secret)) {
         $req.Headers.Add('Authorization', 'Bearer ' + $secret)
     }
+    $text = ''
     $resp = $req.GetResponse()
     try {
         $stream = $resp.GetResponseStream()
-        try {
-            $ms = New-Object System.IO.MemoryStream
+        if ($null -ne $stream) {
             try {
-                $stream.CopyTo($ms)
-                $text = ConvertFrom-Utf8Bytes ($ms.ToArray())
+                $ms = New-Object System.IO.MemoryStream
+                try {
+                    $stream.CopyTo($ms)
+                    $text = ConvertFrom-Utf8Bytes ($ms.ToArray())
+                } finally {
+                    $ms.Dispose()
+                }
             } finally {
-                $ms.Dispose()
+                $stream.Dispose()
             }
-        } finally {
-            if ($stream) { $stream.Dispose() }
         }
     } finally {
         $resp.Close()

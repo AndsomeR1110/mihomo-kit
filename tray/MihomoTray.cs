@@ -673,7 +673,7 @@ namespace MihomoTray
 
         static bool IsValidHost(string host)
         {
-            if (string.IsNullOrEmpty(host) || HasUnsafeUriChars(host)) return false;
+            if (string.IsNullOrEmpty(host) || HasUnsafeUriChars(host) || host.IndexOf('%') >= 0) return false;
             IPAddress ip;
             if (IPAddress.TryParse(host, out ip)) return true;
             return Regex.IsMatch(host, @"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$");
@@ -719,7 +719,7 @@ namespace MihomoTray
             if (u.Scheme != Uri.UriSchemeHttp && u.Scheme != Uri.UriSchemeHttps) return false;
             if (string.IsNullOrEmpty(u.Host) || !string.IsNullOrEmpty(u.UserInfo)) return false;
             if (u.Port < 1 || u.Port > 65535) return false;
-            if (!IsValidHost(u.Host.Trim('[', ']'))) return false;
+            if (!IsValidHost(u.Host.Trim('[', ']')) || !IsValidHost(u.DnsSafeHost.Trim('[', ']'))) return false;
             if (HasUnsafeUriChars(u.AbsoluteUri)) return false;
             safeUri = u;
             return true;

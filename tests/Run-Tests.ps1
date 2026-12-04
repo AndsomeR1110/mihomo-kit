@@ -168,6 +168,7 @@ Invoke-Test 'ConvertFrom-YamlScalar & Get-ConfigValueFromText handle quotes and 
     Assert-Equal (Get-ConfigValueFromText $sample 'plain-val' '') 'hello-world'
     Assert-Equal (Get-ConfigValueFromText $sample 'empty-quoted' 'fallback') ''
     Assert-Equal (Get-ConfigValueFromText $sample 'missing-key' 'default-val') 'default-val'
+    Assert-Equal (ConvertFrom-YamlScalar '"\N\R\T\n\r\t"') ("NRT`n`r`t") 'YAML double-quoted escape handling must be case-sensitive'
 }
 
 Invoke-Test 'ConvertTo-ApiEndpointInfo normalizes hosts/IPv6 and rejects invalid host chars or out-of-range ports' {
@@ -193,6 +194,10 @@ Invoke-Test 'ConvertTo-ApiEndpointInfo normalizes hosts/IPv6 and rejects invalid
     Assert-Throws { [void](ConvertTo-ApiEndpointInfo '127.0.0.1:99999') } 'Port > 65535 must throw'
     Assert-Throws { [void](ConvertTo-ApiEndpointInfo ':0') } 'Port 0 must throw'
     Assert-Throws { [void](ConvertTo-ApiEndpointInfo '127.0.0.1:9097/evil') } 'Path inside controller must throw'
+    Assert-Throws { [void](ConvertTo-ApiEndpointInfo '[fe80::1%eth0]:9097') } 'IPv6 scope ID (%) in host must throw'
+    Assert-Throws { [void](ConvertTo-ApiEndpointInfo '[fe80::1%251]:9097') } 'Percent-encoded IPv6 scope ID in host must throw'
+    Assert-True (-not (Test-ValidHostToken 'fe80::1%eth0')) 'Test-ValidHostToken must reject % in IPv6 zone ID'
+    Assert-True (-not (Test-ValidHostToken '127.0.0.1%00')) 'Test-ValidHostToken must reject % in host'
 }
 
 Invoke-Test 'Get-PanelUrl escapes secret, handles IPv6 cleanly, and rejects invalid host/port/placeholder' {
@@ -208,6 +213,7 @@ Invoke-Test 'Get-PanelUrl escapes secret, handles IPv6 cleanly, and rejects inva
     Assert-Throws { [void](Get-PanelUrl -ApiHost '127.0.0.1' -ApiPort 9097 -Secret '') } 'Empty secret should throw'
     Assert-Throws { [void](Get-PanelUrl -ApiHost '127.0.0.1' -ApiPort 9097 -Secret '__API_SECRET__') } 'Placeholder secret should throw'
     Assert-Throws { [void](Get-PanelUrl -ApiHost '127.0.0.1" --evil' -ApiPort 9097 -Secret 'ok') } 'Unsafe host should throw'
+    Assert-Throws { [void](Get-PanelUrl -ApiHost 'fe80::1%eth0' -ApiPort 9097 -Secret 'ok') } 'Host with % should throw'
     Assert-Throws { [void](Get-PanelUrl -ApiHost '127.0.0.1' -ApiPort 70000 -Secret 'ok') } 'Out-of-range port should throw'
 }
 
@@ -407,6 +413,83 @@ Invoke-Test 'Protect-SecretUrl and Protect-LogLine redact URLs, strict paths, JS
     $spaceSafe = Protect-LogLine $spaceLog
     Assert-True (-not $spaceSafe.Contains('my space pass')) "Double-quoted space password leaked: $spaceSafe"
     Assert-True (-not $spaceSafe.Contains('single space val')) "Single-quoted space secret leaked: $spaceSafe"
+
+    # Go logrus format: escaped quotes, escaped JSON, and key/value immediately after msg="
+    $logrusEsc = 'time="2026-12-04" level=error msg="failed secret=\"MyEscapedSecret77\" end"'
+    $logrusEscSafe = Protect-LogLine $logrusEsc
+    Assert-True (-not $logrusEscSafe.Contains('MyEscapedSecret77')) "Go logrus escaped-quote secret leaked: $logrusEscSafe"
+    Assert-True ($logrusEscSafe.Contains('secret=\"***\"')) "Unexpected Go logrus escaped-quote output: $logrusEscSafe"
+
+    $logrusJson = 'time="2026-12-04T08:00:00+08:00" level=error msg="{\"Authorization\":\"Bearer MyBearer9999\",\"secret\":\"MyJsonSec888\"}"'
+    $logrusJsonSafe = Protect-LogLine $logrusJson
+    Assert-True (-not $logrusJsonSafe.Contains('MyBearer9999')) "Go logrus escaped-JSON Bearer leaked: $logrusJsonSafe"
+    Assert-True (-not $logrusJsonSafe.Contains('MyJsonSec888')) "Go logrus escaped-JSON secret leaked: $logrusJsonSafe"
+    Assert-True ($logrusJsonSafe.Contains('\"Authorization\":\"Bearer ***\"')) "Unexpected Go logrus escaped-JSON Authorization output: $logrusJsonSafe"
+    Assert-True ($logrusJsonSafe.Contains('\"secret\":\"***\"')) "Unexpected Go logrus escaped-JSON secret output: $logrusJsonSafe"
+
+    $logrusMsgTok = 'time="2026-12-04T08:00:00+08:00" level=error msg="token=MyMsgToken123 failed"'
+    $logrusMsgTokSafe = Protect-LogLine $logrusMsgTok
+    Assert-True (-not $logrusMsgTokSafe.Contains('MyMsgToken123')) "Go logrus msg=\"token=... leaked: $logrusMsgTokSafe"
+    Assert-True ($logrusMsgTokSafe.Contains('msg="token=*** failed"')) "Unexpected Go logrus msg=\"token=... output: $logrusMsgTokSafe"
+
+    $logrusTight = 'level=error msg="secret:MyTightSecret99"'
+    $logrusTightSafe = Protect-LogLine $logrusTight
+    Assert-True (-not $logrusTightSafe.Contains('MyTightSecret99')) "Go logrus msg=\"secret:... leaked: $logrusTightSafe"
+    Assert-True ($logrusTightSafe.Contains('msg="secret:***"')) "Unexpected Go logrus msg=\"secret:... output: $logrusTightSafe"
+
+    $logrusInnerEsc = 'time="2026-12-04" level=error msg="{\"password\":\"p@ss\\\"word99\",\"Authorization\":\"Bearer Ab12\"}"'
+    $logrusInnerEscSafe = Protect-LogLine $logrusInnerEsc
+    Assert-True (-not $logrusInnerEscSafe.Contains('p@ss') -and -not $logrusInnerEscSafe.Contains('word99')) "Go logrus inner-escaped password leaked: $logrusInnerEscSafe"
+    Assert-True (-not $logrusInnerEscSafe.Contains('Ab12')) "Go logrus short Bearer leaked: $logrusInnerEscSafe"
+
+    $logrusUrl = 'time="2026-12-04" level=error msg="Get \"https://panel.example.com/u/SuperSecret999\": dial tcp"'
+    $logrusUrlSafe = Protect-LogLine $logrusUrl
+    Assert-True (-not $logrusUrlSafe.Contains('SuperSecret999')) "Go logrus escaped URL token leaked: $logrusUrlSafe"
+    Assert-True ($logrusUrlSafe.Contains('\": dial tcp"')) "Go logrus URL redaction corrupted escaped closing quote: $logrusUrlSafe"
+
+    # Protect-SecretUrl -Strict idempotency & non-http proxy schemes
+    $onceMasked = Protect-SecretUrl 'https://127.0.0.1:1/u/SUPER_SECRET_TOKEN_XYZ987' -Strict
+    Assert-Equal (Protect-SecretUrl $onceMasked -Strict) $onceMasked 'Protect-SecretUrl -Strict should be idempotent'
+    $socksMasked = Protect-SecretUrl 'socks5://alice:MySocksPass@127.0.0.1:1080' -Strict
+    Assert-True (-not $socksMasked.Contains('alice') -and -not $socksMasked.Contains('MySocksPass')) "SOCKS5 Basic Auth leaked: $socksMasked"
+
+    # Protect-TranscriptText unwraps wrapped Host Application (EN & ZH) and masks -Url / -Proxy strictly
+    $wrappedEn = @(
+        '**********************'
+        'Windows PowerShell transcript start'
+        'Start time: 20261204084500'
+        'Username: HOST\User'
+        'RunAs User: HOST\User'
+        'Configuration Name: '
+        'Machine: HOST (Microsoft Windows NT 10.0.26300.0)'
+        'Host Application: powershell.exe -NoProfile -File C:\tmp\scripts\import-subscription.ps1 -Url https://127.0.0.1:1/u/WRAPPED_'
+        'SECRET_TOKEN_999 -Proxy socks5://bob:ProxyPass88@127.0.0.1:1080 -NoPause'
+        'Process ID: 1234'
+        'PSVersion: 5.1.26100.1'
+        '**********************'
+        'level=error msg="secret=\"BodySecret77\""'
+    ) -join "`r`n"
+    $safeEn = Protect-TranscriptText $wrappedEn
+    Assert-True (-not $safeEn.Contains('WRAPPED_SECRET_TOKEN_999') -and -not $safeEn.Contains('SECRET_TOKEN_999')) "Wrapped EN Host Application token leaked: $safeEn"
+    Assert-True (-not $safeEn.Contains('ProxyPass88')) "Wrapped EN Host Application -Proxy password leaked: $safeEn"
+    Assert-True (-not $safeEn.Contains('BodySecret77')) "Transcript body secret leaked: $safeEn"
+
+    $wrappedZh = @(
+        '**********************'
+        'PowerShell 记录开始'
+        '开始时间: 20261204084500'
+        '用户名: HOST\User'
+        'RunAs 用户: HOST\User'
+        '配置名称: '
+        '计算机: HOST (Microsoft Windows NT 10.0.26300.0)'
+        '主机应用程序: pwsh.dll -NoProfile -File C:\tmp\scripts\import-subscription.ps1 -Url https://sub.example.com/AlphaOnly'
+        'SecretTokenPath -NoPause'
+        '进程 ID: 5678'
+        'PSVersion: 7.6.10'
+        '**********************'
+    ) -join "`n"
+    $safeZh = Protect-TranscriptText $wrappedZh
+    Assert-True (-not $safeZh.Contains('AlphaOnlySecretTokenPath') -and -not $safeZh.Contains('SecretTokenPath')) "Wrapped ZH Host Application alpha-only URL token leaked: $safeZh"
 }
 
 Invoke-Test 'Compare-KitVersion, Format-WindowsArgument, Resolve-TeredoRevertState, Get-AnsiEncoding, Test-UpdateRootFileAllowed, ConvertFrom-Utf8Bytes' {
@@ -646,6 +729,38 @@ Invoke-Test 'import-subscription.ps1 guards missing mihomo.exe and atomically ro
     }
 }
 
+Invoke-Test 'import-subscription.ps1 sanitizes transcript logs in logs\scripts\*.log with zero raw token leaks' {
+    $tmp = Join-Path $env:TEMP ('mihomo-test-logleak-' + [guid]::NewGuid().ToString('N'))
+    try {
+        $scriptsTmp = Join-Path $tmp 'scripts'
+        $confTmp    = Join-Path $tmp 'config'
+        $privTmp    = Join-Path $confTmp 'private'
+        $logsTmp    = Join-Path $tmp 'logs\scripts'
+        New-Item -ItemType Directory -Path $scriptsTmp, $privTmp -Force | Out-Null
+        Copy-Item (Join-Path $RepoRoot 'panel.cmd') $tmp
+        Copy-Item (Join-Path $RepoRoot 'scripts\common.ps1') $scriptsTmp
+        Copy-Item (Join-Path $RepoRoot 'scripts\import-subscription.ps1') $scriptsTmp
+        Copy-Item (Join-Path $RepoRoot 'config\config.yaml') $confTmp
+        Copy-Item (Join-Path $RepoRoot 'config\private\infra-direct.example.yaml') (Join-Path $privTmp 'infra-direct.yaml')
+
+        $psExe = if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh' } else { 'powershell.exe' }
+        $secretTok = 'SUPER_SECRET_TOKEN_XYZ987'
+        $r = Invoke-Native $psExe @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $scriptsTmp 'import-subscription.ps1'), '-Url', "https://127.0.0.1:1/u/$secretTok", '-NoRestart', '-NoPause')
+        Assert-True ($r.ExitCode -ne 0) 'Expected non-zero exit when bin\mihomo.exe is missing'
+        Assert-True (-not (($r.Output -join "`n").Contains($secretTok))) 'Console output must not leak raw subscription token'
+
+        $logFiles = @(Get-ChildItem -LiteralPath $logsTmp -Filter '*.log' -File -ErrorAction SilentlyContinue)
+        Assert-True ($logFiles.Count -ge 1) "Expected at least one transcript log in $logsTmp"
+        foreach ($lf in $logFiles) {
+            $logText = [IO.File]::ReadAllText($lf.FullName, [Text.Encoding]::UTF8)
+            Assert-True (-not $logText.Contains($secretTok)) ("Transcript log $($lf.Name) leaked raw token '$secretTok':`n$logText")
+            Assert-True ($logText.Contains('导入订阅')) "Transcript log $($lf.Name) should preserve UTF-8 Chinese output"
+        }
+    } finally {
+        Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 Invoke-Test 'tray/install.ps1 -TestOnly passes cleanly with exit code 0' {
     $psExe = if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh' } else { 'powershell.exe' }
     $r = Invoke-Native $psExe @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $RepoRoot 'tray\install.ps1'), '-TestOnly')
@@ -785,6 +900,7 @@ Invoke-Test 'tray/MihomoTray.cs compiles cleanly with .NET Framework csc.exe (an
             Assert-True (-not [bool](& $invokeOne $panelLink 'IsSafeHttpUrl' 'http://127.0.0.1:9097/ui/ space'))
             Assert-True (-not [bool](& $invokeOne $panelLink 'IsSafeHttpUrl' 'http://127.0.0.1:99999/ui/'))
             Assert-True (-not [bool](& $invokeOne $panelLink 'IsSafeHttpUrl' 'http://user:pass@127.0.0.1:9097/ui/'))
+            Assert-True (-not [bool](& $invokeOne $panelLink 'IsSafeHttpUrl' 'http://[fe80::1%25eth0]:9097/ui/'))
 
             # QuoteArg escaping
             Assert-Equal (& $invokeOne $procArgs 'Quote' 'C:\a b\status.ps1') '"C:\a b\status.ps1"'
@@ -841,6 +957,10 @@ Invoke-Test 'tray/MihomoTray.cs compiles cleanly with .NET Framework csc.exe (an
             [IO.File]::WriteAllText($cfgPath, "external-controller: `":99999`"`nsecret: `"ok`"`n", (New-Object Text.UTF8Encoding($false)))
             $epBadPort = & $invokeOne $panelLink 'ReadApiFromConfig' ([string]$cfgPath)
             Assert-Equal $epBadPort.Base 'http://127.0.0.1:9097'
+
+            [IO.File]::WriteAllText($cfgPath, "external-controller: `"[fe80::1%eth0]:9098`"`nsecret: `"ok`"`n", (New-Object Text.UTF8Encoding($false)))
+            $epPctHost = & $invokeOne $panelLink 'ReadApiFromConfig' ([string]$cfgPath)
+            Assert-Equal $epPctHost.Base 'http://127.0.0.1:9097' 'Host containing % must fall back to ApiFallback'
         }
     } finally {
         Remove-Item $tmpExe -Force -ErrorAction SilentlyContinue

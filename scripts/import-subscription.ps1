@@ -85,7 +85,7 @@ try {
                 }
                 Write-Warn2 '已自动回滚 config.yaml 与 subscription.txt 到导入前状态，原配置未受影响'
             } catch {
-                Write-Warn2 ("自动回滚失败，请手动从 backup\history\subscription-import\$bakName 还原：{0}" -f $_.Exception.Message)
+                Write-Warn2 ("自动回滚失败，请手动从 backup\history\subscription-import\$bakName 还原：{0}" -f (Protect-LogLine $_.Exception.Message))
             }
         }
         throw
@@ -152,7 +152,7 @@ try {
     Write-Info "想换回文件模式：从 backup\history\subscription-import\$bakName 还原 config.yaml（或运行 rollback.cmd），删除 config\private\subscription.txt，放回 nodes.yaml 后双击 apply-config.cmd"
 }
 catch {
-    if ($_.Exception.Message -ne 'CANCEL-STOP') { Write-Fail $_.Exception.Message }
+    if ($_.Exception.Message -ne 'CANCEL-STOP') { Write-Fail (Protect-LogLine $_.Exception.Message) }
 }
 finally { Wait-Close -NoPause:$NoPause }
 exit $exitCode
