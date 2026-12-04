@@ -3,7 +3,11 @@ param([int]$LogLines = 20, [switch]$NoPause)
 . "$PSScriptRoot\common.ps1"
 Start-RunLog 'status'
 
+$exitCode = 1
 try {
+    Write-Title '版本'
+    Write-Info ("套件 {0}　（update.cmd 检查升级，doctor.cmd 一键诊断）" -f (Get-KitVersion))
+
     Write-Title '服务'
     $svc = Get-MihomoService
     if (-not $svc) {
@@ -30,7 +34,9 @@ try {
         Write-Title '节点延迟（最近一次自动检测，0 表示不通）'
         try {
             $p = Invoke-Api '/providers/proxies/nodes'
-            foreach ($n in $p.proxies) {
+            $proxyList = @()
+            if ($null -ne $p -and $null -ne $p.proxies) { $proxyList = @($p.proxies) }
+            foreach ($n in $proxyList) {
                 $last = $n.history | Select-Object -Last 1
                 $delay = 0
                 if ($last) { $delay = $last.delay }
@@ -56,6 +62,8 @@ try {
 
     Write-Title "最近日志（$LogLines 行）"
     Show-RecentLog $LogLines
+    $exitCode = 0
 }
 catch { Write-Fail $_.Exception.Message }
 finally { Wait-Close -NoPause:$NoPause }
+exit $exitCode

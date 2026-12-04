@@ -55,6 +55,7 @@ namespace MihomoTray
         public static readonly string RootDir = FindRoot();
         public static readonly string IconOn = Path.Combine(RootDir, "panel-icon.ico");
         public static readonly string IconOff = Path.Combine(RootDir, "panel-icon-off.ico");
+        public static readonly string ConfigFile = Path.Combine(RootDir, @"config\config.yaml");
         public static readonly string StatusScript = Path.Combine(RootDir, @"scripts\status.ps1");
 
         static string FindRoot()
@@ -320,12 +321,13 @@ namespace MihomoTray
         {
             string url = null;
             try { url = PanelLink.ReadUrl(); } catch { }
-            if (string.IsNullOrEmpty(url))
+            string safeUrl;
+            if (!PanelLink.TryGetSafeHttpUrl(url, out safeUrl))
             {
-                Balloon("找不到面板地址", "请检查桌面上的「" + Config.PanelShortcutName + "」", ToolTipIcon.Warning);
+                Balloon("找不到有效的面板地址", "请检查桌面「" + Config.PanelShortcutName + "」或 config\\config.yaml", ToolTipIcon.Warning);
                 return;
             }
-            Launch(url, null, null);
+            Launch(safeUrl, null, null);
         }
 
         void OpenReport()
@@ -337,7 +339,7 @@ namespace MihomoTray
             }
             // 新控制台窗口展示报告；-NoExit 保留窗口供阅读（脚本自身的暂停由 -NoPause 关闭）
             Launch("powershell.exe",
-                "-NoProfile -ExecutionPolicy Bypass -NoExit -File \"" + Config.StatusScript + "\" -NoPause",
+                "-NoProfile -ExecutionPolicy Bypass -NoExit -File " + ProcessArgs.Quote(Config.StatusScript) + " -NoPause",
                 Config.RootDir);
         }
 
@@ -417,6 +419,48 @@ namespace MihomoTray
     }
 
     // ═══════════════════════════ 服务控制 ═══════════════════════════
+    enum ServiceAction { Start, Stop, Restart }
+
+    static class ProcessArgs
+    {
+        public static string Quote(string arg)
+        {
+            if (string.IsNullOrEmpty(arg)) return "\"\"";
+            bool needsQuotes = false;
+            for (int i = 0; i < arg.Length; i++)
+            {
+                char c = arg[i];
+                if (char.IsWhiteSpace(c) || c == '"') { needsQuotes = true; break; }
+            }
+            if (!needsQuotes) return arg;
+
+            StringBuilder sb = new StringBuilder();
+            sb.Append('"');
+            int slashes = 0;
+            for (int i = 0; i < arg.Length; i++)
+            {
+                char c = arg[i];
+                if (c == '\\')
+                {
+                    slashes++;
+                }
+                else if (c == '"')
+                {
+                    if (slashes > 0) { sb.Append('\\', slashes * 2); slashes = 0; }
+                    sb.Append("\\\"");
+                }
+                else
+                {
+                    if (slashes > 0) { sb.Append('\\', slashes); slashes = 0; }
+                    sb.Append(c);
+                }
+            }
+            if (slashes > 0) sb.Append('\\', slashes * 2);
+            sb.Append('"');
+            return sb.ToString();
+        }
+    }
+
     static class ServiceOps
     {
         static string N { get { return Config.ServiceName; } }
@@ -463,8 +507,7 @@ namespace MihomoTray
             catch (System.ServiceProcess.TimeoutException) { return "等待服务启动超时，可查看「详细状态报告」。"; }
             catch (Exception ex)
             {
-                if (IsAccessDenied(ex))
-                    return Elevated("Set-Service -Name '" + N + "' -StartupType Automatic; Start-Service -Name '" + N + "'");
+                if (IsAccessDenied(ex)) return Elevated(ServiceAction.Start);
                 return "启动失败：" + Innermost(ex).Message;
             }
         }
@@ -485,7 +528,7 @@ namespace MihomoTray
             catch (System.ServiceProcess.TimeoutException) { return "等待服务停止超时，可查看「详细状态报告」。"; }
             catch (Exception ex)
             {
-                if (IsAccessDenied(ex)) return Elevated("Stop-Service -Name '" + N + "' -Force");
+                if (IsAccessDenied(ex)) return Elevated(ServiceAction.Stop);
                 return "停止失败：" + Innermost(ex).Message;
             }
         }
@@ -511,8 +554,7 @@ namespace MihomoTray
             catch (System.ServiceProcess.TimeoutException) { return "等待服务重启超时，可查看「详细状态报告」。"; }
             catch (Exception ex)
             {
-                if (IsAccessDenied(ex))
-                    return Elevated("Set-Service -Name '" + N + "' -StartupType Automatic; Restart-Service -Name '" + N + "' -Force");
+                if (IsAccessDenied(ex)) return Elevated(ServiceAction.Restart);
                 return "重启失败：" + Innermost(ex).Message;
             }
         }
@@ -557,19 +599,43 @@ namespace MihomoTray
             return ex;
         }
 
-        // 回退：弹 UAC，用隐藏的 PowerShell 执行；被拒/取消不抛出
-        static string Elevated(string psCommand)
+        public static string BuildElevatedCommand(ServiceAction action)
+        {
+            string svc = N.Replace("'", "''");
+            switch (action)
+            {
+                case ServiceAction.Start:
+                    return "$ErrorActionPreference='Stop'; Set-Service -Name '" + svc + "' -StartupType Automatic; Start-Service -Name '" + svc + "'";
+                case ServiceAction.Stop:
+                    return "$ErrorActionPreference='Stop'; Stop-Service -Name '" + svc + "' -Force";
+                case ServiceAction.Restart:
+                    return "$ErrorActionPreference='Stop'; Set-Service -Name '" + svc + "' -StartupType Automatic; Restart-Service -Name '" + svc + "' -Force";
+                default:
+                    throw new ArgumentOutOfRangeException("action");
+            }
+        }
+
+        // 回退：弹 UAC，用固定枚举 + UTF-16LE Base64 -EncodedCommand 执行；被拒/取消不抛出
+        static string Elevated(ServiceAction action)
         {
             try
             {
+                string script = BuildElevatedCommand(action);
+                string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
                 ProcessStartInfo psi = new ProcessStartInfo("powershell.exe",
-                    "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"" + psCommand + "\"");
+                    "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand " + encoded);
                 psi.Verb = "runas";
                 psi.UseShellExecute = true;
                 psi.WindowStyle = ProcessWindowStyle.Hidden;
                 using (Process p = Process.Start(psi))
                 {
-                    if (p != null) p.WaitForExit((Config.ServiceTimeoutSec + 10) * 1000);
+                    if (p != null)
+                    {
+                        if (!p.WaitForExit((Config.ServiceTimeoutSec + 10) * 1000))
+                            return "等待管理员操作超时，可查看「详细状态报告」。";
+                        if (p.ExitCode != 0)
+                            return "管理员操作失败（退出码 " + p.ExitCode + "），可查看「详细状态报告」。";
+                    }
                 }
                 return null;
             }
@@ -593,6 +659,78 @@ namespace MihomoTray
 
     static class PanelLink
     {
+        static bool HasUnsafeUriChars(string s)
+        {
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (char.IsWhiteSpace(c) || c < 0x20 || c == 0x7F ||
+                    c == '"' || c == '\'' || c == '<' || c == '>' || c == '`' || c == '\\')
+                    return true;
+            }
+            return false;
+        }
+
+        static bool IsValidHost(string host)
+        {
+            if (string.IsNullOrEmpty(host) || HasUnsafeUriChars(host) || host.IndexOf('%') >= 0) return false;
+            IPAddress ip;
+            if (IPAddress.TryParse(host, out ip)) return true;
+            return Regex.IsMatch(host, @"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$");
+        }
+
+        static string FormatCanonicalSafeUrl(Uri u)
+        {
+            string host = u.Host.Trim('[', ']');
+            IPAddress ip;
+            if (IPAddress.TryParse(host, out ip))
+            {
+                host = ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6
+                    ? "[" + ip.ToString() + "]"
+                    : ip.ToString();
+            }
+            string portPart = u.IsDefaultPort ? "" : ":" + u.Port;
+            string pathAndQuery = u.GetComponents(UriComponents.PathAndQuery, UriFormat.UriEscaped);
+            if (string.IsNullOrEmpty(pathAndQuery)) pathAndQuery = "/";
+            else if (!pathAndQuery.StartsWith("/")) pathAndQuery = "/" + pathAndQuery;
+            string frag = u.GetComponents(UriComponents.Fragment, UriFormat.UriEscaped);
+            string fragPart = string.IsNullOrEmpty(frag) ? "" : "#" + frag;
+            return u.Scheme + "://" + host + portPart + pathAndQuery + fragPart;
+        }
+
+        public static bool TryGetSafeHttpUrl(string url, out string canonicalUrl)
+        {
+            canonicalUrl = null;
+            Uri u;
+            if (!TryGetSafeHttpUri(url, out u)) return false;
+            string formatted = FormatCanonicalSafeUrl(u);
+            if (HasUnsafeUriChars(formatted)) return false;
+            canonicalUrl = formatted;
+            return true;
+        }
+
+        public static bool TryGetSafeHttpUri(string url, out Uri safeUri)
+        {
+            safeUri = null;
+            if (string.IsNullOrEmpty(url)) return false;
+            if (HasUnsafeUriChars(url)) return false;
+            Uri u;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out u)) return false;
+            if (u.Scheme != Uri.UriSchemeHttp && u.Scheme != Uri.UriSchemeHttps) return false;
+            if (string.IsNullOrEmpty(u.Host) || !string.IsNullOrEmpty(u.UserInfo)) return false;
+            if (u.Port < 1 || u.Port > 65535) return false;
+            if (!IsValidHost(u.Host.Trim('[', ']')) || !IsValidHost(u.DnsSafeHost.Trim('[', ']'))) return false;
+            if (HasUnsafeUriChars(u.AbsoluteUri)) return false;
+            safeUri = u;
+            return true;
+        }
+
+        public static bool IsSafeHttpUrl(string url)
+        {
+            string canonical;
+            return TryGetSafeHttpUrl(url, out canonical);
+        }
+
         public static string ShortcutPath()
         {
             string[] candidates = {
@@ -613,37 +751,197 @@ namespace MihomoTray
             catch { return null; }
         }
 
-        // 每次现读，不缓存、不硬编码（URL 含密钥）
-        public static string ReadUrl()
+        static string ReadShortcutUrl()
         {
             string path = ShortcutPath();
             if (path == null) return null;
             foreach (string line in File.ReadAllLines(path))
             {
                 string t = line.Trim();
-                if (t.StartsWith("URL=", StringComparison.OrdinalIgnoreCase)) return t.Substring(4).Trim();
+                if (t.StartsWith("URL=", StringComparison.OrdinalIgnoreCase))
+                {
+                    string candidate = t.Substring(4).Trim();
+                    string canonical;
+                    return TryGetSafeHttpUrl(candidate, out canonical) ? canonical : null;
+                }
             }
             return null;
         }
 
-        public static ApiEndpoint ReadApi()
+        static string ParseYamlScalar(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            string s = raw.TrimStart();
+            if (s.Length == 0) return "";
+            if (s[0] == '"')
+            {
+                StringBuilder sb = new StringBuilder();
+                bool esc = false;
+                for (int i = 1; i < s.Length; i++)
+                {
+                    char c = s[i];
+                    if (esc)
+                    {
+                        if (c == 'n') sb.Append('\n');
+                        else if (c == 'r') sb.Append('\r');
+                        else if (c == 't') sb.Append('\t');
+                        else sb.Append(c);
+                        esc = false;
+                    }
+                    else if (c == '\\') esc = true;
+                    else if (c == '"') break;
+                    else sb.Append(c);
+                }
+                return sb.ToString();
+            }
+            if (s[0] == '\'')
+            {
+                StringBuilder sb = new StringBuilder();
+                for (int i = 1; i < s.Length; i++)
+                {
+                    char c = s[i];
+                    if (c == '\'')
+                    {
+                        if (i + 1 < s.Length && s[i + 1] == '\'') { sb.Append('\''); i++; }
+                        else break;
+                    }
+                    else sb.Append(c);
+                }
+                return sb.ToString();
+            }
+            if (s[0] == '#') return "";
+            return Regex.Replace(s, @"\s+#.*$", "").Trim();
+        }
+
+        static string FormatHostPortBase(string host, string portStr)
+        {
+            if (string.IsNullOrEmpty(host) || string.IsNullOrEmpty(portStr)) return null;
+            int port;
+            if (!int.TryParse(portStr.Trim(), out port) || port < 1 || port > 65535) return null;
+
+            string h = host.Trim().Trim('[', ']');
+            if (h == "0.0.0.0" || h == "*" || h == "::" || h == "0:0:0:0:0:0:0:0") h = "127.0.0.1";
+            if (!IsValidHost(h)) return null;
+
+            IPAddress ip;
+            if (IPAddress.TryParse(h, out ip) && ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+                return "http://[" + ip.ToString() + "]:" + port;
+            return "http://" + h + ":" + port;
+        }
+
+        static string NormalizeControllerBase(string controller)
+        {
+            if (string.IsNullOrEmpty(controller)) return Config.ApiFallback;
+            string trimmed = controller.Trim();
+            if (HasUnsafeUriChars(trimmed)) return Config.ApiFallback;
+            string c = Regex.Replace(trimmed, @"^https?://", "", RegexOptions.IgnoreCase).TrimEnd('/');
+            if (c.IndexOf('/') >= 0) return Config.ApiFallback;
+
+            string formatted = null;
+            Match m6 = Regex.Match(c, @"^\[([^\]]+)\]:(\d+)$");
+            if (m6.Success)
+            {
+                formatted = FormatHostPortBase(m6.Groups[1].Value, m6.Groups[2].Value);
+            }
+            else
+            {
+                Match mPortOnly = Regex.Match(c, @"^:(\d+)$");
+                if (mPortOnly.Success)
+                {
+                    formatted = FormatHostPortBase("127.0.0.1", mPortOnly.Groups[1].Value);
+                }
+                else
+                {
+                    Match mHostPort = Regex.Match(c, @"^([^:]+):(\d+)$");
+                    if (mHostPort.Success)
+                        formatted = FormatHostPortBase(mHostPort.Groups[1].Value, mHostPort.Groups[2].Value);
+                }
+            }
+            return formatted ?? Config.ApiFallback;
+        }
+
+        public static ApiEndpoint ReadApiFromConfig(string configPath)
         {
             ApiEndpoint ep = new ApiEndpoint { Base = Config.ApiFallback, Secret = "" };
+            if (string.IsNullOrEmpty(configPath) || !File.Exists(configPath)) return ep;
+            try
+            {
+                string text = File.ReadAllText(configPath, Encoding.UTF8);
+                Match mc = Regex.Match(text, @"(?m)^external-controller\s*:\s*([^\r\n]*)$");
+                if (mc.Success)
+                {
+                    string ctrl = ParseYamlScalar(mc.Groups[1].Value);
+                    if (!string.IsNullOrEmpty(ctrl)) ep.Base = NormalizeControllerBase(ctrl);
+                }
+                Match ms = Regex.Match(text, @"(?m)^secret\s*:\s*([^\r\n]*)$");
+                if (ms.Success)
+                {
+                    string sec = ParseYamlScalar(ms.Groups[1].Value);
+                    if (!string.IsNullOrEmpty(sec) && sec != "__API_SECRET__") ep.Secret = sec;
+                }
+            }
+            catch { }
+            return ep;
+        }
+
+        public static string BuildPanelUrlFromConfig(string configPath)
+        {
+            if (string.IsNullOrEmpty(configPath) || !File.Exists(configPath)) return null;
+            ApiEndpoint ep = ReadApiFromConfig(configPath);
+            Uri u;
+            if (!TryGetSafeHttpUri(ep.Base, out u)) return null;
+            string bareHost = u.Host.Trim('[', ']');
+            IPAddress ip;
+            if (IPAddress.TryParse(bareHost, out ip)) bareHost = ip.ToString();
+            int port = u.Port;
+            string url = ep.Base + "/ui/?hostname=" + Uri.EscapeDataString(bareHost) + "&port=" + port;
+            if (!string.IsNullOrEmpty(ep.Secret)) url += "&secret=" + Uri.EscapeDataString(ep.Secret);
+            string canonical;
+            return TryGetSafeHttpUrl(url, out canonical) ? canonical : null;
+        }
+
+        // 每次现读，不缓存、不硬编码（URL 含密钥）；桌面快捷方式不存在时回退读 config\config.yaml
+        public static string ReadUrl()
+        {
             string url = null;
-            try { url = ReadUrl(); } catch { }
-            if (string.IsNullOrEmpty(url)) return ep;
+            try { url = ReadShortcutUrl(); } catch { }
+            string canonical;
+            if (TryGetSafeHttpUrl(url, out canonical)) return canonical;
+            return BuildPanelUrlFromConfig(Config.ConfigFile);
+        }
+
+        public static ApiEndpoint ReadApiFromShortcutAndConfig(string shortcutUrl, string configPath)
+        {
+            ApiEndpoint cfgEp = ReadApiFromConfig(configPath);
+            Uri u;
+            if (!TryGetSafeHttpUri(shortcutUrl, out u)) return cfgEp;
 
             // 兼容 metacubexd / zashboard / yacd：…#/setup?hostname=…&port=…&secret=…
-            string host = Param(url, "hostname"), port = Param(url, "port"), secret = Param(url, "secret");
-            Uri u;
-            if (Uri.TryCreate(url, UriKind.Absolute, out u))
+            string host = Param(shortcutUrl, "hostname"), port = Param(shortcutUrl, "port"), secret = Param(shortcutUrl, "secret");
+            if (string.IsNullOrEmpty(host)) host = u.Host;
+            if (string.IsNullOrEmpty(port)) port = u.Port.ToString();
+
+            string shortcutBase = FormatHostPortBase(host, port);
+            if (string.IsNullOrEmpty(shortcutBase)) return cfgEp;
+
+            ApiEndpoint ep = new ApiEndpoint { Base = shortcutBase, Secret = "" };
+            if (!string.IsNullOrEmpty(secret) && secret != "__API_SECRET__")
             {
-                if (string.IsNullOrEmpty(host)) host = u.Host;
-                if (string.IsNullOrEmpty(port)) port = u.Port.ToString();
+                ep.Secret = secret;
             }
-            if (!string.IsNullOrEmpty(host) && !string.IsNullOrEmpty(port)) ep.Base = "http://" + host + ":" + port;
-            if (secret != null) ep.Secret = secret;
+            else if (string.Equals(shortcutBase, cfgEp.Base, StringComparison.OrdinalIgnoreCase))
+            {
+                // 仅当快捷方式指向与 config.yaml 相同的控制器地址时才复用本地 secret，防止跨主机泄露
+                ep.Secret = cfgEp.Secret;
+            }
             return ep;
+        }
+
+        public static ApiEndpoint ReadApi()
+        {
+            string url = null;
+            try { url = ReadShortcutUrl(); } catch { }
+            return ReadApiFromShortcutAndConfig(url, Config.ConfigFile);
         }
 
         static string Param(string url, string key)

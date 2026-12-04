@@ -233,8 +233,8 @@ sniffer:
 # ---------- TUN ----------
 tun:
   enable: true
-  stack: gvisor               # 纯用户态，不依赖 Windows 防火墙放行；观察期可试 mips（上游默认）
-  device: Mihomo               # macOS 只允许 utun 开头的名字，内核会自动改用 utunN（日志里一条警告，可忽略）
+  stack: gvisor               # 纯用户态，不依赖 Windows 防火墙放行；观察期可试 mixed（上游默认）
+  device: Mihomo              # macOS 只允许 utun 开头的名字，内核会自动改用 utunN（日志里一条警告，可忽略）
   auto-route: true
   auto-detect-interface: true # 换网（学校/宿舍/热点）后自动跟随新网卡
   strict-route: false         # 换网友好；IPv6 泄漏已由系统层关闭 IPv6 解决

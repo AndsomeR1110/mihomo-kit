@@ -88,7 +88,18 @@ if ($LASTEXITCODE -ne 0) {
 # ── 2. 接管：结束旧托盘 → 替换 exe ──────────────────────────
 Write-Step '结束旧托盘进程（PowerShell 版 / 旧 exe）'
 Stop-TrayProcesses
-Move-Item -Force $tmpExe $exe
+$moved = $false
+for ($attempt = 1; $attempt -le 6; $attempt++) {
+    try {
+        Move-Item -Force $tmpExe $exe
+        $moved = $true
+        break
+    } catch {
+        if ($attempt -eq 6) { throw }
+        Start-Sleep -Milliseconds 300
+    }
+}
+if (-not $moved) { throw "无法替换 $exe" }
 
 # ── 3. 快捷方式 ─────────────────────────────────────────────
 Write-Step '更新快捷方式（开机自启 + 桌面）'
@@ -103,7 +114,7 @@ if ($Commit) {
     Write-Step '提交本地 git'
     Push-Location $rootDir
     try {
-        git add -- tray/MihomoTray.cs tray/MihomoTray.manifest tray/build.ps1 tray/README.md tray/.gitignore
+        git add -- tray/MihomoTray.cs tray/MihomoTray.manifest tray/build.ps1 tray/install.cmd tray/install.ps1 tray/README.md tray/.gitignore
         git commit -m 'tray v3: compiled C# tray (PerMonitorV2 DPI, compact dark menu, exit node)'
     }
     finally { Pop-Location }

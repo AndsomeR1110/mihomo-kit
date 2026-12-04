@@ -3,6 +3,7 @@ param([switch]$NoPause)
 . "$PSScriptRoot\common.ps1"
 Start-RunLog 'mark-good'
 
+$exitCode = 1
 try {
     Write-Title '保存为已知可用版本'
     $t = Test-MihomoConfig
@@ -19,6 +20,8 @@ try {
     Save-Snapshot $LastGoodDir
     Set-Content -Path (Join-Path $LastGoodDir 'marked-at.txt') -Value (Get-Date).ToString('s') -Encoding UTF8
     Write-Ok "已保存到 $LastGoodDir"
+    $exitCode = 0
 }
 catch { Write-Fail $_.Exception.Message }
 finally { Wait-Close -NoPause:$NoPause }
+exit $exitCode
