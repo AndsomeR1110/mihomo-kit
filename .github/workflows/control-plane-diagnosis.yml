@@ -1,0 +1,43 @@
+name: Native control-plane diagnosis
+on:
+  push:
+    branches: [refactor/backend-optimization]
+    paths: ['benchmarks/diagnosis/**', '.github/workflows/control-plane-diagnosis.yml', 'scripts/common.ps1', 'scripts/service-state.ps1', 'macos/scripts/common.sh']
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 9b1e78614ded347403261b4c2f13026dfa1fce2f
+          path: main-anchor
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ebbbb1cfab7f2b0c83f695c4ce84647e6c8b219c
+          path: before
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --disable-pip-version-check psutil==6.1.1
+      - name: Counterbalanced control and original workload
+        run: python -u candidate/benchmarks/diagnosis/run_diagnosis.py paired main-anchor before candidate output
+      - name: Non-timed probes and native isolation
+        run: python -u candidate/benchmarks/diagnosis/run_diagnosis.py probes main-anchor before candidate output
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-diagnosis-${{ matrix.os }}
+          path: output/
