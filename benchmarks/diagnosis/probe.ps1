@@ -40,13 +40,11 @@ if($null -ne $jit){$jit.Dispose()}
 if($Arm -eq 'main'){exit}
 # Isolate provider path resolution and transaction costs using the real restore function on a disposable fixture.
 # Each change is applied to function bodies in THIS shell only; no product checkout or protection is modified.
-$origRestore=(Get-Command Restore-Snapshot).ScriptBlock.ToString()
-$origCommit=(Get-Command Set-SnapshotRestoreEntry).ScriptBlock.ToString()
-$origGuard=(Get-Command Invoke-WithSnapshot).ScriptBlock.ToString()
+$stateText=[IO.File]::ReadAllText((Join-Path $RootDir 'scripts/service-state.ps1'),[Text.Encoding]::UTF8)
 $variants=if($Rep%2 -eq 0){@('control','nativepaths')}else{@('nativepaths','control')}
 $rows.Clear()
 foreach($var in $variants) {
- $s=$origRestore
+ $s=$stateText
  if($var -eq 'nativepaths'){
    $s=$s.Replace('Join-Path $base $rel','[IO.Path]::Combine($base,$rel)').Replace('Join-Path $ConfDir $rel','[IO.Path]::Combine($ConfDir,$rel)')
    $s=$s.Replace('Join-Path $work ("new-" + $plan.Count)','[IO.Path]::Combine($work,("new-" + $plan.Count))').Replace('Join-Path $work ("old-" + $plan.Count)','[IO.Path]::Combine($work,("old-" + $plan.Count))')
@@ -54,9 +52,9 @@ foreach($var in $variants) {
  $s=$s.Replace('if ($hasSource) { [IO.File]::Copy($from, $entry.New) }','if ($hasSource) { $tb=[Diagnostics.Stopwatch]::GetTimestamp(); [IO.File]::Copy($from, $entry.New); $script:copy += [Diagnostics.Stopwatch]::GetTimestamp()-$tb }')
  $s=$s.Replace('Set-SnapshotRestoreEntry $entry','$tb=[Diagnostics.Stopwatch]::GetTimestamp(); Set-SnapshotRestoreEntry $entry; $script:commit += [Diagnostics.Stopwatch]::GetTimestamp()-$tb')
  $s=$s.Replace('[IO.Directory]::Delete($work, $true)','$tb=[Diagnostics.Stopwatch]::GetTimestamp(); [IO.Directory]::Delete($work, $true); $script:cleanup += [Diagnostics.Stopwatch]::GetTimestamp()-$tb')
- $g=$origGuard.Replace('& $Operation $base $next $previous','$script:guard=[Diagnostics.Stopwatch]::GetTimestamp(); & $Operation $base $next $previous')
- Set-Item Function:Restore-Snapshot ([scriptblock]::Create("param([string]`$Src)`n"+$s))
- Set-Item Function:Invoke-WithSnapshot ([scriptblock]::Create("param([string]`$Path,[scriptblock]`$Operation)`n"+$g))
+ $s=$s.Replace('& $Operation $base $next $previous','$script:guard=[Diagnostics.Stopwatch]::GetTimestamp(); & $Operation $base $next $previous')
+ # Preserve native function parameter declarations and nested scriptblock scope.
+ . ([scriptblock]::Create($s))
  for($i=-4;$i -lt 45;$i++) {
    $copy=0L;$commit=0L;$cleanup=0L;$guard=0L
    foreach($p in @($ConfigFile,(Join-Path $PrivDir 'nodes.yaml'),(Join-Path $PrivDir 'infra-direct.yaml'))){
