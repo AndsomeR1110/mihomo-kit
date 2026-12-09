@@ -62,6 +62,11 @@ function Assert-ServicePathNode([string]$Path, [switch]$Ancestor) {
         throw "安装目录必须由系统或管理员所有，且普通账户不可修改：$Path"
     }
 }
+function Assert-TrustedScriptPath([string]$ScriptPath) {
+    $check = Get-Item -LiteralPath (Split-Path -Parent $ScriptPath)
+    while ($check) { Assert-ServicePathNode $check.FullName -Ancestor:($check.FullName.Length -lt $Root.Length); $check = $check.Parent }
+    Assert-ServicePathNode $ScriptPath
+}
 function Assert-SecureServiceTree {
     $required = Get-TrustedServiceRoot
     if ($Root -ine $required) { throw "系统服务只允许运行在 $required；请从可信发行包以管理员身份安装，不能从工作副本提权。" }
@@ -491,12 +496,15 @@ function ConvertFrom-SubscriptionFileText([string]$Text) {
     return $u
 }
 
-function Test-SubscriptionMode {
+function Test-SubscriptionMode([switch]$StrictRead) {
     if (-not (Test-Path $SubscriptionFile)) { return $false }
     try {
         $u = ConvertFrom-SubscriptionFileText ([IO.File]::ReadAllText($SubscriptionFile, [Text.Encoding]::UTF8))
         return (-not [string]::IsNullOrEmpty($u))
-    } catch { return $false }
+    } catch {
+        if ($StrictRead) { throw '无法读取订阅模式标记；快照未发布' }
+        return $false
+    }
 }
 
 function Get-SubscriptionUrl {
@@ -509,9 +517,9 @@ function Get-SubscriptionUrl {
 }
 
 # 需要一起备份/回滚的文件（相对 config 目录）；订阅模式下 nodes.yaml 换成 subscription.txt
-function Get-ManagedFiles {
+function Get-ManagedFiles([switch]$StrictRead) {
     $f = @('config.yaml', 'private\infra-direct.yaml')
-    if (Test-SubscriptionMode) { $f += 'private\subscription.txt' }
+    if (Test-SubscriptionMode -StrictRead:$StrictRead) { $f += 'private\subscription.txt' }
     else { $f += 'private\nodes.yaml' }
     return $f
 }
@@ -541,9 +549,7 @@ function Invoke-SelfElevate {
     param([string]$ScriptPath, [System.Collections.IDictionary]$BoundParams)
     if ($Root -ine (Get-TrustedServiceRoot)) { throw "拒绝从普通用户可写的工作目录提权。请使用 Program Files\MihomoKit 中的受信任安装副本。" }
     if (Test-IsAdmin) { Assert-SecureServiceTree; return }
-    $check = Get-Item -LiteralPath (Split-Path -Parent $ScriptPath)
-    while ($check) { Assert-ServicePathNode $check.FullName -Ancestor:($check.FullName.Length -lt $Root.Length); $check = $check.Parent }
-    Assert-ServicePathNode $ScriptPath
+    Assert-TrustedScriptPath $ScriptPath
     $argParts = @(
         '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Format-WindowsArgument $ScriptPath)
     )
@@ -689,7 +695,7 @@ function ConvertFrom-YamlScalar([string]$Raw) {
 
 function Get-ConfigValueFromText([string]$Text, [string]$Key, [string]$Default = '') {
     if ([string]::IsNullOrEmpty($Text)) { return $Default }
-    $m = [regex]::Match($Text, "(?m)^$([regex]::Escape($Key))\s*:\s*([^\r\n]*)$")
+    $m = [regex]::Match($Text, "(?m)^$([regex]::Escape($Key))[ \t]*:[ \t]*([^\r\n]*)\r?$")
     if (-not $m.Success) { return $Default }
     $raw = $m.Groups[1].Value.TrimStart()
     $val = ConvertFrom-YamlScalar $raw
@@ -790,6 +796,13 @@ function Get-ApiEndpointInfo {
     return (ConvertTo-ApiEndpointInfo (Get-ConfigValue 'external-controller' '127.0.0.1:9097'))
 }
 
+# One fresh config generation per request, never a persistent credential cache.
+function Get-ApiRequestSettings {
+    $text = Get-ConfigText
+    $endpoint = ConvertTo-ApiEndpointInfo (Get-ConfigValueFromText $text 'external-controller' '127.0.0.1:9097')
+    return [pscustomobject]@{ Base=$endpoint.Base; Secret=(Get-ConfigValueFromText $text 'secret' '') }
+}
+
 function Get-ApiBase   { return (Get-ApiEndpointInfo).Base }
 function Get-ApiHost   { return (Get-ApiEndpointInfo).Host }
 function Get-ApiPort   { return (Get-ApiEndpointInfo).Port }
@@ -797,18 +810,25 @@ function Get-ApiSecret { return (Get-ConfigValue 'secret' '') }
 function Get-MixedPort { return [int](Get-ConfigValue 'mixed-port' '7897') }
 
 # ---------- API ----------
+# Decode incrementally. A UTF-8 BOM is consumed just as before; untrusted response bytes
+# cannot switch this API to another encoding. The caller still owns the response stream.
+function Read-ApiUtf8Body([IO.Stream]$Stream) {
+    $reader = [IO.StreamReader]::new($Stream, [Text.Encoding]::UTF8, $false, 4096, $true)
+    try { return $reader.ReadToEnd() } finally { $reader.Dispose() }
+}
+
 function Invoke-Api {
     param([string]$Path, [string]$Method = 'GET', [int]$TimeoutSec = 3)
-    $uri = (Get-ApiBase) + $Path
+    $settings = Get-ApiRequestSettings
+    $uri = $settings.Base + $Path
     $req = [System.Net.HttpWebRequest]::Create($uri)
     $req.Method = $Method
     $req.Proxy = $null
     $req.Timeout = $TimeoutSec * 1000
     $req.ReadWriteTimeout = $TimeoutSec * 1000
     $req.KeepAlive = $false
-    $secret = Get-ApiSecret
-    if (-not [string]::IsNullOrEmpty($secret)) {
-        $req.Headers.Add('Authorization', 'Bearer ' + $secret)
+    if (-not [string]::IsNullOrEmpty($settings.Secret)) {
+        $req.Headers.Add('Authorization', 'Bearer ' + $settings.Secret)
     }
     $text = ''
     $resp = $req.GetResponse()
@@ -816,13 +836,7 @@ function Invoke-Api {
         $stream = $resp.GetResponseStream()
         if ($null -ne $stream) {
             try {
-                $ms = New-Object System.IO.MemoryStream
-                try {
-                    $stream.CopyTo($ms)
-                    $text = ConvertFrom-Utf8Bytes ($ms.ToArray())
-                } finally {
-                    $ms.Dispose()
-                }
+                $text = Read-ApiUtf8Body $stream
             } finally {
                 $stream.Dispose()
             }
@@ -1442,63 +1456,13 @@ function Get-ShareableConfig([string]$Text) {
     }
 }
 # ---------- 快照 ----------
-function Invoke-ApplyTransition([string]$PriorStatus, [bool]$CanRestore, [scriptblock]$Stop, [scriptblock]$Start, [scriptblock]$Ready, [scriptblock]$Restore, [scriptblock]$Validate) {
-    if ($PriorStatus -notin @('Running','Stopped')) { throw "服务状态不稳定：$PriorStatus；未切换" }
-    if (-not $CanRestore) { throw '缺少最近成功快照；未停止服务或切换配置' }
-    try {
-        & $Stop
-        & $Start
-        $version = & $Ready
-        if (-not $version) { throw '新配置就绪超时' }
-        return $version
-    } catch {
-        $original = $_.Exception.Message
-        try {
-            & $Stop
-            & $Restore
-            if (-not (& $Validate)) { throw '恢复的配置未通过独立校验' }
-            if ($PriorStatus -eq 'Running') {
-                & $Start
-                if (-not (& $Ready)) { throw '恢复后服务未就绪' }
-            }
-        } catch {
-            throw "切换失败：$original；回退失败：$($_.Exception.Message)"
-        }
-        throw "切换失败：$original；已恢复最近成功快照和原服务状态 $PriorStatus"
-    }
+$serviceStateScript = Join-Path $PSScriptRoot 'service-state.ps1'
+if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT -and $Root -ieq (Get-TrustedServiceRoot)) {
+    # Do not load a new code dependency before verifying its file AND ancestor protection.
+    Assert-TrustedScriptPath $serviceStateScript
 }
-
-function Save-Snapshot([string]$Dest) {
-    $isSub = Test-SubscriptionMode
-    $staleRel = if ($isSub) { 'private\nodes.yaml' } else { 'private\subscription.txt' }
-    $stalePath = Join-Path $Dest $staleRel
-    if (Test-Path $stalePath) { Remove-Item -Path $stalePath -Force -ErrorAction SilentlyContinue }
-
-    foreach ($rel in (Get-ManagedFiles)) {
-        $src = Join-Path $ConfDir $rel
-        if (Test-Path $src) {
-            $dst = Join-Path $Dest $rel
-            New-Item -ItemType Directory -Path (Split-Path -Parent $dst) -Force | Out-Null
-            Copy-Item -Path $src -Destination $dst -Force
-        }
-    }
-}
-
-function Restore-Snapshot([string]$Src) {
-    $snapHasSub = Test-Path (Join-Path $Src 'private\subscription.txt')
-    $candidates = @('config.yaml', 'private\infra-direct.yaml', 'private\nodes.yaml', 'private\subscription.txt')
-    foreach ($rel in $candidates) {
-        $from = Join-Path $Src $rel
-        if (Test-Path $from) {
-            $to = Join-Path $ConfDir $rel
-            New-Item -ItemType Directory -Path (Split-Path -Parent $to) -Force | Out-Null
-            Copy-Item -Path $from -Destination $to -Force
-        }
-    }
-    if (-not $snapHasSub -and (Test-Path $SubscriptionFile)) {
-        Remove-Item -Path $SubscriptionFile -Force -ErrorAction SilentlyContinue
-    }
-}
+. $serviceStateScript
+Remove-Variable serviceStateScript
 
 # ---------- 日志 ----------
 function Get-LatestCoreLog {

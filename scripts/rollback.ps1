@@ -6,11 +6,11 @@ Start-RunLog 'rollback'
 
 $exitCode = 1
 try {
-    if (-not (Test-Path (Join-Path $LastGoodDir 'config.yaml'))) {
+    if (-not (Test-SnapshotAvailable $LastGoodDir)) {
         throw '还没有“已知可用”版本（验收通过后运行 mark-good.cmd 才会有）'
     }
     Write-Title '1/3 存档当前配置'
-    $snap = Join-Path $HistoryDir ('before-rollback-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    $snap = Get-SnapshotHistoryPath 'before-rollback-'
     Save-Snapshot $snap
     Write-Ok $snap
 
@@ -24,7 +24,7 @@ try {
     Start-MihomoService
     $ver = Wait-Api 30
     if ($ver) {
-        Save-Snapshot $AppliedDir
+        Save-Snapshot $AppliedDir -Expected $LastGoodDir
         Write-Ok "内核已就绪：$ver"
         $exitCode = 0
     } else {

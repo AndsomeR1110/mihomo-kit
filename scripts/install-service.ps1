@@ -81,6 +81,8 @@ try {
     }
 
     Write-Title '4/5 启动服务'
+    $beforeStart = (Get-MihomoService).Status.ToString()
+    if ($beforeStart -notin @('Running','Stopped')) { throw "服务状态不稳定：$beforeStart；未保存快照" }
     Start-MihomoService
     $ver = Wait-Api 30
     if (-not $ver) {
@@ -89,8 +91,12 @@ try {
         throw '启动失败。可运行 rescue.cmd 恢复直连'
     }
     Write-Ok "内核已就绪：$ver"
-    Save-Snapshot $AppliedDir
-    Write-Ok '当前配置已保存为“最近一次成功应用”'
+    if ($beforeStart -eq 'Stopped') {
+        Save-Snapshot $AppliedDir
+        Write-Ok '当前配置已保存为“最近一次成功应用”'
+    } else {
+        Write-Info '服务原已运行，未重新加载或覆盖最近应用快照；更改配置请运行 apply-config.cmd'
+    }
 
     Write-Title '5/5 出口实测（经 TUN）'
     Start-Sleep -Seconds 3

@@ -17,19 +17,19 @@ try {
     Write-Ok '检查通过'
 
     Write-Title '2/4 留快照'
-    $snap = Join-Path $HistoryDir (Get-Date -Format 'yyyyMMdd-HHmmss')
+    $snap = Get-SnapshotHistoryPath ''
     Save-Snapshot $snap
     Write-Ok "新配置已存档：$snap"
 
     Write-Title '3/4 重启内核'
     $prior = (Get-MihomoService).Status.ToString()
-    $canRestore = Test-Path -LiteralPath (Join-Path $AppliedDir 'config.yaml') -PathType Leaf
+    $canRestore = Test-SnapshotAvailable $AppliedDir
     # Apply must not change the startup type (including a deliberately disabled service).
     $ver = Invoke-ApplyTransition $prior $canRestore { Stop-MihomoService } { Start-Service -Name $ServiceName -ErrorAction Stop } { Wait-Api 30 } { Restore-Snapshot $AppliedDir } { (Test-MihomoConfig).Ok }
 
     Write-Title '4/4 健康检查'
     Write-Ok "内核已就绪：$ver"
-    Save-Snapshot $AppliedDir
+    Save-Snapshot $AppliedDir -Expected $snap
     if (Test-Egress) { Write-Ok '默认出口连通' }
     else { Write-Warn2 '默认出口不通。若是新配置导致的，运行 rollback.cmd 退回“已知可用”版本' }
     $u = Get-Trace $ProbeAI

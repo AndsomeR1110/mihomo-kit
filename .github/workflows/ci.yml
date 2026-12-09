@@ -6,6 +6,7 @@ on:
       - main
       - "maint/**"
       - "fix/**"
+      - refactor/backend-optimization
   pull_request:
 
 permissions:
@@ -33,3 +34,9 @@ jobs:
       - name: Check security contracts (pwsh)
         shell: cmd
         run: pwsh -NoProfile -ExecutionPolicy Bypass -File tests\Security-Contracts.ps1
+
+      - name: Check offline backend contracts in both PowerShell engines
+        shell: cmd
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\Backend-Contracts.ps1 || exit /b 1
+          pwsh -NoProfile -ExecutionPolicy Bypass -File tests\Backend-Contracts.ps1

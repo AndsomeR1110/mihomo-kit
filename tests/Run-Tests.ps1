@@ -668,6 +668,7 @@ Invoke-Test 'make-panel-shortcut.ps1 writes ANSI .url with escaped secret and re
         $destTmp = Join-Path $tmp 'desktop'
         New-Item -ItemType Directory -Path $scriptsTmp, $confTmp, $destTmp -Force | Out-Null
         Copy-Item (Join-Path $RepoRoot 'scripts\common.ps1') $scriptsTmp
+        Copy-Item (Join-Path $RepoRoot 'scripts\service-state.ps1') $scriptsTmp
         Copy-Item (Join-Path $RepoRoot 'scripts\make-panel-shortcut.ps1') $scriptsTmp
         Copy-Item (Join-Path $RepoRoot 'panel-icon.ico') $kitTmp
 
@@ -706,6 +707,7 @@ Invoke-Test 'import-subscription.ps1 guards missing mihomo.exe and atomically ro
         New-Item -ItemType Directory -Path $scriptsTmp, $privTmp, $binTmp -Force | Out-Null
         Copy-Item (Join-Path $RepoRoot 'panel.cmd') $tmp
         Copy-Item (Join-Path $RepoRoot 'scripts\common.ps1') $scriptsTmp
+        Copy-Item (Join-Path $RepoRoot 'scripts\service-state.ps1') $scriptsTmp
         Copy-Item (Join-Path $RepoRoot 'scripts\import-subscription.ps1') $scriptsTmp
         Copy-Item (Join-Path $RepoRoot 'config\config.template.yaml') (Join-Path $confTmp 'config.yaml')
         Copy-Item (Join-Path $RepoRoot 'config\private\infra-direct.example.yaml') (Join-Path $privTmp 'infra-direct.yaml')
@@ -743,6 +745,7 @@ Invoke-Test 'import-subscription.ps1 sanitizes transcript logs in logs\scripts\*
         New-Item -ItemType Directory -Path $scriptsTmp, $privTmp -Force | Out-Null
         Copy-Item (Join-Path $RepoRoot 'panel.cmd') $tmp
         Copy-Item (Join-Path $RepoRoot 'scripts\common.ps1') $scriptsTmp
+        Copy-Item (Join-Path $RepoRoot 'scripts\service-state.ps1') $scriptsTmp
         Copy-Item (Join-Path $RepoRoot 'scripts\import-subscription.ps1') $scriptsTmp
         Copy-Item (Join-Path $RepoRoot 'config\config.template.yaml') (Join-Path $confTmp 'config.yaml')
         Copy-Item (Join-Path $RepoRoot 'config\private\infra-direct.example.yaml') (Join-Path $privTmp 'infra-direct.yaml')

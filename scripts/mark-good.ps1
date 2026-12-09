@@ -12,14 +12,8 @@ try {
     $ver = $null
     try { $ver = (Invoke-Api '/version').version } catch { }
     if (-not $ver) { throw '内核没有运行，无法确认当前配置可用' }
-    if (Test-Path $LastGoodDir) {
-        $old = Join-Path $HistoryDir ('last-good-before-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
-        New-Item -ItemType Directory -Path $HistoryDir -Force | Out-Null
-        Move-Item -Path $LastGoodDir -Destination $old
-        Write-Info "旧的已知可用版本移到：$old"
-    }
-    Save-Snapshot $LastGoodDir
-    Set-Content -Path (Join-Path $LastGoodDir 'marked-at.txt') -Value (Get-Date).ToString('s') -Encoding UTF8
+    if (-not (Test-SnapshotAvailable $AppliedDir)) { throw '没有可验证的已应用快照；请先成功启动并应用配置' }
+    Save-Snapshot $LastGoodDir -MarkGood -Expected $AppliedDir
     Write-Ok "已保存到 $LastGoodDir"
     $exitCode = 0
 }

@@ -32,6 +32,9 @@ jobs:
   macos:
     runs-on: macos-latest
     timeout-minutes: 30
+    # Review branches run only checks that do not install or start the service.
+    env:
+      RUN_SERVICE_SMOKE: ${{ github.event_name != 'push' || (!startsWith(github.ref, 'refs/heads/fix/') && github.ref != 'refs/heads/refactor/backend-optimization') }}
     steps:
       - uses: actions/checkout@v4
 
@@ -51,7 +54,7 @@ jobs:
         run: bash tests/security-contracts.sh
 
       - name: Stage a clean protected release for the existing native service smoke
-        if: github.event_name != 'push' || !startsWith(github.ref, 'refs/heads/fix/')
+        if: env.RUN_SERVICE_SMOKE == 'true'
         run: |
           sudo install -d -m 0755 -o root -g wheel /Library/MihomoKit
           git archive HEAD | sudo tar -xf - -C /Library/MihomoKit
@@ -59,24 +62,24 @@ jobs:
           sudo chmod -R go-w /Library/MihomoKit
 
       - name: prepare（下载内核 / 面板 / 规则集）
-        if: github.event_name != 'push' || !startsWith(github.ref, 'refs/heads/fix/')
+        if: env.RUN_SERVICE_SMOKE == 'true'
         working-directory: /Library/MihomoKit
         run: sudo bash macos/scripts/prepare.sh --no-pause; test -x bin/mihomo
 
       - name: test-config（假节点）
-        if: github.event_name != 'push' || !startsWith(github.ref, 'refs/heads/fix/')
+        if: env.RUN_SERVICE_SMOKE == 'true'
         working-directory: /Library/MihomoKit
         run: |
           sudo bash .github/ci/fill-dummy-private.sh
           sudo bash macos/scripts/test-config.sh --no-pause
 
       - name: install --dry-run
-        if: github.event_name != 'push' || !startsWith(github.ref, 'refs/heads/fix/')
+        if: env.RUN_SERVICE_SMOKE == 'true'
         working-directory: /Library/MihomoKit
         run: sudo bash macos/scripts/install.sh --yes --dry-run --no-pause
 
       - name: 冒烟测试：守护进程（关闭 TUN）
-        if: github.event_name != 'push' || !startsWith(github.ref, 'refs/heads/fix/')
+        if: env.RUN_SERVICE_SMOKE == 'true'
         working-directory: /Library/MihomoKit
         run: |
           sudo sed -i '' '/^tun:/,/^[^ ]/ s/^  enable: true/  enable: false/' config/config.yaml
@@ -127,7 +130,7 @@ jobs:
           ! launchctl print-disabled system | grep -E '"com.mihomo-kit.mihomo" => (true|disabled)' || exit 1
 
       - name: 菜单栏程序：编译部署并保持运行
-        if: github.event_name != 'push' || !startsWith(github.ref, 'refs/heads/fix/')
+        if: env.RUN_SERVICE_SMOKE == 'true'
         working-directory: /Library/MihomoKit
         run: |
           bash macos/menubar/build.sh --no-pause
@@ -141,7 +144,7 @@ jobs:
           test ! -e ~/Library/LaunchAgents/com.mihomo-kit.menubar.plist
 
       - name: 卸载
-        if: github.event_name != 'push' || !startsWith(github.ref, 'refs/heads/fix/')
+        if: env.RUN_SERVICE_SMOKE == 'true'
         working-directory: /Library/MihomoKit
         run: |
           sudo bash macos/scripts/uninstall-service.sh --no-pause
@@ -150,7 +153,7 @@ jobs:
           ! launchctl print system/com.mihomo-kit.mihomo >/dev/null 2>&1 || exit 1
 
       - name: 失败时的现场
-        if: failure() && (github.event_name != 'push' || !startsWith(github.ref, 'refs/heads/fix/'))
+        if: failure() && env.RUN_SERVICE_SMOKE == 'true'
         working-directory: /Library/MihomoKit
         run: |
           tail -n 80 logs/mihomo.out.log 2>/dev/null || true
