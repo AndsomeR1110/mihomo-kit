@@ -12,6 +12,12 @@ expect() {
   if [ "$method" = get ]; then api_get /version; path=/version; else api_select fixture inert; path=/proxies/fixture; fi
   grep -Fxq "http://$host$path" "$tmp/captured"
   grep -Fxq "Authorization: Bearer $data" "$tmp/captured"
+  if [ -f "$root/macos/scripts/read-controller-settings.sh" ]; then
+    local request_controller request_auth
+    . "$root/macos/scripts/read-controller-settings.sh"
+    read_controller_settings "$CONFIG_FILE"
+    [ "$request_controller" = "$host" ] && [ "$request_auth" = "$data" ]
+  fi
 }
 for method in get select; do
   printf 'unrelated: true\n' >"$CONFIG_FILE"; expect "$method" 127.0.0.1:9097 ''

@@ -637,8 +637,27 @@ function Invoke-Native {
 
 # ---------- 读配置 ----------
 function Get-ConfigText {
+    param([switch]$ApiScalarsOnly)
     $src = if (Test-Path -LiteralPath $ConfigFile) { $ConfigFile } else { Join-Path $ConfDir 'config.template.yaml' }
-    return [IO.File]::ReadAllText($src, [Text.Encoding]::UTF8)
+    if (-not $ApiScalarsOnly) { return [IO.File]::ReadAllText($src, [Text.Encoding]::UTF8) }
+    # A fresh handle per call keeps auth/controller in the same generation. Do not allocate a
+    # full UTF-16 config on the normal path. Use the original parser and defaults in both cases.
+    $reader = [IO.StreamReader]::new($src, [Text.Encoding]::UTF8, $true)
+    try {
+        $buf = [char[]]::new(2048)
+        $n = $reader.ReadBlock($buf, 0, $buf.Length)
+        $head = [string]::new($buf, 0, $n)
+        if ($n -lt $buf.Length) { return $head }
+        $lastLine = $head.LastIndexOf([char]10)
+        if ($lastLine -ge 0) {
+            $complete = $head.Substring(0, $lastLine + 1)
+            if ([regex]::IsMatch($complete, '(?m)^external-controller[ \t]*:[ \t]*[^\r\n]*\r?$') -and
+                [regex]::IsMatch($complete, '(?m)^secret[ \t]*:[ \t]*[^\r\n]*\r?$')) { return $complete }
+        }
+        # Late/missing keys, long scalars and a split CRLF follow the full-parser path on
+        # the SAME open stream; never treat a scalar that ends at a buffer edge as complete.
+        return $head + $reader.ReadToEnd()
+    } finally { $reader.Dispose() }
 }
 
 function ConvertFrom-YamlScalar([string]$Raw) {
@@ -798,7 +817,7 @@ function Get-ApiEndpointInfo {
 
 # One fresh config generation per request, never a persistent credential cache.
 function Get-ApiRequestSettings {
-    $text = Get-ConfigText
+    $text = Get-ConfigText -ApiScalarsOnly
     $endpoint = ConvertTo-ApiEndpointInfo (Get-ConfigValueFromText $text 'external-controller' '127.0.0.1:9097')
     return [pscustomobject]@{ Base=$endpoint.Base; Secret=(Get-ConfigValueFromText $text 'secret' '') }
 }

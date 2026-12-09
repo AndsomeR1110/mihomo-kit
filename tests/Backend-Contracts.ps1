@@ -28,6 +28,17 @@ try {
         Check ((Get-ConfigValueFromText ('secret: '+$nl+'next: value'+$nl) 'secret' 'fallback') -ceq 'fallback') 'blank YAML scalar took the following key'
         Check ((Get-ConfigValueFromText ("secret: 'a # b'"+$nl) 'secret' '') -ceq 'a # b') 'quoted CRLF scalar changed'
     }
+    foreach ($data in @(
+        ('external-controller: 127.0.0.1:8101'+$nl+'secret: "a # b"'+$nl+('#'*8192)),
+        ('external-controller: 127.0.0.1:8102'+$nl+'#'+('p'*8192)+$nl+'secret: late'+$nl),
+        ('external-controller: 127.0.0.1:8103'+$nl+'secret: '+('z'*3000)+$nl+'secret: ignored'+$nl),
+        ('secret: '+$nl+'secret: ignored'+$nl+'#'+('p'*8192)+$nl),
+        (('#'*2047)+$nl+'external-controller: 127.0.0.1:8104'+$nl+'secret: end')
+    )) {
+        Put $ConfigFile $data
+        $pair=Get-ApiRequestSettings
+        Check ($pair.Base -ceq (Get-ApiBase) -and $pair.Secret -ceq (Get-ApiSecret)) 'prefix/late/missing/long/duplicate scalar mismatch'
+    }
     Write-Output 'PASS 1: same-generation endpoint + auth, rotation, CRLF and blank scalars'
 
     & {

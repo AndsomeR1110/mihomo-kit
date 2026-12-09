@@ -13,7 +13,7 @@ $readerBody=(Get-Command Get-ConfigText).ScriptBlock
 function Probe {
     $hits=@{count=0}
     function Get-ConfigText {
-        $v=& $readerBody
+        $v=& $readerBody @args
         $hits.count++
         return $v
     }

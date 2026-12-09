@@ -20,8 +20,6 @@ def paired():
     # Freeze main + pre; when a product patch exists, retain the exact same paired work and include fixed.
     codes={'main':main,'pre':before}
     if variant: codes['fixed']=candidate
-    if variant and (candidate/'benchmarks/diagnosis/worker.sh').exists() and not b.WIN:
-        b.HERE=HERE
     env=b.env_info(); env.update(pins={v:rev(p) for v,p in codes.items()},harness_sha256=hashlib.sha256((HERE.parent/'native-paired/run.py').read_bytes()).hexdigest())
     with tempfile.TemporaryDirectory() as d,b.http.server.ThreadingHTTPServer(('127.0.0.1',0),b.Handler) as http:
         f=P(d); exp=b.make_fixture(f,http.server_address[1]); env['fixture_sha256']=exp
@@ -54,6 +52,27 @@ def probes():
                     res=b.checked(['/bin/bash',str(HERE/'read-trace.sh'),str(root),str(f)]).stdout.strip().splitlines()
                     rows.append(dict(arm=label,repetition=i,read_trace='|'.join(res)))
             b.csvfile(out/'read-trace.csv',rows); http.shutdown()
+            helper=candidate/'macos/scripts/read-controller-settings.sh'
+            if helper.exists():
+                profile=[]
+                for r in range(5):
+                    arms=['two','one'] if r%2==0 else ['one','two']
+                    for arm in arms:
+                        proc=sp.Popen(['/bin/bash',str(HERE/'read-only-worker.sh'),str(before),str(helper),str(f),arm],
+                                      stdin=sp.PIPE,stdout=sp.PIPE,text=True,bufsize=1)
+                        assert proc.stdout.readline().strip()=='READY'
+                        try:
+                            for i in range(-4,100):
+                                t=b.MONO();proc.stdin.write('read\n');proc.stdin.flush();ret=proc.stdout.readline().strip();e=b.MONO()
+                                assert ret=='OK',ret
+                                if i>=0: profile.append(dict(round=r+1,arm=arm,seq=i,ms=b.ms(t,e)))
+                            proc.stdin.write('count\n');proc.stdin.flush();number=proc.stdout.readline().strip()
+                            expected=2 if arm=='two' else 1
+                            assert number==str(expected),(number,expected)
+                            for row in profile[-100:]: row['separately_counted_opens']=int(number)
+                        finally:
+                            proc.stdin.close();proc.wait(timeout=10)
+                b.csvfile(out/'parser-only.csv',profile)
         return
     with tempfile.TemporaryDirectory() as d, b.http.server.ThreadingHTTPServer(('127.0.0.1',0),b.Handler) as http:
         f=P(d); b.make_fixture(f,http.server_address[1]); threading.Thread(target=http.serve_forever,daemon=True).start()

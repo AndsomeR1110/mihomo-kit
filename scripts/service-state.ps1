@@ -113,15 +113,15 @@ function Restore-Snapshot([string]$Src) {
         $cleanup = $true
         try {
             foreach ($rel in @('private\infra-direct.yaml','private\nodes.yaml','private\subscription.txt','config.yaml')) {
-                $from = Join-Path $base $rel
-                $to = Join-Path $ConfDir $rel
+                $from = [IO.Path]::Combine($base,$rel)
+                $to = [IO.Path]::Combine($ConfDir,$rel)
                 $hasSource = [IO.File]::Exists($from)
                 if ([IO.Directory]::Exists($from) -or [IO.Directory]::Exists($to)) { throw "快照文件路径为目录：$rel" }
                 $exists = [IO.File]::Exists($to)
                 # A legacy file-mode snapshot removes the subscription marker, but does not delete unrelated files.
                 if (-not $hasSource -and (-not $exists -or $rel -ne 'private\subscription.txt')) { continue }
                 $entry = [pscustomobject]@{ To=$to; HasSource=$hasSource; Exists=$exists; Done=$false
-                    New=Join-Path $work ("new-" + $plan.Count); Old=Join-Path $work ("old-" + $plan.Count) }
+                    New=[IO.Path]::Combine($work,("new-" + $plan.Count)); Old=[IO.Path]::Combine($work,("old-" + $plan.Count)) }
                 if ($hasSource) { [IO.File]::Copy($from, $entry.New) }
                 $plan.Add($entry)
             }
