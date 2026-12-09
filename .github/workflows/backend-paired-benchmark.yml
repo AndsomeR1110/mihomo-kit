@@ -1,0 +1,42 @@
+name: Paired native backend benchmark
+on:
+  push:
+    branches: [refactor/backend-optimization]
+    paths: ['benchmarks/native-paired/**', '.github/workflows/backend-paired-benchmark.yml']
+permissions:
+  contents: read
+jobs:
+  pair:
+    name: Paired (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 9b1e78614ded347403261b4c2f13026dfa1fce2f
+          path: before
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 4b7af6ec14bc75c23e7ecdeaec37f386b7f4e6e8
+          path: after
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --disable-pip-version-check psutil==6.1.1
+      - name: Same-host counterbalanced measurement
+        run: python -u harness/benchmarks/native-paired/run.py before after results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-paired-${{ matrix.os }}
+          path: results/
