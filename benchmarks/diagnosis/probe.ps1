@@ -42,6 +42,13 @@ if($Arm -eq 'main'){exit}
 # Each change is applied to function bodies in THIS shell only; no product checkout or protection is modified.
 $stateText=[IO.File]::ReadAllText((Join-Path $RootDir 'scripts/service-state.ps1'),[Text.Encoding]::UTF8)
 $variants=if($Rep%2 -eq 0){@('control','nativepaths')}else{@('nativepaths','control')}
+function FixtureDigest([string]$Path) {
+    $h=[Security.Cryptography.SHA256]::Create()
+    try {
+        $f=[IO.File]::OpenRead($Path)
+        try { return [BitConverter]::ToString($h.ComputeHash($f)) } finally { $f.Dispose() }
+    } finally { $h.Dispose() }
+}
 $rows.Clear()
 foreach($var in $variants) {
  $s=$stateText
@@ -62,7 +69,7 @@ foreach($var in $variants) {
    }
    $t=[Diagnostics.Stopwatch]::GetTimestamp(); Restore-Snapshot $LastGoodDir; $e=[Diagnostics.Stopwatch]::GetTimestamp()
    foreach($rel in @('config.yaml','private\nodes.yaml','private\infra-direct.yaml')){
-      if((Get-FileHash -LiteralPath (Join-Path $ConfDir $rel)).Hash -ne (Get-FileHash -LiteralPath (Join-Path $LastGoodDir $rel)).Hash){throw 'restore mismatch'}
+      if((FixtureDigest (Join-Path $ConfDir $rel)) -ne (FixtureDigest (Join-Path $LastGoodDir $rel))){throw 'restore mismatch'}
    }
    if($i -ge 0){$rows.Add([pscustomobject]@{variant=$var;seq=$i;total=($e-$t)/$ticks;guard=($guard-$t)/$ticks;stage_copy=$copy/$ticks;commit=$commit/$ticks;cleanup=$cleanup/$ticks;other=($e-$guard-$copy-$commit-$cleanup)/$ticks})}
  }
