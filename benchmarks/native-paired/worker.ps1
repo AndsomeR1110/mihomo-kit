@@ -1,4 +1,4 @@
-param([string]$CodeRoot,[string]$Fixture,[string]$BenchLabel)
+﻿param([string]$CodeRoot,[string]$Fixture,[string]$BenchLabel)
 $ErrorActionPreference='Stop'
 [Threading.Thread]::CurrentThread.CurrentCulture=[Globalization.CultureInfo]::InvariantCulture
 . (Join-Path $CodeRoot 'scripts/common.ps1')

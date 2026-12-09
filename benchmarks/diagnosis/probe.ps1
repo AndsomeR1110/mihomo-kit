@@ -1,4 +1,4 @@
-# Separate synthetic diagnostic pass; these timings are NEVER mixed with the uninstrumented latency sample.
+﻿# Separate synthetic diagnostic pass; these timings are NEVER mixed with the uninstrumented latency sample.
 param([string]$RootDir,[string]$Fixture,[string]$OutDir,[string]$Arm,[int]$Rep)
 $ErrorActionPreference='Stop'
 [Threading.Thread]::CurrentThread.CurrentCulture=[Globalization.CultureInfo]::InvariantCulture
@@ -55,8 +55,8 @@ foreach($var in $variants) {
  $s=$s.Replace('Set-SnapshotRestoreEntry $entry','$tb=[Diagnostics.Stopwatch]::GetTimestamp(); Set-SnapshotRestoreEntry $entry; $script:commit += [Diagnostics.Stopwatch]::GetTimestamp()-$tb')
  $s=$s.Replace('[IO.Directory]::Delete($work, $true)','$tb=[Diagnostics.Stopwatch]::GetTimestamp(); [IO.Directory]::Delete($work, $true); $script:cleanup += [Diagnostics.Stopwatch]::GetTimestamp()-$tb')
  $g=$origGuard.Replace('& $Operation $base $next $previous','$script:guard=[Diagnostics.Stopwatch]::GetTimestamp(); & $Operation $base $next $previous')
- Set-Item Function:Restore-Snapshot ([scriptblock]::Create($s))
- Set-Item Function:Invoke-WithSnapshot ([scriptblock]::Create($g))
+ Set-Item Function:Restore-Snapshot ([scriptblock]::Create("param([string]`$Src)`n"+$s))
+ Set-Item Function:Invoke-WithSnapshot ([scriptblock]::Create("param([string]`$Path,[scriptblock]`$Operation)`n"+$g))
  for($i=-4;$i -lt 45;$i++) {
    $copy=0L;$commit=0L;$cleanup=0L;$guard=0L
    foreach($p in @($ConfigFile,(Join-Path $PrivDir 'nodes.yaml'),(Join-Path $PrivDir 'infra-direct.yaml'))){

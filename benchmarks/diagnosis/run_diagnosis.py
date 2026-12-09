@@ -60,7 +60,7 @@ def probes():
         args=['powershell.exe','-NoLogo','-NonInteractive','-NoProfile','-ExecutionPolicy','Bypass','-File',str(HERE/'probe.ps1')]
         for label,root in [('main',main),('pre',before)]+([('fixed',candidate)] if variant else []):
             for i in range(5):
-                b.checked(args+[str(root),str(f),str(out),label,str(i)])
+                sp.run(args+[str(root),str(f),str(out),label,str(i)],check=True)
         http.shutdown()
 if mode=='paired': paired()
 elif mode=='probes': probes()
