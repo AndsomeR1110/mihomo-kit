@@ -15,12 +15,15 @@ Windows 服务方式常驻（TUN 模式接管流量），配本地 zashboard 面
 
 ## 步骤
 
-### 1. 获取本仓库
+### 1. 获取并部署可信发行版
 
-- 首选 `git clone https://github.com/AndsomeR1110/mihomo-kit <目录>`
-- 用户网络连不上 GitHub 时：`git clone https://gh-proxy.com/https://github.com/AndsomeR1110/mihomo-kit <目录>`
-- 目标目录必须是**无空格的纯英文路径**（如 `C:\mihomo`、`D:\mihomo`）。
-  从 ZIP 解压的话先 `Unblock-File` 整个目录，避免 SmartScreen 干扰。
+系统服务只能从 **`%ProgramFiles%\MihomoKit`** 启动。管理员从[官方发行页](https://github.com/AndsomeR1110/mihomo-kit/releases)选择***包含本安全改动***、来源可验证的版本（或自行审阅并固定提交）；不要让普通账户先搭建再递归授权。以管理员身份在 Program Files 新建空目录、**复制**核实过的文件，不要移动用户现有工作树或继承它的 ACL。文件所有者须为 Administrators、SYSTEM 或 TrustedInstaller，普通账户只能读取。无法确认这些条件就不要运行安装器。
+
+1. 从这个受保护的目录运行 `prepare.cmd`，让其创建私有运行文件与 ACL。
+2. 用管理员账户把凭据放入 `config\private\`，不要将令牌写在命令行。然后从同一目录运行 `install.cmd`。
+3. 升级由管理员核实发行包并部署；`update.cmd -CheckOnly` 可检查版本，系统目录不会从未校验的 main.zip 自更新。
+
+改配置时先在个人目录写草稿；管理员审阅后把**副本**存入受保护的 `config\private\pending.yaml`，运行 `scripts\publish-config.ps1`。发布器只接受这个固定文件，验证成功才替换运行配置；再运行 `apply-config.cmd`。不要把普通用户的目录、链接或分支作为系统服务运行目录。
 
 ### 2. 私有节点凭据（二选一）
 
@@ -56,7 +59,7 @@ WinSW v2.12.0、zashboard 面板、规则集（GitHub 直连失败自动走 gh-p
 
 日常入口五个：`status.cmd` 看状态（含版本）、`panel.cmd` 开面板、`doctor.cmd` 一键诊断
 （报告发分享者）、`update.cmd` 检查/执行升级、`rescue.cmd` 断网急救。
-改配置流程：改 `config\config.yaml` → `test-config.cmd` → `apply-config.cmd`。
+改配置流程：通过上述已审阅草稿发布到 `config\config.yaml` → `test-config.cmd` → `apply-config.cmd`。
 
 ## 常见问题
 

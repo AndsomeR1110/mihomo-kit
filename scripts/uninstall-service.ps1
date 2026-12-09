@@ -14,6 +14,7 @@ try {
         Stop-MihomoService
         $uninstalled = $false
         if (Test-Path $WinSWExe) {
+            Assert-TrustedAsset $WinSWExe 'WinSW-x64.exe'
             $r = Invoke-Native $WinSWExe @('uninstall')
             $r.Output | ForEach-Object { Write-Info $_ }
             if ($r.ExitCode -eq 0) { $uninstalled = $true }

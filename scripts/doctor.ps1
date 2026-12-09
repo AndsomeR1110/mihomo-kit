@@ -5,7 +5,9 @@ param([switch]$NoPause)
 . "$PSScriptRoot\common.ps1"
 
 $stamp  = Get-Date -Format 'yyyyMMdd-HHmmss'
-$report = Join-Path $Root "doctor-report-$stamp.txt"
+$reportDir = if ($Root -ieq (Get-TrustedServiceRoot)) { Join-Path $env:LOCALAPPDATA 'MihomoKit' } else { $Root }
+[IO.Directory]::CreateDirectory($reportDir) | Out-Null
+$report = Join-Path $reportDir "doctor-report-$stamp.txt"
 $lines  = New-Object System.Collections.Generic.List[string]
 
 function Doc([string]$Text) {

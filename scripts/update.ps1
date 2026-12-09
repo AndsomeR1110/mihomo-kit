@@ -4,6 +4,9 @@
 # 一般升级后无需重启内核；若提示配置结构有变，再跑 test-config.cmd + apply-config.cmd。
 param([switch]$CheckOnly, [switch]$NoPause)
 . "$PSScriptRoot\common.ps1"
+if (-not $CheckOnly -and (($Root -ieq (Get-TrustedServiceRoot)) -or (Test-IsAdmin))) {
+    throw '系统安装不可使用未固定摘要的 main.zip 自更新。请用 -CheckOnly 检查版本，并由管理员部署已验证的发行包。'
+}
 Start-RunLog 'update'
 
 $Repo   = 'AndsomeR1110/mihomo-kit'
@@ -86,6 +89,7 @@ try {
                 }
             }
             Write-Ok "已更新 $copied 个文件（config、节点、内核、日志均未动）"
+            Copy-Item -LiteralPath (Join-Path $newScripts 'trusted-assets.sha256') -Destination $PSScriptRoot -Force
 
             $cur2 = Get-KitVersion
             if ($cur2 -eq $remote) { Write-Ok "升级完成，当前版本：$cur2" }

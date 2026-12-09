@@ -14,7 +14,8 @@ function Fail([string]$msg) {
 }
 
 if (-not (Test-Path (Join-Path $trayDir 'MihomoTray.cs'))) { Fail '当前目录结构不对：找不到 MihomoTray.cs。' }
-if (-not (Test-Path (Join-Path $root 'config\config.yaml'))) { Fail "上级目录($root) 不是套件根目录：没有 config\config.yaml。" }
+if (-not (Test-Path (Join-Path $root 'config\config.template.yaml'))) { Fail "上级目录($root) 缺少公共配置模板。" }
+if (-not $TestOnly -and -not (Test-Path (Join-Path $root 'config\config.yaml'))) { Fail '请从受保护的套件目录先运行 prepare。' }
 if (-not (Test-Path (Join-Path $root 'panel-icon.ico'))) { Fail "套件根目录缺少 panel-icon.ico（升级包里的两个 .ico 要放在和 panel.cmd 同级）。" }
 if (-not (Test-Path (Join-Path $root 'panel-icon-off.ico'))) { Fail '套件根目录缺少 panel-icon-off.ico（升级包里的两个 .ico 要放在和 panel.cmd 同级）。' }
 

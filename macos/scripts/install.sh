@@ -53,7 +53,7 @@ warn_other_proxy_cores
 title '3/7 下载补齐（已有文件自动跳过）'
 prep_args=(--no-pause)
 [ -n "$PROXY" ] && prep_args+=(--proxy "$PROXY")
-run_as_user /bin/bash "$SCRIPT_DIR/prepare.sh" "${prep_args[@]}"
+/bin/bash "$SCRIPT_DIR/prepare.sh" "${prep_args[@]}" || die "prepare 未完成"
 for f in "$MIHOMO_BIN" "$CONF_DIR/ui/index.html"; do
     [ -e "$f" ] || die "缺少 ${f}，下载没有完成。请检查网络后重试 install.command"
 done

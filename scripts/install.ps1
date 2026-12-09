@@ -16,7 +16,6 @@ Start-RunLog 'install'
 $exitCode = 1
 try {
     Write-Title '1/7 安装位置检查'
-    if ($Root -match ' ') { throw "目录路径里有空格：$Root`n请把整个文件夹移到没有空格的路径（例如 C:\mihomo 或 D:\mihomo）后重试" }
     if ($Root -match '[^\x00-\x7F]') { Write-Warn2 "目录路径里有中文：$Root（一般可用，遇到问题就改成纯英文路径）" }
     Write-Ok $Root
 

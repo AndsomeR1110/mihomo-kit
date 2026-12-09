@@ -62,6 +62,9 @@ namespace MihomoTray
         {
             try
             {
+                string local = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"MihomoKit\Tray");
+                if (String.Equals(TrayDir, local, StringComparison.OrdinalIgnoreCase))
+                    return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "MihomoKit");
                 DirectoryInfo parent = Directory.GetParent(TrayDir);
                 if (parent != null && File.Exists(Path.Combine(parent.FullName, "panel-icon.ico")))
                     return parent.FullName;

@@ -11,20 +11,11 @@ Windows 版的 Mac 移植：mihomo 独立内核以 **launchd 系统守护进程*
 
 ## 安装
 
-1. 把套件放到 **个人文件夹下、没有空格的英文路径**，推荐 `~/mihomo`
-   - **不要**放在「桌面 / 文稿 / 下载」或 iCloud 里：macOS 不允许后台服务读这些目录，内核会起不来（安装器会拦下）
-   - Git 用户：`git clone https://github.com/AndsomeR1110/mihomo-kit ~/mihomo`
-     （GitHub 连不上就在地址前加 `https://gh-proxy.com/`）
-2. 把 `nodes.yaml`、`infra-direct.yaml` 放进 `config/private/`
-3. 打开 `macos` 文件夹，双击 `install.command`，按提示输入开机密码、回答两个问题
-4. 完成——桌面会有「mihomo 面板」快捷方式（安装时选 Y 即可，免密直达）
+系统守护进程只能从 **`/Library/MihomoKit`** 启动。管理员核实[官方发行包](https://github.com/AndsomeR1110/mihomo-kit/releases)已包含本安全改动，或自行审阅并固定提交，然后用系统工具把干净的发行文件**复制**到新建的该目录；不要就地接管个人工作树。目录和全部文件必须归 root，组及其他用户不可写，不能包含链接或授予写权限的 ACL。
 
-> **第一次双击 `.command` 被拦**（“无法打开，因为无法验证开发者”）：在文件上 **右键 → 打开 → 打开**，之后就不会再问；
-> 或在「终端」里执行一次 `xattr -dr com.apple.quarantine ~/mihomo`。安装器之后会自动给整个目录解除隔离。
->
-> 双击没反应 / 提示没有权限：在终端执行 `chmod +x ~/mihomo/macos/*.command ~/mihomo/macos/menubar/*.command`。
->
-> macOS 13 及以上会弹「已添加后台项目」通知，属正常；**不要**在「系统设置 → 通用 → 登录项」里把 mihomo 关掉。
+1. 从系统目录运行 `macos/prepare.command`，让它先创建私有文件和权限，再由管理员将节点材料存入 `config/private/`。
+2. 从同一目录运行 `macos/install.command`。不要在个人目录中 sudo 运行下载得到的脚本。
+3. 普通用户在个人目录写草稿；管理员审阅并将副本放入 `config/private/pending.yaml`，运行 `macos/scripts/publish-config.sh`，由受保护的程序验证成功后替换运行配置；再运行 `macos/apply-config.command`。升级也须由管理员核实发行包，在受保护位置部署。
 
 ## 日常使用（`macos` 文件夹里双击）
 
@@ -58,7 +49,7 @@ Windows 版的 Mac 移植：mihomo 独立内核以 **launchd 系统守护进程*
 | --- | --- | --- |
 | `test-config.command` | 检查占位符、证书指纹格式和配置语法 | 否 |
 | `apply-config.command` | 检查 → 存档 → 重启 → 健康检查；起不来自动退回 | 是 |
-| `mark-good.command` | 把当前配置存为「已知可用」版本 | 否 |
+| `mark-good.command` | 把当前配置存为「已知可用」版本 | 是 |
 | `rollback.command` | 退回「已知可用」版本 | 是 |
 
 配置文件就是套件根目录的 `config/config.yaml`，与 Windows 版通用。
@@ -91,7 +82,7 @@ Windows 版的 Mac 移植：mihomo 独立内核以 **launchd 系统守护进程*
 | 症状 | 处理 |
 | --- | --- |
 | 完全断网 | 双击 `rescue.command` 恢复直连，再排查 |
-| 内核起不来、日志里有 `operation not permitted` / 读不到配置 | 套件在桌面 / 文稿 / 下载 / iCloud 里：移到 `~/mihomo` 后重跑 `install.command` |
+| 内核起不来、日志里有 `operation not permitted` / 读不到配置 | 套件在桌面 / 文稿 / 下载 / iCloud 里：由管理员重新部署到 `/Library/MihomoKit` 后重跑 `install.command` |
 | 重启电脑后代理没自动开 | 「系统设置 → 通用 → 登录项 → 允许在后台」里确认 mihomo 是打开的；`rescue` 之后需要 `start.command` 恢复自启 |
 | 面板「后端连不上」 | 后端端口应为 **9097**（不是 9090）；`status.command` 里守护进程应为 Running |
 | 除 AI 外的境外网站全打不开，`status.command` 显示「默认出口没有可用节点」 | 订阅里没有香港节点（只有美国节点）时香港组是空的。start / restart / apply-config 会自动把「默认出口」切到有节点的组；也可以在面板里手动切 |
@@ -117,6 +108,6 @@ Windows 版的 Mac 移植：mihomo 独立内核以 **launchd 系统守护进程*
 ## 安全提醒
 
 `config/private/nodes.yaml` / `infra-direct.yaml` 是节点凭据：不要发群、不要截图、不要提交到任何 git 仓库。
-本套件所有脚本和 `config.yaml` 都不含凭据，可以放心交给 AI 看。
+只有 `config/config.template.yaml` 是公共模板。运行后的 `config/config.yaml` 会含控制器密钥，也可能含完整订阅 URL。不要分享运行配置、`config/private/`、备份、免密面板快捷方式或它指向的 URL。需要协助时使用 **`bash macos/scripts/export-config.sh`**：它只输出经类型检查的端口和布尔值，不复制 URL、注释或节点内容。旧版迁移前请先在私有位置备份本机配置；若曾分享或提交真实值，撤销并轮换对应订阅及面板密钥。
 
 内核以 root 运行套件目录里的 `bin/mihomo`（TUN 需要），所以套件目录请保持只有你自己能写——放在个人文件夹下即可。

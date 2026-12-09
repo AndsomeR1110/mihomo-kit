@@ -18,13 +18,13 @@ launchd 系统守护进程常驻（TUN 模式接管流量），配本地 zashboa
 
 ## 步骤
 
-### 1. 获取本仓库
+### 1. 获取并部署可信发行版
 
-- 首选 `git clone https://github.com/AndsomeR1110/mihomo-kit ~/mihomo`
-- 用户网络连不上 GitHub 时：`git clone https://gh-proxy.com/https://github.com/AndsomeR1110/mihomo-kit ~/mihomo`
-- 目标目录必须在**个人文件夹下、无空格的英文路径**（推荐 `~/mihomo`）。
-  **不能**放在 `~/Desktop`、`~/Documents`、`~/Downloads` 或 iCloud 里（受 macOS 隐私保护，root 守护进程读不到）。
-- 从 ZIP 解压的话先执行 `xattr -dr com.apple.quarantine ~/mihomo`，避免 Gatekeeper 拦截。
+系统守护进程只能从 **`/Library/MihomoKit`** 启动。管理员核实[官方发行包](https://github.com/AndsomeR1110/mihomo-kit/releases)已包含本安全改动，或自行审阅并固定提交，然后用系统工具把干净的发行文件**复制**到新建的该目录；不要就地接管个人工作树。目录和全部文件必须归 root，组及其他用户不可写，不能包含链接或授予写权限的 ACL。
+
+1. 从系统目录运行 `macos/prepare.command`，让它先创建私有文件和权限，再由管理员将节点材料存入 `config/private/`。
+2. 从同一目录运行 `macos/install.command`。不要在个人目录中 sudo 运行下载得到的脚本。
+3. 普通用户在个人目录写草稿；管理员审阅并将副本放入 `config/private/pending.yaml`，运行 `macos/scripts/publish-config.sh`，由受保护的程序验证成功后替换运行配置；再运行 `macos/apply-config.command`。升级也须由管理员核实发行包，在受保护位置部署。
 
 ### 2. 私有节点文件
 
@@ -33,7 +33,7 @@ launchd 系统守护进程常驻（TUN 模式接管流量），配本地 zashboa
 
 ### 3. 安装
 
-请用户双击 `~/mihomo/macos/install.command`（需要开机密码，见硬性边界第 3 条）。它
+请用户双击 `/Library/MihomoKit/macos/install.command`（需要开机密码，见硬性边界第 3 条）。它
 是幂等的：已完成的步骤自动跳过，失败重跑即可。首次运行自动下载内核 v1.19.32（按芯片选 arm64 / amd64）、
 zashboard 面板、规则集（GitHub 直连失败自动走 gh-proxy.com 镜像）。
 
@@ -46,7 +46,7 @@ zashboard 面板、规则集（GitHub 直连失败自动走 gh-proxy.com 镜像�
 
 ### 4. 菜单栏图标（可选）
 
-用户想要时，请用户双击 `~/mihomo/macos/menubar/install.command`（会要一次密码登记免密启停）。需要 Xcode 命令行工具：
+用户想要时，请用户双击 `/Library/MihomoKit/macos/menubar/install.command`（会要一次密码登记免密启停）。需要 Xcode 命令行工具：
 没装时脚本会弹系统安装窗口并退出，请用户点「安装」，装完再双击一次。
 
 ### 5. 验收（全部满足才算完成）
@@ -60,7 +60,7 @@ zashboard 面板、规则集（GitHub 直连失败自动走 gh-proxy.com 镜像�
 ### 6. 交付给用户的口头说明
 
 日常入口：菜单栏图标（或 `status.command` 看状态、`panel.command` 开面板）、`rescue.command` 断网急救。
-改配置流程：改 `config/config.yaml` → `test-config.command` → `apply-config.command`。
+改配置流程：通过上述已审阅草稿发布到 `config/config.yaml` → `test-config.command` → `apply-config.command`。
 
 ## 常见问题
 
@@ -68,6 +68,6 @@ zashboard 面板、规则集（GitHub 直连失败自动走 gh-proxy.com 镜像�
 | --- | --- |
 | 下载中途失败 | 重跑 `install.sh`（断点式，不重复下载） |
 | 端口 7897/9097 被占用 | 让用户退出其他代理软件后重跑 |
-| 安装器提示“受隐私保护的目录” | 把整个套件移到 `~/mihomo` 后重跑 |
+| 安装器提示“受隐私保护的目录” | 把整个套件移到 `/Library/MihomoKit` 后重跑 |
 | 守护进程起不来 | `logs.command` 看日志；必要时 `rescue.command` 恢复直连后告诉用户卡在哪一步 |
 | 菜单栏编译失败 | 确认 `xcode-select -p` 有输出；macOS 版本 ≥ 12 |

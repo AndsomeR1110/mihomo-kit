@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - "maint/**"
+      - "fix/**"
   pull_request:
 
 permissions:
@@ -21,6 +22,14 @@ jobs:
         shell: cmd
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\Run-Tests.ps1
 
+      - name: Check security contracts (powershell.exe)
+        shell: cmd
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\Security-Contracts.ps1
+
       - name: Run tests in PowerShell 7
         shell: cmd
         run: pwsh -NoProfile -ExecutionPolicy Bypass -File tests\Run-Tests.ps1
+
+      - name: Check security contracts (pwsh)
+        shell: cmd
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File tests\Security-Contracts.ps1

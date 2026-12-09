@@ -20,6 +20,11 @@ MIHOMO_BIN="$BIN_DIR/mihomo"
 CONFIG_FILE="$CONF_DIR/config.yaml"
 CORE_LOG="$LOG_DIR/mihomo.out.log"
 
+# shellcheck source=../../scripts/verify-asset.sh
+. "$ROOT/scripts/verify-asset.sh"
+ASSET_MANIFEST="$ROOT/scripts/trusted-assets.sha256"
+kernel_arch() { if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then echo arm64; else echo amd64; fi; }
+
 # launchd 系统守护进程（相当于 Windows 服务）与日志滚动任务
 LABEL='com.mihomo-kit.mihomo'
 PLIST="/Library/LaunchDaemons/$LABEL.plist"
@@ -56,9 +61,54 @@ die()   { fail "$1"; exit 1; }
 # ---------- 权限与运行记录 ----------
 is_root() { [ "$(id -u)" -eq 0 ]; }
 
+# A signed/reviewed release provisioned by an administrator is the bootstrap
+# trust anchor. Never launch a privileged helper from a writable checkout.
+new_private_stage() {
+    if is_root; then mktemp -d /private/var/root/mihomo-stage.XXXXXX; else mktemp -d; fi
+}
+
+secure_node_mode() {
+    [ "$1" = 0 ] && [ $((8#$2 & 022)) -eq 0 ]
+}
+secure_service_ancestors() {
+    [ "$ROOT" = /Library/MihomoKit ] || { fail '系统服务只允许安装在 /Library/MihomoKit；不能从个人目录提权'; return 1; }
+    local p perm owner rules
+    for p in / /Library "$ROOT" "$MAC_DIR" "$SCRIPT_DIR"; do
+        [ -d "$p" ] && [ ! -L "$p" ] || return 1
+        perm="$(stat -f '%Lp' "$p")" && owner="$(stat -f '%u' "$p")" || return 1
+        secure_node_mode "$owner" "$perm" || { fail "不安全的父目录：$p"; return 1; }
+        rules="$(/bin/ls -lde "$p")" || return 1
+        ! printf '%s\n' "$rules" | grep -Eq '^[[:space:]]*[0-9]+:.* allow .*(write|add_file|add_subdirectory|append|delete|chown)' || return 1
+    done
+}
+secure_service_tree() {
+    secure_service_ancestors || return 1
+    local bad rules
+    bad="$(find "$ROOT" \( ! -user root -o -perm -0020 -o -perm -0002 -o -type l -o \( -type f ! -links 1 \) -o \( ! -type d ! -type f \) \) -print)" || return 1
+    [ -z "$bad" ] || { fail '安装树存在非 root 所有、可写或链接文件；未触碰现有服务'; return 1; }
+    rules="$(LC_ALL=C /bin/ls -leAR "$ROOT")" || return 1
+    ! printf '%s\n' "$rules" | grep -Eq '^[[:space:]]*[0-9]+:.* allow .*(write|add_file|add_subdirectory|append|delete|chown)' || { fail '安装树含非只读 ACL'; return 1; }
+}
+initialize_private_runtime() {
+    umask 077
+    mkdir -p "$PRIV_DIR" "$BACKUP_DIR" || return 1
+    if [ "$(uname -s)" = Darwin ]; then chmod -N "$PRIV_DIR" "$BACKUP_DIR" || return 1; fi
+    chmod 700 "$PRIV_DIR" "$BACKUP_DIR" || return 1
+    if [ ! -f "$CONFIG_FILE" ]; then
+        cp "$CONF_DIR/config.template.yaml" "$CONFIG_FILE" || return 1
+    fi
+    if [ "$(uname -s)" = Darwin ]; then chmod -N "$CONFIG_FILE" || return 1; fi
+    chmod 600 "$CONFIG_FILE" || return 1
+    # Only the requesting GUI user can read the dashboard configuration; no write ACE.
+    if [ "$ROOT" = /Library/MihomoKit ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
+        chmod -N "$CONFIG_FILE" && chmod +a "$SUDO_USER allow read,readattr,readextattr,readsecurity" "$CONFIG_FILE" || return 1
+    fi
+}
+
 # 非 root 时用 sudo 重新运行当前脚本（终端里输入一次开机密码），相当于 Windows 的 UAC 提权
 require_root() {
-    is_root && return 0
+    secure_service_ancestors || die '拒绝从可写的安装目录提权'
+    if is_root; then secure_service_tree || die '服务安装树未通过权限检查'; return 0; fi
     printf '%s需要管理员权限：请输入本机登录密码（输入时不显示），然后回车%s\n' "$C_YELLOW" "$C_RESET"
     exec /usr/bin/sudo /bin/bash "$SCRIPT_DIR/$(basename "$0")" "$@"
 }
@@ -77,23 +127,13 @@ run_as_user() {
     if is_root; then /usr/bin/sudo -u "$(real_user)" -H "$@"; else "$@"; fi
 }
 
-# root 运行后把套件内由脚本写出的文件交还给用户，否则之后不带 sudo 的脚本写不进去
-fix_owner() {
-    is_root || return 0
-    local u rel
-    u="$(real_user)"
-    [ -n "$u" ] && [ "$u" != root ] || return 0
-    [ -d "$LOG_DIR" ] && chown "$u" "$LOG_DIR" 2>/dev/null
-    [ -d "$SCRIPT_LOG_DIR" ] && chown -R "$u" "$SCRIPT_LOG_DIR" 2>/dev/null
-    [ -d "$BACKUP_DIR" ] && chown -R "$u" "$BACKUP_DIR" 2>/dev/null
-    for rel in $MANAGED_FILES; do
-        [ -f "$CONF_DIR/$rel" ] && chown "$u" "$CONF_DIR/$rel" 2>/dev/null
-    done
-    return 0
-}
+# A privileged command may never transfer the protected run-time files to a standard account.
+fix_owner() { :; }
 
 # 每次运行写一份记录到 logs/scripts/，方便 agent 或事后查看；退出时自动收尾
 start_run_log() {
+    if ! is_root && [ "$ROOT" = /Library/MihomoKit ]; then SCRIPT_LOG_DIR="$HOME/Library/Logs/MihomoKit"; fi
+    umask 077
     trap finish_run EXIT
     mkdir -p "$SCRIPT_LOG_DIR" 2>/dev/null
     RUN_LOG="$SCRIPT_LOG_DIR/$1-$(date +%Y%m%d-%H%M%S).log"
@@ -120,7 +160,7 @@ wait_close() {
 }
 
 finish_run() {
-    local rc=$?
+    local rc="${1:-$?}"
     fix_owner
     stop_run_log
     wait_close
@@ -133,8 +173,8 @@ check_kit_path() {
     local home
     case "$ROOT" in
         *[[:space:]]*) die "目录路径里有空格：$ROOT
-  请把整个文件夹移到没有空格的路径（例如 ~/mihomo）后重试" ;;
-        *[\'\"\\\$\`\&\<\>\|\;\*\?]*) die "目录路径里有特殊字符：${ROOT}（请改成纯英文路径，例如 ~/mihomo）" ;;
+  请把整个文件夹移到没有空格的路径（系统服务需 /Library/MihomoKit）后重试" ;;
+        *[\'\"\\\$\`\&\<\>\|\;\*\?]*) die "目录路径里有特殊字符：${ROOT}（请改成纯英文路径，系统服务需 /Library/MihomoKit）" ;;
     esac
     home="$(real_home)"
     if [ -n "$home" ]; then
@@ -142,11 +182,11 @@ check_kit_path() {
             "$home/Desktop/"*|"$home/Documents/"*|"$home/Downloads/"*|"$home/Library/Mobile Documents/"*)
                 die "套件放在了受隐私保护的目录：$ROOT
   macOS 不允许后台服务读取「桌面 / 文稿 / 下载 / iCloud」里的文件，内核会起不来。
-  请把整个文件夹移到 ~/mihomo（个人文件夹下）后重试" ;;
+  请把整个文件夹移到 /Library/MihomoKit（由管理员部署）后重试" ;;
         esac
     fi
     case "$ROOT" in
-        /Volumes/*) warn "套件在外置磁盘上：开机时磁盘没挂载会导致内核起不来，建议放到 ~/mihomo" ;;
+        /Volumes/*) warn "套件在外置磁盘上：开机时磁盘没挂载会导致内核起不来，系统服务需 /Library/MihomoKit" ;;
     esac
     if printf '%s' "$ROOT" | LC_ALL=C grep -q '[^ -~]'; then
         warn "目录路径里有中文：${ROOT}（一般可用，遇到问题就改成纯英文路径）"
@@ -482,6 +522,7 @@ test_mihomo_config() {
     problems="$(list_placeholders; list_fingerprint_problems)"
     if [ -n "$problems" ]; then TEST_OUTPUT="$problems"; return 1; fi
     if [ ! -x "$MIHOMO_BIN" ]; then TEST_OUTPUT='找不到 bin/mihomo，请先运行 prepare.command'; return 1; fi
+    verify_asset "$ASSET_MANIFEST" "mihomo-darwin-$(kernel_arch)" "$MIHOMO_BIN" || { TEST_OUTPUT='内核 SHA-256 校验失败'; return 1; }
     TEST_OUTPUT="$("$MIHOMO_BIN" -t -d "$CONF_DIR" 2>&1)"
     local rc=$?
     [ "$rc" -eq 0 ] && printf '%s' "$TEST_OUTPUT" | grep -q 'test is successful'

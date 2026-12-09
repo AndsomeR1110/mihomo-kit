@@ -7,6 +7,7 @@ param(
     [switch]$NoPause
 )
 . "$PSScriptRoot\common.ps1"
+if (($Root -ieq (Get-TrustedServiceRoot)) -or (Test-IsAdmin)) { Invoke-SelfElevate -ScriptPath $PSCommandPath -BoundParams $PSBoundParameters }
 Start-RunLog 'prepare'
 
 $KernelUrl = 'https://github.com/MetaCubeX/mihomo/releases/download/v1.19.32/mihomo-windows-amd64-v1.19.32.zip'
@@ -23,9 +24,9 @@ $RuleSets = [ordered]@{
     'cn-ip.mrs'          = "$RuleBase/geoip/cn.mrs"
 }
 
-function Get-File([string]$Url, [string]$OutFile) {
-    # 指定 -Proxy 时优先直连，未指定时国内网络优先走 gh-proxy.com 镜像、失败回退直连；先下到 .part 再原子替换
-    $urls = if ($Proxy) { @($Url, ($Mirror + $Url)) } else { @(($Mirror + $Url), $Url) }
+function Get-File([string]$Url, [string]$OutFile, [string]$Pin = '') {
+    # 优先官方；仅固定摘要的资源允许回退镜像。校验临时文件后再替换旧文件。
+    $urls = if ($Pin) { @($Url, ($Mirror + $Url)) } else { @($Url) }
     $part = "$OutFile.part"
     foreach ($u in $urls) {
         if (Test-Path $part) { Remove-Item $part -Force -ErrorAction SilentlyContinue }
@@ -35,6 +36,9 @@ function Get-File([string]$Url, [string]$OutFile) {
         $a += $u
         $r = Invoke-Native 'curl.exe' $a
         if ($r.ExitCode -eq 0 -and (Test-Path $part) -and (Get-Item $part).Length -gt 0) {
+            if ($Pin) {
+                try { Assert-TrustedAsset $part $Pin } catch { Remove-Item -LiteralPath $part -Force; throw }
+            }
             Move-Item -Path $part -Destination $OutFile -Force
             return $true
         }
@@ -50,19 +54,23 @@ try {
     foreach ($d in @($BinDir, $PrivDir, (Join-Path $ConfDir 'ruleset'), (Join-Path $ConfDir 'ui'), $LogDir, $BackupDir)) {
         New-Item -ItemType Directory -Path $d -Force | Out-Null
     }
+    Initialize-PrivateRuntime
+    # Privileged extraction cannot pass through an operator-writable TEMP directory.
+    $staging = if ($Root -ieq (Get-TrustedServiceRoot)) { $PrivDir } else { $env:TEMP }
     Write-Ok $Root
 
     Write-Title '2/6 内核 mihomo v1.19.32'
     if ((Test-Path $MihomoExe) -and -not $Force) {
         Write-Ok '已存在 bin\mihomo.exe（加 -Force 可覆盖）'
     } else {
-        $zip = Join-Path $env:TEMP ('mihomo-kernel-' + [guid]::NewGuid().ToString('N') + '.zip')
-        $tmp = Join-Path $env:TEMP ('mihomo-kernel-extract-' + [guid]::NewGuid().ToString('N'))
+        $zip = Join-Path $staging ('mihomo-kernel-' + [guid]::NewGuid().ToString('N') + '.zip')
+        $tmp = Join-Path $staging ('mihomo-kernel-extract-' + [guid]::NewGuid().ToString('N'))
         try {
-            if (Get-File $KernelUrl $zip) {
+            if (Get-File $KernelUrl $zip 'mihomo-windows-amd64-v1.19.32.zip') {
                 if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
                 Expand-Archive -Path $zip -DestinationPath $tmp -Force
-                $inner = Get-ChildItem $tmp -Filter '*.exe' -Recurse | Select-Object -First 1
+                $inner = Get-Item -LiteralPath (Join-Path $tmp 'mihomo-windows-amd64.exe') -ErrorAction Stop
+                Assert-TrustedAsset $inner.FullName 'mihomo-windows-amd64.exe'
                 if ($inner) {
                     Copy-Item -Path $inner.FullName -Destination $MihomoExe -Force
                     Write-Ok '已下载并解压到 bin\mihomo.exe'
@@ -80,14 +88,16 @@ try {
         }
     }
     if (Test-Path $MihomoExe) {
+        Assert-TrustedAsset $MihomoExe 'mihomo-windows-amd64.exe'
         $v = Invoke-Native $MihomoExe @('-v')
         Write-Info ($v.Output | Select-Object -First 1)
     }
 
     Write-Title '3/6 下载 WinSW v2.12.0'
     if ((Test-Path $WinSWExe) -and -not $Force) {
+        Assert-TrustedAsset $WinSWExe 'WinSW-x64.exe'
         Write-Ok '已存在 bin\mihomo-service.exe'
-    } elseif (Get-File $WinSWUrl $WinSWExe) {
+    } elseif (Get-File $WinSWUrl $WinSWExe 'WinSW-x64.exe') {
         Write-Ok '已下载为 bin\mihomo-service.exe'
     } else {
         Write-Fail "下载失败：$WinSWUrl"; $failed++
@@ -98,8 +108,8 @@ try {
     if ((Test-Path (Join-Path $uiDir 'index.html')) -and -not $Force) {
         Write-Ok '面板已存在'
     } else {
-        $zip = Join-Path $env:TEMP ('zashboard-dist-' + [guid]::NewGuid().ToString('N') + '.zip')
-        $tmp = Join-Path $env:TEMP ('zashboard-extract-' + [guid]::NewGuid().ToString('N'))
+        $zip = Join-Path $staging ('zashboard-dist-' + [guid]::NewGuid().ToString('N') + '.zip')
+        $tmp = Join-Path $staging ('zashboard-extract-' + [guid]::NewGuid().ToString('N'))
         try {
             if (Get-File $UiUrl $zip) {
                 if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }

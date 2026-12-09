@@ -1,19 +1,17 @@
 请帮我把 mihomo 代理套件装到这台 Windows 电脑上，按下面的步骤来：
 
-1. 把 https://github.com/AndsomeR1110/mihomo-kit 下载到本机（git clone 或下载 ZIP 都行；
-   GitHub 连不上就在完整地址前面加 https://gh-proxy.com/ 前缀走镜像），
-   放到没有空格的英文路径，例如 C:\mihomo。
+1. 管理员按本仓库 README 的安全安装步骤，将已核实的发行版复制到受保护的 %ProgramFiles%\MihomoKit。不要从可写下载目录提权，先在已保护目录 prepare，再放入凭据。
 2. 节点凭据二选一（我告诉你我有哪种）：
    A. 订阅链接：把我给你的订阅链接（https://…）单独一行保存为
-      <下载目录>\config\private\subscription.txt（新建文本文件、粘贴链接、保存）。
-   B. 两个文件：把我给你的 nodes.yaml 和 infra-direct.yaml 放进 <下载目录>\config\private\ 。
+      %ProgramFiles%\MihomoKit\config\private\subscription.txt（新建文本文件、粘贴链接、保存）。
+   B. 两个文件：把我给你的 nodes.yaml 和 infra-direct.yaml 放进 %ProgramFiles%\MihomoKit\config\private\ 。
    如果我两样都还没拿到，先停下来提醒我去找分享者要，不要用模板编。
-3. 运行 <下载目录>\install.cmd，会弹 UAC（我本人来点确认），随后有两个问题：
+3. 运行 %ProgramFiles%\MihomoKit\install.cmd，会弹 UAC（我本人来点确认），随后有两个问题：
    - 桌面「mihomo 面板」快捷方式 → 选 Y
    - 关闭网卡 IPv6 与 Teredo → 我在校园网环境，选 Y
-4. 装完运行 <下载目录>\status.cmd 验收：服务 Running、默认出口有 ip/loc、
+4. 装完运行 %ProgramFiles%\MihomoKit\status.cmd 验收：服务 Running、默认出口有 ip/loc、
    AI 出口 claude.ai loc=US，把结果给我看。
-5. 有问题先运行 <下载目录>\doctor.cmd，它会在套件目录生成 doctor-report-*.txt，
+5. 有问题先运行 %ProgramFiles%\MihomoKit\doctor.cmd，它会在套件目录生成 doctor-report-*.txt，
    把那份报告内容给我看（我发给分享者远程排障）；再按仓库里的 AGENT-INSTALL.md
    和 README.md 排查；实在不行运行 rescue.cmd 恢复直连，然后告诉我卡在哪一步。
 

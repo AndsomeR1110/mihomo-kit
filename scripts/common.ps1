@@ -24,6 +24,95 @@ $WinSWExe    = Join-Path $BinDir 'mihomo-service.exe'
 $ConfigFile  = Join-Path $ConfDir 'config.yaml'
 $ServiceName = 'mihomo'
 
+function Assert-TrustedAsset([string]$File, [string]$Name, [string]$Manifest = (Join-Path $PSScriptRoot 'trusted-assets.sha256')) {
+    $pattern = '^([0-9a-f]{64})  ' + [regex]::Escape($Name) + '$'
+    $pins = @(foreach ($line in [IO.File]::ReadAllLines($manifest)) {
+        if ($line -cmatch $pattern) { $Matches[1] }
+    })
+    if ($pins.Count -ne 1 -or (Get-FileHash -LiteralPath $File -Algorithm SHA256 -ErrorAction Stop).Hash -ine $pins[0]) {
+        throw "SHA-256 校验失败：$Name；未运行该文件。"
+    }
+}
+
+# All elevated management must start from an administrator-provisioned release, not
+# a writable checkout. The OS-protected script is the trust anchor, not caller input.
+function Get-TrustedServiceRoot {
+    return [IO.Path]::Combine([Environment]::GetFolderPath('ProgramFiles'), 'MihomoKit')
+}
+function Test-TrustedAccess([string]$OwnerSid, $Rules, [switch]$Ancestor) {
+    $trusted = @('S-1-5-18','S-1-5-32-544','S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+    if ($trusted -notcontains $OwnerSid) { return $false }
+    # On parents, adding a *new* sibling cannot replace the existing protected child.
+    $write = [Security.AccessControl.FileSystemRights]'Delete,DeleteSubdirectoriesAndFiles,ChangePermissions,TakeOwnership,WriteAttributes,WriteExtendedAttributes'
+    if (-not $Ancestor) { $write = $write -bor [Security.AccessControl.FileSystemRights]'Write,WriteExtendedAttributes,WriteAttributes' }
+    foreach ($ace in $Rules) {
+        if ($ace.AccessControlType -ne 'Allow' -or ($ace.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly)) { continue }
+        if ($trusted -notcontains $ace.IdentityReference.Value -and ($ace.FileSystemRights -band $write)) { return $false }
+    }
+    return $true
+}
+function Assert-ServicePathNode([string]$Path, [switch]$Ancestor) {
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "拒绝链接或重解析点：$Path" }
+    $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+    $sidType = [Security.Principal.SecurityIdentifier]
+    $raw = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
+    if ($null -eq $raw.DiscretionaryAcl) { throw "缺少可信 DACL：$Path" }
+    if (-not (Test-TrustedAccess ($acl.GetOwner($sidType).Value) ($acl.GetAccessRules($true,$true,$sidType)) -Ancestor:$Ancestor)) {
+        throw "安装目录必须由系统或管理员所有，且普通账户不可修改：$Path"
+    }
+}
+function Assert-SecureServiceTree {
+    $required = Get-TrustedServiceRoot
+    if ($Root -ine $required) { throw "系统服务只允许运行在 $required；请从可信发行包以管理员身份安装，不能从工作副本提权。" }
+    # Check existing ancestors and every descendant (including private files),
+    # rejecting a junction before descending into it.
+    $parent = [IO.Directory]::GetParent($required)
+    while ($parent) { Assert-ServicePathNode $parent.FullName -Ancestor; $parent = $parent.Parent }
+    $pending = New-Object 'System.Collections.Generic.Stack[string]'
+    $pending.Push($required)
+    while ($pending.Count) {
+        $p = $pending.Pop()
+        Assert-ServicePathNode $p
+        if ([IO.Directory]::Exists($p)) {
+            foreach ($child in [IO.Directory]::EnumerateFileSystemEntries($p)) { $pending.Push($child) }
+        }
+    }
+}
+function Set-PrivateRuntimeAcl([string]$Path, [switch]$Directory, [switch]$PrivateData) {
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $sys = New-Object Security.Principal.SecurityIdentifier('S-1-5-18')
+    $adm = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')
+    $acl = if ($Directory) { New-Object Security.AccessControl.DirectorySecurity } else { New-Object Security.AccessControl.FileSecurity }
+    $acl.SetAccessRuleProtection($true,$false)
+    $serviceRoot = ($Root -ieq (Get-TrustedServiceRoot))
+    $owner = if ($serviceRoot) { $adm } else { $id }
+    $acl.SetOwner($owner)
+    $inherit = if ($Directory) { [Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit' } else { [Security.AccessControl.InheritanceFlags]::None }
+    $principals = if ($serviceRoot -and ($Directory -or $PrivateData)) { @($adm,$sys) } else { @($adm,$sys,$id) }
+    foreach ($principal in $principals) {
+        $rights = if ($serviceRoot -and $principal.Value -eq $id.Value -and $id.Value -notin @($sys.Value,$adm.Value)) { 'ReadAndExecute' } else { 'FullControl' }
+        $rule = New-Object Security.AccessControl.FileSystemAccessRule($principal,$rights,$inherit,'None','Allow')
+        $acl.AddAccessRule($rule)
+    }
+    Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
+}
+function Initialize-PrivateRuntime {
+    if (-not (Test-Path -LiteralPath $ConfigFile)) {
+        Copy-Item -LiteralPath (Join-Path $ConfDir 'config.template.yaml') -Destination $ConfigFile -ErrorAction Stop
+    }
+    # Remove broad inherited read access *before* the placeholder is replaced.
+    Set-PrivateRuntimeAcl $ConfigFile
+    foreach ($p in @($PrivDir,$BackupDir)) {
+        [IO.Directory]::CreateDirectory($p) | Out-Null
+        Set-PrivateRuntimeAcl $p -Directory
+        foreach ($child in (Get-ChildItem -LiteralPath $p -Recurse -Force -ErrorAction Stop)) {
+            if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw '私有目录不接受重解析点' }
+            Set-PrivateRuntimeAcl -Path $child.FullName -Directory:$child.PSIsContainer -PrivateData
+        }
+    }
+}
+
 # ---------- 版本 ----------
 $VersionFile = Join-Path $Root 'VERSION'
 function Get-KitVersion {
@@ -450,7 +539,11 @@ function Test-IsAdmin {
 # 非管理员时，以管理员身份在新窗口重新运行当前脚本（会弹出 UAC），然后退出当前进程
 function Invoke-SelfElevate {
     param([string]$ScriptPath, [System.Collections.IDictionary]$BoundParams)
-    if (Test-IsAdmin) { return }
+    if ($Root -ine (Get-TrustedServiceRoot)) { throw "拒绝从普通用户可写的工作目录提权。请使用 Program Files\MihomoKit 中的受信任安装副本。" }
+    if (Test-IsAdmin) { Assert-SecureServiceTree; return }
+    $check = Get-Item -LiteralPath (Split-Path -Parent $ScriptPath)
+    while ($check) { Assert-ServicePathNode $check.FullName -Ancestor:($check.FullName.Length -lt $Root.Length); $check = $check.Parent }
+    Assert-ServicePathNode $ScriptPath
     $argParts = @(
         '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Format-WindowsArgument $ScriptPath)
     )
@@ -486,6 +579,7 @@ function Start-RunLog([string]$Name) {
         $global:MihomoKitRunLogDepth++
         return
     }
+    if ($Root -ieq (Get-TrustedServiceRoot) -and -not (Test-IsAdmin)) { $ScriptLogDir = Join-Path $env:LOCALAPPDATA 'MihomoKit\Logs' }
     if (-not (Test-Path $ScriptLogDir)) { New-Item -ItemType Directory -Path $ScriptLogDir -Force | Out-Null }
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $path = Join-Path $ScriptLogDir "$Name-$stamp.log"
@@ -537,7 +631,8 @@ function Invoke-Native {
 
 # ---------- 读配置 ----------
 function Get-ConfigText {
-    return [IO.File]::ReadAllText($ConfigFile, [Text.Encoding]::UTF8)
+    $src = if (Test-Path -LiteralPath $ConfigFile) { $ConfigFile } else { Join-Path $ConfDir 'config.template.yaml' }
+    return [IO.File]::ReadAllText($src, [Text.Encoding]::UTF8)
 }
 
 function ConvertFrom-YamlScalar([string]$Raw) {
@@ -1328,12 +1423,51 @@ function Test-MihomoConfig {
     if ($problems.Count -gt 0) {
         return [pscustomobject]@{ Ok = $false; Lines = $problems }
     }
+    Assert-TrustedAsset $MihomoExe 'mihomo-windows-amd64.exe'
     $r = Invoke-Native $MihomoExe @('-t', '-d', $ConfDir)
     $ok = ($r.ExitCode -eq 0) -and (($r.Output -join "`n") -match 'test is successful')
     return [pscustomobject]@{ Ok = $ok; Lines = $r.Output }
 }
 
+function Get-ShareableConfig([string]$Text) {
+    '# Diagnostic summary, not a runnable configuration'
+    foreach ($key in @('mixed-port','allow-lan','ipv6')) {
+        $m = [regex]::Match($Text, ('(?m)^' + $key + ':[ \t]*([0-9]+|true|false)[ \t]*(?:#[^\r\n]*)?\r?$'))
+        if (-not $m.Success) { continue }
+        $v = $m.Groups[1].Value
+        if ($key -eq 'mixed-port') {
+            $port = 0
+            if ([int]::TryParse($v, [ref]$port) -and $port -ge 1 -and $port -le 65535) { "mixed-port: $port" }
+        } elseif ($v -cin @('true','false')) { "${key}: $v" }
+    }
+}
 # ---------- 快照 ----------
+function Invoke-ApplyTransition([string]$PriorStatus, [bool]$CanRestore, [scriptblock]$Stop, [scriptblock]$Start, [scriptblock]$Ready, [scriptblock]$Restore, [scriptblock]$Validate) {
+    if ($PriorStatus -notin @('Running','Stopped')) { throw "服务状态不稳定：$PriorStatus；未切换" }
+    if (-not $CanRestore) { throw '缺少最近成功快照；未停止服务或切换配置' }
+    try {
+        & $Stop
+        & $Start
+        $version = & $Ready
+        if (-not $version) { throw '新配置就绪超时' }
+        return $version
+    } catch {
+        $original = $_.Exception.Message
+        try {
+            & $Stop
+            & $Restore
+            if (-not (& $Validate)) { throw '恢复的配置未通过独立校验' }
+            if ($PriorStatus -eq 'Running') {
+                & $Start
+                if (-not (& $Ready)) { throw '恢复后服务未就绪' }
+            }
+        } catch {
+            throw "切换失败：$original；回退失败：$($_.Exception.Message)"
+        }
+        throw "切换失败：$original；已恢复最近成功快照和原服务状态 $PriorStatus"
+    }
+}
+
 function Save-Snapshot([string]$Dest) {
     $isSub = Test-SubscriptionMode
     $staleRel = if ($isSub) { 'private\nodes.yaml' } else { 'private\subscription.txt' }

@@ -13,8 +13,8 @@ for a in "$@"; do
 done
 
 MENU_DIR="$MAC_DIR/menubar"
-APP="$MENU_DIR/MihomoBar.app"
-BUILD_DIR="$MENU_DIR/build"
+APP="$HOME/Applications/MihomoBar.app"
+BUILD_DIR="$HOME/Library/Caches/MihomoKit/menubar-build"
 AGENT_LABEL='com.mihomo-kit.menubar'
 AGENT_PLIST="$HOME/Library/LaunchAgents/$AGENT_LABEL.plist"
 # 免密只放行这三条固定命令（不含任何套件内的路径）
@@ -95,30 +95,17 @@ if [ "$NO_SUDOERS" = 1 ]; then
 elif sudoers_ok; then
     ok '已授权，跳过'
 else
-    TMP="$(mktemp -d)"
-    trap 'rm -rf "$TMP"; finish_run' EXIT
-    u="$(id -un)"
-    {
-        echo "# mihomo-kit：允许 $u 不输密码启停 mihomo 内核守护进程（由 macos/menubar/build.sh 写入）"
-        echo "# 只放行下面固定的 launchctl 命令；撤销：bash macos/menubar/build.sh --uninstall"
-        printf 'Cmnd_Alias MIHOMO_KIT_CTL = %s\n' "$(printf '%s' "$SUDO_CMDS" | sed 's/:/\\:/g' | paste -sd ',' - | sed 's/,/, /g')"
-        echo "$u ALL = (root) NOPASSWD: MIHOMO_KIT_CTL"
-    } > "$TMP/sudoers"
-    info '菜单栏启停免密需要写一次系统授权：请输入本机登录密码（输入时不显示）'
-    if /usr/bin/sudo /usr/sbin/visudo -cf "$TMP/sudoers" >/dev/null &&
-       /usr/bin/sudo mkdir -p /etc/sudoers.d &&
-       /usr/bin/sudo install -m 0440 -o root -g wheel "$TMP/sudoers" "$SUDOERS_FILE" &&
-       sudoers_ok; then
+    if secure_service_ancestors && /usr/bin/sudo /bin/bash "$SCRIPT_DIR/menubar-permission.sh" && sudoers_ok; then
         ok "已授权（${SUDOERS_FILE}）"
     else
-        /usr/bin/sudo rm -f "$SUDOERS_FILE" 2>/dev/null
-        warn '授权没有成功：菜单栏仍可用，启停时会弹系统密码框'
+        warn '授权没有成功；菜单栏仍可用'
     fi
 fi
 
 title '4/5 部署'
 stop_old
 rm -rf "$APP"
+mkdir -p "$(dirname "$APP")" || die "无法创建用户应用目录"
 mv "$BUILD_DIR/MihomoBar.app" "$APP" || die "无法写入 $APP"
 rm -rf "$BUILD_DIR"
 # 登记到 LaunchServices：系统通知权限按“已登记的 App”发放，直接运行可执行文件的进程拿不到

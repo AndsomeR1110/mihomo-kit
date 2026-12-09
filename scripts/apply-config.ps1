@@ -22,35 +22,21 @@ try {
     Write-Ok "新配置已存档：$snap"
 
     Write-Title '3/4 重启内核'
-    Stop-MihomoService
-    Start-MihomoService
-    $ver = Wait-Api 30
+    $prior = (Get-MihomoService).Status.ToString()
+    $canRestore = Test-Path -LiteralPath (Join-Path $AppliedDir 'config.yaml') -PathType Leaf
+    # Apply must not change the startup type (including a deliberately disabled service).
+    $ver = Invoke-ApplyTransition $prior $canRestore { Stop-MihomoService } { Start-Service -Name $ServiceName -ErrorAction Stop } { Wait-Api 30 } { Restore-Snapshot $AppliedDir } { (Test-MihomoConfig).Ok }
 
     Write-Title '4/4 健康检查'
-    if (-not $ver) {
-        Write-Fail '新配置下内核 30 秒内没有就绪，最近日志：'
-        Show-RecentLog 20
-        if (Test-Path (Join-Path $AppliedDir 'config.yaml')) {
-            Write-Warn2 '正在自动退回上一次成功应用的配置……'
-            Restore-Snapshot $AppliedDir
-            Stop-MihomoService
-            Start-MihomoService
-            if (Wait-Api 30) { Write-Ok '已退回并恢复运行。出问题的版本保存在上面的存档目录里' }
-            else { Write-Fail '退回后仍无法启动，请运行 rescue.cmd 恢复直连' }
-        } else {
-            Write-Fail '没有可退回的版本，请运行 rescue.cmd 恢复直连'
-        }
-    } else {
-        Write-Ok "内核已就绪：$ver"
-        Save-Snapshot $AppliedDir
-        if (Test-Egress) { Write-Ok '默认出口连通' }
-        else { Write-Warn2 '默认出口不通。若是新配置导致的，运行 rollback.cmd 退回“已知可用”版本' }
-        $u = Get-Trace $ProbeAI
-        if ($u.Loc -eq 'US') { Write-Ok 'AI 出口为美国' }
-        else { Write-Warn2 ("AI 出口检查：ip={0} loc={1}" -f $u.Ip, $u.Loc) }
-        Write-Info '新配置稳定用几天后，运行 mark-good.cmd 把它保存为“已知可用”版本'
-        $exitCode = 0
-    }
+    Write-Ok "内核已就绪：$ver"
+    Save-Snapshot $AppliedDir
+    if (Test-Egress) { Write-Ok '默认出口连通' }
+    else { Write-Warn2 '默认出口不通。若是新配置导致的，运行 rollback.cmd 退回“已知可用”版本' }
+    $u = Get-Trace $ProbeAI
+    if ($u.Loc -eq 'US') { Write-Ok 'AI 出口为美国' }
+    else { Write-Warn2 ("AI 出口检查：ip={0} loc={1}" -f $u.Ip, $u.Loc) }
+    Write-Info '新配置稳定用几天后，运行 mark-good.cmd 把它保存为“已知可用”版本'
+    $exitCode = 0
 }
 catch { Write-Fail $_.Exception.Message }
 finally { Wait-Close -NoPause:$NoPause }

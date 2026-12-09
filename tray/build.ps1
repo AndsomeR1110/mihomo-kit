@@ -18,8 +18,15 @@ $trayDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $rootDir = Split-Path -Parent $trayDir
 $src     = Join-Path $trayDir 'MihomoTray.cs'
 $mani    = Join-Path $trayDir 'MihomoTray.manifest'
-$exe     = Join-Path $trayDir 'MihomoTray.exe'
-$tmpExe  = Join-Path $trayDir 'MihomoTray.new.exe'
+$outDir = $trayDir
+if ($rootDir -ieq (Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'MihomoKit')) {
+    $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+    if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw '请用普通账户运行托盘构建，不要让用户级托盘获得管理员权限。' }
+    $outDir = Join-Path $env:LOCALAPPDATA 'MihomoKit\Tray'
+    [IO.Directory]::CreateDirectory($outDir) | Out-Null
+}
+$exe     = Join-Path $outDir 'MihomoTray.exe'
+$tmpExe  = Join-Path $outDir 'MihomoTray.new.exe'
 $oldPs1  = Join-Path $trayDir 'tray.ps1'
 $ico     = Join-Path $rootDir 'panel-icon.ico'
 $lnkName = 'mihomo 托盘管家.lnk'

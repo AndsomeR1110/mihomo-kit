@@ -1,6 +1,6 @@
 #!/bin/bash
 # 准备：下载内核 / 面板 / 规则集、生成面板密钥、建立私有文件模板
-# 不改变当前上网方式，不需要管理员权限。优先走 gh-proxy.com 镜像，失败回退直连；
+# 草稿可用普通账户准备；系统安装只能从管理员保护的位置运行。
 # 可用 --proxy http://127.0.0.1:7890 指定现有代理加速下载
 # shellcheck source=common.sh
 . "$(dirname "$0")/common.sh"
@@ -15,10 +15,11 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+if [ "$ROOT" = /Library/MihomoKit ] || is_root; then require_root "$@"; fi
 start_run_log prepare
 
 KERNEL_VER='v1.19.32'
-if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then ARCH='arm64'; else ARCH='amd64'; fi
+ARCH="$(kernel_arch)"
 KERNEL_URL="https://github.com/MetaCubeX/mihomo/releases/download/$KERNEL_VER/mihomo-darwin-$ARCH-$KERNEL_VER.gz"
 UI_URL='https://github.com/Zephyruso/zashboard/releases/latest/download/dist.zip'
 RULE_BASE='https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo'
@@ -30,14 +31,18 @@ cn-domain.mrs|$RULE_BASE/geosite/cn.mrs
 global-domain.mrs|$RULE_BASE/geosite/geolocation-!cn.mrs
 cn-ip.mrs|$RULE_BASE/geoip/cn.mrs"
 
-# 国内网络优先走 gh-proxy.com 镜像，失败回退直连；30 秒速度低于 10KB/s 视为失败。
+# 优先上游；只有经固定摘要验证的资源才允许镜像回退。
 # 先下到 .part，成功才改名，半截文件不会被下次当成“已存在”
 get_file() {
-    local url="$1" out="$2" u a
-    for u in "$MIRROR$url" "$url"; do
+    local url="$1" out="$2" pin="${3:-}" u a urls
+    urls=("$url"); [ -z "$pin" ] || urls+=("$MIRROR$url")
+    for u in "${urls[@]}"; do
         a=(-sSL --fail --retry 1 --connect-timeout 8 --max-time 300 --speed-limit 10240 --speed-time 30 -o "$out.part")
         [ -n "$PROXY" ] && a+=(-x "$PROXY")
         if curl "${a[@]}" "$u" 2>/dev/null && [ -s "$out.part" ]; then
+            if [ -n "$pin" ] && ! verify_asset "$ASSET_MANIFEST" "$pin" "$out.part"; then
+                rm -f "$out.part"; die "SHA-256 校验失败：$pin"
+            fi
             mv -f "$out.part" "$out"
             return 0
         fi
@@ -47,18 +52,19 @@ get_file() {
 }
 
 failed=0
-TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"; finish_run' EXIT
+TMP="$(new_private_stage)" || die '无法创建私有暂存目录'
+trap 'rc=$?; rm -rf "$TMP"; finish_run "$rc"' EXIT
 
 title '1/6 创建目录'
 mkdir -p "$BIN_DIR" "$PRIV_DIR" "$CONF_DIR/ruleset" "$CONF_DIR/ui" "$LOG_DIR" "$BACKUP_DIR" || die "无法在 $ROOT 下创建目录"
+initialize_private_runtime || die "无法创建权限受限的运行配置"
 ok "$ROOT"
 
 title "2/6 内核 mihomo ${KERNEL_VER}（darwin-${ARCH}）"
 if [ -x "$MIHOMO_BIN" ] && [ "$FORCE" != 1 ]; then
     ok '已存在 bin/mihomo（加 --force 可覆盖）'
-elif get_file "$KERNEL_URL" "$TMP/mihomo.gz"; then
-    if gunzip -c "$TMP/mihomo.gz" > "$TMP/mihomo" && chmod 755 "$TMP/mihomo" && "$TMP/mihomo" -v >/dev/null 2>&1; then
+elif get_file "$KERNEL_URL" "$TMP/mihomo.gz" "mihomo-darwin-$ARCH-$KERNEL_VER.gz"; then
+    if gunzip -c "$TMP/mihomo.gz" > "$TMP/mihomo" && verify_asset "$ASSET_MANIFEST" "mihomo-darwin-$ARCH" "$TMP/mihomo" && chmod 755 "$TMP/mihomo"; then
         mv -f "$TMP/mihomo" "$MIHOMO_BIN"
         ok '已下载并解压到 bin/mihomo'
     else
@@ -69,7 +75,7 @@ else
     fail "内核下载失败（直连与镜像都没成功）：$KERNEL_URL"
     failed=$((failed + 1))
 fi
-[ -x "$MIHOMO_BIN" ] && info "$("$MIHOMO_BIN" -v 2>/dev/null | head -n 1)"
+verify_asset "$ASSET_MANIFEST" "mihomo-darwin-$ARCH" "$MIHOMO_BIN" || die "内核 SHA-256 校验失败，未运行"
 
 title '3/6 下载 zashboard 面板'
 UI_DIR="$CONF_DIR/ui"

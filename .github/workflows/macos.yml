@@ -4,9 +4,9 @@ name: macOS
 
 on:
   push:
-    paths: ['macos/**', 'config/**', '.github/**']
+    paths: ['macos/**', 'config/**', 'scripts/trusted-assets.sha256', 'scripts/verify-asset.sh', 'tests/security-contracts.sh', '.github/**']
   pull_request:
-    paths: ['macos/**', 'config/**', '.github/**']
+    paths: ['macos/**', 'config/**', 'scripts/trusted-assets.sha256', 'scripts/verify-asset.sh', 'tests/security-contracts.sh', '.github/**']
   workflow_dispatch:
 
 permissions:
@@ -47,21 +47,39 @@ jobs:
             file "/tmp/MihomoBar-$arch"
           done
 
+      - name: Check defensive contracts without a service
+        run: bash tests/security-contracts.sh
+
+      - name: Stage a clean protected release for the existing native service smoke
+        if: github.event_name != 'push' || !startsWith(github.ref, 'refs/heads/fix/')
+        run: |
+          sudo install -d -m 0755 -o root -g wheel /Library/MihomoKit
+          git archive HEAD | sudo tar -xf - -C /Library/MihomoKit
+          sudo chown -R root:wheel /Library/MihomoKit
+          sudo chmod -R go-w /Library/MihomoKit
+
       - name: prepare（下载内核 / 面板 / 规则集）
-        run: bash macos/scripts/prepare.sh --no-pause; test -x bin/mihomo
+        if: github.event_name != 'push' || !startsWith(github.ref, 'refs/heads/fix/')
+        working-directory: /Library/MihomoKit
+        run: sudo bash macos/scripts/prepare.sh --no-pause; test -x bin/mihomo
 
       - name: test-config（假节点）
+        if: github.event_name != 'push' || !startsWith(github.ref, 'refs/heads/fix/')
+        working-directory: /Library/MihomoKit
         run: |
-          bash .github/ci/fill-dummy-private.sh
-          bash macos/scripts/test-config.sh --no-pause
+          sudo bash .github/ci/fill-dummy-private.sh
+          sudo bash macos/scripts/test-config.sh --no-pause
 
       - name: install --dry-run
+        if: github.event_name != 'push' || !startsWith(github.ref, 'refs/heads/fix/')
+        working-directory: /Library/MihomoKit
         run: sudo bash macos/scripts/install.sh --yes --dry-run --no-pause
 
       - name: 冒烟测试：守护进程（关闭 TUN）
+        if: github.event_name != 'push' || !startsWith(github.ref, 'refs/heads/fix/')
+        working-directory: /Library/MihomoKit
         run: |
-          set -x
-          sed -i '' '/^tun:/,/^[^ ]/ s/^  enable: true/  enable: false/' config/config.yaml
+          sudo sed -i '' '/^tun:/,/^[^ ]/ s/^  enable: true/  enable: false/' config/config.yaml
           grep -A1 '^tun:' config/config.yaml
 
           sudo bash macos/scripts/install-service.sh --no-pause
@@ -71,9 +89,9 @@ jobs:
           launchctl print system/com.mihomo-kit.logrotate >/dev/null
           bash macos/scripts/status.sh --no-pause
 
-          # root 跑过之后，普通用户脚本仍能写 backup/ 与 logs/scripts/
-          bash macos/scripts/mark-good.sh --no-pause
-          test -f backup/last-good/marked-at.txt
+          # 备份属于系统服务，必须经管理员执行
+          sudo bash macos/scripts/mark-good.sh --no-pause
+          sudo test -f backup/last-good/marked-at.txt
 
           sudo bash macos/scripts/restart.sh --no-pause
           sudo bash macos/scripts/apply-config.sh --no-pause
@@ -81,12 +99,12 @@ jobs:
 
           # 订阅里只有美国节点：香港组为空 → 默认出口应自动切到美国组
           SECRET="$(sed -n 's/^secret: *"\{0,1\}\([0-9a-f]*\).*/\1/p' config/config.yaml)"
-          sed -i '' 's/name: HK-/name: XX-/' config/private/nodes.yaml
+          sudo sed -i '' 's/name: HK-/name: XX-/' config/private/nodes.yaml
           sudo bash macos/scripts/apply-config.sh --no-pause | tee "$RUNNER_TEMP/apply.out"
           grep -q '已自动切到「美国组」' "$RUNNER_TEMP/apply.out"
           curl -s --noproxy '*' -H "Authorization: Bearer $SECRET" \
             "http://127.0.0.1:9097/proxies/$(printf '默认出口' | jq -sRr @uri)" | jq -e '.now == "美国组"'
-          sed -i '' 's/name: XX-/name: HK-/' config/private/nodes.yaml
+          sudo sed -i '' 's/name: XX-/name: HK-/' config/private/nodes.yaml
 
           # 桌面快捷方式（含自定义图标）
           bash macos/scripts/make-panel-shortcut.sh --dest "$RUNNER_TEMP" --no-pause | tee "$RUNNER_TEMP/lnk.out"
@@ -109,10 +127,12 @@ jobs:
           ! launchctl print-disabled system | grep -E '"com.mihomo-kit.mihomo" => (true|disabled)' || exit 1
 
       - name: 菜单栏程序：编译部署并保持运行
+        if: github.event_name != 'push' || !startsWith(github.ref, 'refs/heads/fix/')
+        working-directory: /Library/MihomoKit
         run: |
           bash macos/menubar/build.sh --no-pause
-          test -x macos/menubar/MihomoBar.app/Contents/MacOS/MihomoBar
-          plutil -p macos/menubar/MihomoBar.app/Contents/Info.plist | grep MihomoKitRoot
+          test -x ~/Applications/MihomoBar.app/Contents/MacOS/MihomoBar
+          plutil -p ~/Applications/MihomoBar.app/Contents/Info.plist | grep MihomoKitRoot
           sleep 8
           pgrep -x MihomoBar
           cat ~/Library/Logs/mihomo-menubar.log 2>/dev/null || true
@@ -121,6 +141,8 @@ jobs:
           test ! -e ~/Library/LaunchAgents/com.mihomo-kit.menubar.plist
 
       - name: 卸载
+        if: github.event_name != 'push' || !startsWith(github.ref, 'refs/heads/fix/')
+        working-directory: /Library/MihomoKit
         run: |
           sudo bash macos/scripts/uninstall-service.sh --no-pause
           test ! -e /Library/LaunchDaemons/com.mihomo-kit.mihomo.plist
@@ -128,7 +150,8 @@ jobs:
           ! launchctl print system/com.mihomo-kit.mihomo >/dev/null 2>&1 || exit 1
 
       - name: 失败时的现场
-        if: failure()
+        if: failure() && (github.event_name != 'push' || !startsWith(github.ref, 'refs/heads/fix/'))
+        working-directory: /Library/MihomoKit
         run: |
           tail -n 80 logs/mihomo.out.log 2>/dev/null || true
           for f in logs/scripts/*.log; do echo "=== $f"; tail -n 40 "$f"; done 2>/dev/null || true

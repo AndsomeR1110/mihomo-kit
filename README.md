@@ -14,36 +14,15 @@
   - 以上都是**凭据，别外传**
 - 电脑上已有的代理软件（Clash Verge 等）需先退出——两者不能同时用，安装器会检测
 
-## 安装（三选一）
+## 安装
 
-### 方式 A：下载离线压缩包（最简单，推荐）
+系统服务只能从 **`%ProgramFiles%\MihomoKit`** 启动。管理员从[官方发行页](https://github.com/AndsomeR1110/mihomo-kit/releases)选择***包含本安全改动***、来源可验证的版本（或自行审阅并固定提交）；不要让普通账户先搭建再递归授权。以管理员身份在 Program Files 新建空目录、**复制**核实过的文件，不要移动用户现有工作树或继承它的 ACL。文件所有者须为 Administrators、SYSTEM 或 TrustedInstaller，普通账户只能读取。无法确认这些条件就不要运行安装器。
 
-到 [Releases 页面](https://github.com/AndsomeR1110/mihomo-kit/releases/latest) 下载 **`mihomo-kit-<版本>-offline.zip`**
-（已内置内核、面板和规则集，安装时不用再连 GitHub；GitHub 打不开就在链接前加 `https://gh-proxy.com/`）。
-也可以直接向分享者要这个压缩包。
+1. 从这个受保护的目录运行 `prepare.cmd`，让其创建私有运行文件与 ACL。
+2. 用管理员账户把凭据放入 `config\private\`，不要将令牌写在命令行。然后从同一目录运行 `install.cmd`。
+3. 升级由管理员核实发行包并部署；`update.cmd -CheckOnly` 可检查版本，系统目录不会从未校验的 main.zip 自更新。
 
-1. 解压到**没有空格的英文路径**，比如 `C:\mihomo` 或 `D:\mihomo`
-2. 把订阅链接存为 `config\private\subscription.txt`（或把 `nodes.yaml`、`infra-direct.yaml` 放进 `config\private\`）
-3. 双击 `install.cmd`，按提示走（会弹 UAC 提权）
-4. 完成——桌面会有「mihomo 面板」快捷方式（安装时选 Y 即可，免密直达）
-
-> - Windows 安全提示：ZIP 解压出的脚本可能触发「Windows 已保护你的电脑」→ 点「更多信息 → 仍要运行」
-> - 360 / 火绒拦截时选「允许」，必要时把整个文件夹加入信任区
-
-### 方式 B：让 AI 帮你装
-
-会用 AI 编程助手（ZCode / Cursor / Claude Code 等）的同学：把仓库里
-[AGENT-PROMPT.txt](AGENT-PROMPT.txt) 的内容原样发给它，照做即可。详细规程见
-[AGENT-INSTALL.md](AGENT-INSTALL.md)。
-
-### 方式 C：手动（Git 用户）
-
-```bat
-git clone https://github.com/AndsomeR1110/mihomo-kit C:\mihomo
-:: GitHub 连不上就在地址前加镜像前缀：
-:: git clone https://gh-proxy.com/https://github.com/AndsomeR1110/mihomo-kit C:\mihomo
-:: 然后放好 config\private\ 的两个文件，双击 install.cmd（首次会自动下载内核/面板/规则集）
-```
+改配置时先在个人目录写草稿；管理员审阅后把**副本**存入受保护的 `config\private\pending.yaml`，运行 `scripts\publish-config.ps1`。发布器只接受这个固定文件，验证成功才替换运行配置；再运行 `apply-config.cmd`。不要把普通用户的目录、链接或分支作为系统服务运行目录。
 
 ## 日常使用（双击）
 
@@ -52,7 +31,7 @@ git clone https://github.com/AndsomeR1110/mihomo-kit C:\mihomo
 | `status.cmd` | 套件版本、服务状态、内存、当前出口、节点延迟、出口实测、最近日志 | 否 |
 | `panel.cmd` | 打开面板（自动带密钥，免登录） | 否 |
 | `doctor.cmd` | **一键诊断**：全部检查汇总成 `doctor-report-*.txt`，发给分享者即可远程排障 | 否 |
-| `update.cmd` | **一键升级**脚本与文档（你的配置/节点/日志都不动；也可加 `-CheckOnly` 只查不升） | 否 |
+| `update.cmd` | 用 `-CheckOnly` 检查版本；系统安装需管理员部署经验证的发行包 | 否 |
 | `logs.cmd` | 实时看内核日志（Ctrl+C 退出） | 否 |
 | `start.cmd` / `stop.cmd` / `restart.cmd` | 启动 / 停止 / 重启服务 | 是 |
 | `import-subscription.cmd` | **一键导入订阅**：粘贴订阅链接（或运行面板下载的导入文件），自动切换为在线订阅并生效 | 重启时是 |
@@ -64,7 +43,7 @@ git clone https://github.com/AndsomeR1110/mihomo-kit C:\mihomo
 | --- | --- | --- |
 | `test-config.cmd` | 检查占位符、证书指纹格式和配置语法 | 否 |
 | `apply-config.cmd` | 检查 → 存档 → 重启 → 健康检查；起不来自动退回 | 是 |
-| `mark-good.cmd` | 把当前配置存为「已知可用」版本 | 否 |
+| `mark-good.cmd` | 把当前配置存为「已知可用」版本 | 是 |
 | `rollback.cmd` | 退回「已知可用」版本 | 是 |
 
 ## 面板（zashboard）
@@ -105,7 +84,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File <套件目录>\tray\build.ps
 
 ## 故障排查
 
-**第一步永远是双击 `doctor.cmd`**——它把所有检查汇总成 `doctor-report-*.txt`（在套件目录里），把这份文件发给分享者就能远程排障。
+**第一步永远是双击 `doctor.cmd`**——它把所有检查汇总成 `doctor-report-*.txt`（系统安装位于 `%LOCALAPPDATA%\MihomoKit`），把这份文件发给分享者就能远程排障。
 
 | 症状 | 处理 |
 | --- | --- |
@@ -119,4 +98,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File <套件目录>\tray\build.ps
 ## 安全提醒
 
 `config\private\nodes.yaml` / `infra-direct.yaml` 是节点凭据：不要发群、不要截图、不要提交到任何 git 仓库。
-本套件所有脚本和 `config.yaml` 都不含凭据，可以放心交给 AI 看。
+只有 `config/config.template.yaml` 是公共模板。运行后的 `config/config.yaml` 会含控制器密钥，也可能含完整订阅 URL。不要分享运行配置、`config/private/`、备份、免密面板快捷方式或它指向的 URL。需要协助时使用 **`scripts\export-config.ps1`**：它只输出经类型检查的端口和布尔值，不复制 URL、注释或节点内容。旧版迁移前请先在私有位置备份本机配置；若曾分享或提交真实值，撤销并轮换对应订阅及面板密钥。

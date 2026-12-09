@@ -37,7 +37,7 @@ if disable_local_system_proxy; then ok '已关闭指向本机的系统代理（�
 else ok '没有指向本机的系统代理'; fi
 
 title '3/5 注册守护进程'
-TMP="$(mktemp -d)"
+TMP="$(new_private_stage)" || die '无法创建私有暂存目录'
 trap 'rm -rf "$TMP"; finish_run' EXIT
 for l in "$LABEL" "$ROTATE_LABEL"; do
     sed "s|__KIT_ROOT__|$ROOT|g" "$MAC_DIR/launchd/$l.plist" > "$TMP/$l.plist"

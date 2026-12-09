@@ -3,6 +3,7 @@
 # shellcheck source=common.sh
 . "$(dirname "$0")/common.sh"
 for a in "$@"; do [ "$a" = --no-pause ] && NO_PAUSE=1; done
+require_root "$@"
 start_run_log mark-good
 
 title '保存为已知可用版本'

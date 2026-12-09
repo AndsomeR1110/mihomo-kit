@@ -16,6 +16,10 @@ if (-not (Test-Path (Join-Path $kitRoot 'panel.cmd'))) {
 }
 
 . "$PSScriptRoot\common.ps1"
+if ($Root -ieq (Get-TrustedServiceRoot)) {
+    if (-not (Test-IsAdmin)) { throw '请在管理员 PowerShell 中打开导入工具，在对话框输入订阅；不要把凭据写入命令行。' }
+    Assert-SecureServiceTree
+}
 Start-RunLog 'import-subscription'
 
 $exitCode = 1

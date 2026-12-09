@@ -11,6 +11,7 @@ try {
     foreach ($f in @($MihomoExe, $WinSWExe, (Join-Path $BinDir 'mihomo-service.xml'))) {
         if (-not (Test-Path $f)) { throw "缺少 $f，请先运行 prepare.cmd" }
     }
+    Assert-TrustedAsset $WinSWExe 'WinSW-x64.exe'
     Write-Ok '程序文件齐全'
 
     if (Test-VergeRunning) {

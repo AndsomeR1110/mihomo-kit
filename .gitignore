@@ -22,3 +22,7 @@ bin/mihomo
 
 # 发布打包产物
 dist/
+
+# Local runtime config includes controller credentials and may embed provider URLs.
+# Only config/config.template.yaml is for distribution.
+config/config.yaml

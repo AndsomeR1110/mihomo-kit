@@ -1,0 +1,10 @@
+# Pinned upstream archives plus their exact expanded payloads. Never compute a pin at install time.
+# https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.32 (GitHub release asset digests)
+# https://github.com/winsw/winsw/releases/tag/v2.12.0 (official bytes; also cross-checked against the Scoop WinSWCLI-Portable manifest)
+1ac84e795b5b915446e20139677fb6cc013a0778e876e8d4c96f994750b4c4a3  mihomo-windows-amd64-v1.19.32.zip
+beb9878924d7bd38c67176b441ab5e668cc378bfe751c8dc8fef3eb5aaf566d5  mihomo-windows-amd64.exe
+05b82d46ad331cc16bdc00de5c6332c1ef818df8ceefcd49c726553209b3a0da  WinSW-x64.exe
+b7de9fc46af2ca985ecfb302a6362170e04ff2023dee1e82addc54133e669bc9  mihomo-darwin-amd64-v1.19.32.gz
+cf40caed85721f25f50779462ac14e706f370d9bd15933762b07cf51c0ff63ca  mihomo-darwin-amd64
+3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652  mihomo-darwin-arm64-v1.19.32.gz
+94a386ec0149080deadd86b1f667363bde3c70f7489dba3258e52c56fc9a6d66  mihomo-darwin-arm64

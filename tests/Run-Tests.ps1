@@ -104,7 +104,7 @@ Invoke-Test 'YAML config files use LF without BOM and have no stack:mips typo' {
         $crlf = ([regex]::Matches($text, "`r`n")).Count
         Assert-Equal $crlf 0 "$($f.Name) should use LF only"
     }
-    $cfgText = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.yaml'), [Text.Encoding]::UTF8)
+    $cfgText = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.template.yaml'), [Text.Encoding]::UTF8)
     Assert-True ($cfgText -notmatch '可试\s+mips|stack:\s*mips') 'config.yaml must not contain invalid TUN stack typo mips'
     Assert-True ($cfgText.Contains('mixed')) 'config.yaml comment should reference valid mixed stack'
 }
@@ -273,7 +273,7 @@ Invoke-Test 'Get-SubscriptionNodeNamesFromText parses block/flow/JSON/nested pro
 }
 
 Invoke-Test 'Set-SubscriptionProviderInConfigText updates ONLY nodes provider, preserves LF/rule-providers, handles case-sensitive filters and multi-line use:' {
-    $origCfg = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.yaml'), [Text.Encoding]::UTF8)
+    $origCfg = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.template.yaml'), [Text.Encoding]::UTF8)
 
     # First import: file -> http
     $url1 = 'https://panel.example.com/u/firsttoken12345'
@@ -350,7 +350,7 @@ Invoke-Test 'Find-PlaceholdersInText ignores YAML comment lines (infra-direct.ex
     Assert-Equal $filledPh.Count 0 ("Filled infra-direct.yaml should have 0 placeholders, got: $($filledPh -join ', ')")
 
     # Config template secret placeholder still detected despite trailing inline comment
-    $cfgText = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.yaml'), [Text.Encoding]::UTF8)
+    $cfgText = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.template.yaml'), [Text.Encoding]::UTF8)
     $cfgPh = Find-PlaceholdersInText $cfgText
     Assert-True ($cfgPh -contains '__API_SECRET__') 'config.yaml must detect __API_SECRET__'
 }
@@ -625,7 +625,7 @@ Invoke-Test 'Fresh subscription-mode config passes Get-Placeholders & Get-Finger
         New-Item -ItemType Directory -Path $PrivDir -Force | Out-Null
 
         # Real config.yaml with secret generated and subscription provider enabled
-        $cfgText = ([IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.yaml'), [Text.Encoding]::UTF8)).Replace('__API_SECRET__', 'deadbeef0123456789abcdef')
+        $cfgText = ([IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.template.yaml'), [Text.Encoding]::UTF8)).Replace('__API_SECRET__', 'deadbeef0123456789abcdef')
         $subUrl = 'https://panel.example.com/u/freshtoken123456'
         $rewritten = Set-SubscriptionProviderInConfigText -ConfigText $cfgText -Url $subUrl -NodeNames @('HK-1', 'US-1')
         [IO.File]::WriteAllText($ConfigFile, $rewritten.Text, (New-Object Text.UTF8Encoding($false)))
@@ -707,7 +707,7 @@ Invoke-Test 'import-subscription.ps1 guards missing mihomo.exe and atomically ro
         Copy-Item (Join-Path $RepoRoot 'panel.cmd') $tmp
         Copy-Item (Join-Path $RepoRoot 'scripts\common.ps1') $scriptsTmp
         Copy-Item (Join-Path $RepoRoot 'scripts\import-subscription.ps1') $scriptsTmp
-        Copy-Item (Join-Path $RepoRoot 'config\config.yaml') $confTmp
+        Copy-Item (Join-Path $RepoRoot 'config\config.template.yaml') (Join-Path $confTmp 'config.yaml')
         Copy-Item (Join-Path $RepoRoot 'config\private\infra-direct.example.yaml') (Join-Path $privTmp 'infra-direct.yaml')
 
         $cfgPath = Join-Path $confTmp 'config.yaml'
@@ -744,7 +744,7 @@ Invoke-Test 'import-subscription.ps1 sanitizes transcript logs in logs\scripts\*
         Copy-Item (Join-Path $RepoRoot 'panel.cmd') $tmp
         Copy-Item (Join-Path $RepoRoot 'scripts\common.ps1') $scriptsTmp
         Copy-Item (Join-Path $RepoRoot 'scripts\import-subscription.ps1') $scriptsTmp
-        Copy-Item (Join-Path $RepoRoot 'config\config.yaml') $confTmp
+        Copy-Item (Join-Path $RepoRoot 'config\config.template.yaml') (Join-Path $confTmp 'config.yaml')
         Copy-Item (Join-Path $RepoRoot 'config\private\infra-direct.example.yaml') (Join-Path $privTmp 'infra-direct.yaml')
 
         $psExe = if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh' } else { 'powershell.exe' }

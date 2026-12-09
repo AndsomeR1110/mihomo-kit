@@ -1,6 +1,7 @@
 ﻿# 把当前配置保存为“已知可用”版本（rollback.cmd 会退回到这里）。不需要管理员权限。
 param([switch]$NoPause)
 . "$PSScriptRoot\common.ps1"
+Invoke-SelfElevate -ScriptPath $PSCommandPath -BoundParams $PSBoundParameters
 Start-RunLog 'mark-good'
 
 $exitCode = 1
