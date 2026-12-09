@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+# shellcheck disable=SC2034  # request_controller and request_auth are caller-owned outputs.
 # Read-only helper: no network, service, persistent files or privileged commands.
 # Both fields come from one open file. First occurrence, comments, double quotes and
 # blank defaults intentionally match config_value; no eval, temp file or credential cache.
