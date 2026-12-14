@@ -20,6 +20,11 @@ MIHOMO_BIN="$BIN_DIR/mihomo"
 CONFIG_FILE="$CONF_DIR/config.yaml"
 CORE_LOG="$LOG_DIR/mihomo.out.log"
 
+# 下载文件的固定 SHA-256（与 Windows 共用 scripts/trusted-assets.sha256）
+# shellcheck source=../../scripts/verify-asset.sh
+. "$ROOT/scripts/verify-asset.sh"
+ASSET_MANIFEST="$ROOT/scripts/trusted-assets.sha256"
+
 # launchd 系统守护进程（相当于 Windows 服务）与日志滚动任务
 LABEL='com.mihomo-kit.mihomo'
 PLIST="/Library/LaunchDaemons/$LABEL.plist"
@@ -166,9 +171,64 @@ json_field() { jxa 'JSON.parse(argv[0])[argv[1]]' "$1" "$2"; }
 urlencode()  { jxa 'encodeURIComponent(argv[0])' "$1"; }
 
 # ---------- 读配置 ----------
+# 运行中的 config.yaml 不进仓库（含面板密钥与订阅地址），第一次用时从 config.template.yaml 复制一份；
+# 已有的一律不动。新建了返回 0，原本就有返回 1，模板缺失直接退出。
+initialize_runtime_config() {
+    [ -f "$CONFIG_FILE" ] && return 1
+    [ -f "$CONF_DIR/config.template.yaml" ] || die '缺少 config/config.template.yaml，套件文件不完整，请重新下载'
+    cp "$CONF_DIR/config.template.yaml" "$CONFIG_FILE" || die '无法生成 config/config.yaml'
+    return 0
+}
+# config.yaml（面板密钥、订阅地址）、private/（节点与订阅）、backup/（它们的副本）只给所有者读写：
+# 目录 700、文件 600，去掉 ACL；不跟随符号链接。守护进程以 root 运行，不受影响。
+protect_private_runtime() {
+    local d
+    [ -f "$CONFIG_FILE" ] && [ ! -L "$CONFIG_FILE" ] && { chmod -N "$CONFIG_FILE" 2>/dev/null; chmod 600 "$CONFIG_FILE" || return 1; }
+    for d in "$PRIV_DIR" "$BACKUP_DIR"; do
+        [ -d "$d" ] && [ ! -L "$d" ] || continue
+        find "$d" -type d -exec chmod -N {} + 2>/dev/null
+        find "$d" -type f -exec chmod -N {} + 2>/dev/null
+        find "$d" -type d -exec chmod 700 {} + || return 1
+        find "$d" -type f -exec chmod 600 {} + || return 1
+    done
+    return 0
+}
+
+# 还没生成 config.yaml 时只读模板，不写文件
+config_source() { if [ -f "$CONFIG_FILE" ]; then echo "$CONFIG_FILE"; else echo "$CONF_DIR/config.template.yaml"; fi; }
+
+# 给别人排查问题用的配置摘要：只输出白名单里、并且取值合法的几项，未知的值一律不回显，
+# 所以订阅地址、节点、密钥、服务器地址都不可能出现在结果里。与 Windows 的 Get-ShareableConfig 对应。
+shareable_config() {
+    local ver=''
+    echo '# mihomo-kit 配置摘要（只用于排查，不是可运行的配置，不含订阅、节点和密钥）'
+    [ -f "$ROOT/VERSION" ] && ver="$(head -n 1 "$ROOT/VERSION" | tr -d '\r[:space:]')"
+    if printf '%s\n' "$ver" | grep -Eq '^[0-9]+(\.[0-9]+){1,3}$'; then echo "kit-version: $ver"; fi
+    [ -f "$1" ] || return 0
+    awk '
+    BEGIN {
+        kind["mixed-port"] = "port"; kind["allow-lan"] = "bool"; kind["ipv6"] = "bool"
+        kind["unified-delay"] = "bool"; kind["tcp-concurrent"] = "bool"
+        kind["mode"] = "|rule|global|direct|"; kind["log-level"] = "|silent|error|warning|info|debug|"
+        n = split("mixed-port allow-lan ipv6 unified-delay tcp-concurrent mode log-level", order, " ")
+    }
+    { sub(/\r$/, ""); sub(/[ \t]+#.*$/, ""); sub(/[ \t]+$/, "") }
+    /^[a-z0-9-]+:[ \t]*"?[A-Za-z0-9]+"?$/ {
+        i = index($0, ":"); k = substr($0, 1, i - 1); v = substr($0, i + 1)
+        sub(/^[ \t]*/, "", v); gsub(/"/, "", v)
+        if (!(k in kind) || (k in val)) next
+        t = kind[k]
+        if (t == "port") { if (v ~ /^[0-9]+$/ && v + 0 >= 1 && v + 0 <= 65535) val[k] = v + 0 }
+        else if (t == "bool") { if (v == "true" || v == "false") val[k] = v }
+        else if (index(t, "|" v "|") > 0) val[k] = v
+    }
+    END { for (j = 1; j <= n; j++) if (order[j] in val) print order[j] ": " val[order[j]] }
+    ' "$1"
+}
+
 config_value() {
     local line v
-    line="$(grep -m 1 "^$1:" "$CONFIG_FILE" 2>/dev/null)"
+    line="$(grep -m 1 "^$1:" "$(config_source)" 2>/dev/null)"
     if [ -z "$line" ]; then echo "$2"; return; fi
     v="${line#*:}"
     v="${v%%#*}"

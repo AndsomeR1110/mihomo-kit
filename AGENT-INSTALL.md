@@ -57,6 +57,7 @@ WinSW v2.12.0、zashboard 面板、规则集（GitHub 直连失败自动走 gh-p
 日常入口五个：`status.cmd` 看状态（含版本）、`panel.cmd` 开面板、`doctor.cmd` 一键诊断
 （报告发分享者）、`update.cmd` 检查/执行升级、`rescue.cmd` 断网急救。
 改配置流程：改 `config\config.yaml` → `test-config.cmd` → `apply-config.cmd`。
+（`config\config.yaml` 在第一次 prepare 时由 `config\config.template.yaml` 生成，含面板密钥，不进 git。）
 
 ## 常见问题
 

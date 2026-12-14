@@ -24,6 +24,29 @@ $WinSWExe    = Join-Path $BinDir 'mihomo-service.exe'
 $ConfigFile  = Join-Path $ConfDir 'config.yaml'
 $ServiceName = 'mihomo'
 
+# ---------- 下载文件的 SHA-256 ----------
+# 与 scripts\trusted-assets.sha256 保持一致（测试会比对）。写在脚本里而不只放清单文件：
+# 旧版 update.cmd 只复制 *.ps1，升级上来的用户照样有摘要可用。
+$TrustedAssetHashes = @{
+    'mihomo-windows-amd64-v1.19.32.zip' = '1ac84e795b5b915446e20139677fb6cc013a0778e876e8d4c96f994750b4c4a3'
+    'mihomo-windows-amd64.exe'          = 'beb9878924d7bd38c67176b441ab5e668cc378bfe751c8dc8fef3eb5aaf566d5'
+    'WinSW-x64.exe'                     = '05b82d46ad331cc16bdc00de5c6332c1ef818df8ceefcd49c726553209b3a0da'
+}
+
+# 文件存在、清单里有这一项且 SHA-256 一致才返回 $true
+function Test-TrustedAsset([string]$File, [string]$Name) {
+    $pin = $TrustedAssetHashes[$Name]
+    if (-not $pin -or -not (Test-Path -LiteralPath $File -PathType Leaf)) { return $false }
+    $hash = (Get-FileHash -LiteralPath $File -Algorithm SHA256 -ErrorAction Stop).Hash
+    return ($hash -ieq $pin)
+}
+
+function Assert-TrustedAsset([string]$File, [string]$Name) {
+    if (-not (Test-TrustedAsset $File $Name)) {
+        throw "SHA-256 校验失败：$Name（文件可能被篡改或下载不完整），未使用该文件"
+    }
+}
+
 # ---------- 版本 ----------
 $VersionFile = Join-Path $Root 'VERSION'
 function Get-KitVersion {
@@ -536,8 +559,101 @@ function Invoke-Native {
 }
 
 # ---------- 读配置 ----------
+# 运行中的 config.yaml 不进仓库（含面板密钥与订阅地址），第一次用时从 config.template.yaml 复制一份。
+# 已有 config.yaml 一律不动。返回是否新建了。
+function Initialize-RuntimeConfig {
+    if (Test-Path -LiteralPath $ConfigFile -PathType Leaf) { return $false }
+    $tpl = Join-Path $ConfDir 'config.template.yaml'
+    if (-not (Test-Path -LiteralPath $tpl -PathType Leaf)) { throw '缺少 config\config.template.yaml，套件文件不完整，请重新下载' }
+    New-Item -ItemType Directory -Path $ConfDir -Force | Out-Null
+    Copy-Item -LiteralPath $tpl -Destination $ConfigFile -ErrorAction Stop
+    return $true
+}
+
+# ---------- 私有文件权限 ----------
+# config.yaml（面板密钥、订阅地址）、private\（节点与订阅）、backup\（它们的副本）只给
+# SYSTEM（服务）、Administrators 和当前用户读写，去掉从上级目录继承来的「所有已登录用户可读」。
+# 用另一个管理员账号提权运行时，保留文件原所有者（解压套件的那个账户），不把他锁在外面。
+function Set-PrivateAcl([string]$Path, [switch]$Directory) {
+    $sidType = [Security.Principal.SecurityIdentifier]
+    $sids = New-Object System.Collections.Generic.List[string]
+    foreach ($s in @('S-1-5-18', 'S-1-5-32-544', [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)) {
+        if (-not $sids.Contains($s)) { $sids.Add($s) }
+    }
+    $owner = (Get-Acl -LiteralPath $Path -ErrorAction Stop).GetOwner($sidType)
+    if ($owner -and ($owner.Value -like 'S-1-5-21-*' -or $owner.Value -like 'S-1-12-1-*') -and -not $sids.Contains($owner.Value)) {
+        $sids.Add($owner.Value)
+    }
+    $acl = if ($Directory) { New-Object Security.AccessControl.DirectorySecurity } else { New-Object Security.AccessControl.FileSecurity }
+    $acl.SetAccessRuleProtection($true, $false)
+    $inherit = if ($Directory) { [Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit' } else { [Security.AccessControl.InheritanceFlags]::None }
+    foreach ($s in $sids) {
+        $sid = New-Object Security.Principal.SecurityIdentifier($s)
+        $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', $inherit, 'None', 'Allow')))
+    }
+    Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
+}
+
+# 收紧上面三处；目录里的链接（junction / 符号链接）不跟进去。
+# FAT32/exFAT/网络盘不支持权限时只提示，不影响使用。成功返回 $true。
+function Protect-PrivateRuntime {
+    try {
+        if (Test-Path -LiteralPath $ConfigFile -PathType Leaf) { Set-PrivateAcl $ConfigFile }
+        foreach ($d in @($PrivDir, $BackupDir)) {
+            if (-not (Test-Path -LiteralPath $d -PathType Container)) { continue }
+            $pending = New-Object System.Collections.Generic.Stack[string]
+            $pending.Push($d)
+            while ($pending.Count -gt 0) {
+                $dir = $pending.Pop()
+                Set-PrivateAcl $dir -Directory
+                foreach ($c in (Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop)) {
+                    if ($c.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+                    if ($c.PSIsContainer) { $pending.Push($c.FullName) } else { Set-PrivateAcl $c.FullName }
+                }
+            }
+        }
+        return $true
+    } catch {
+        Write-Warn2 ('没能收紧私有文件的访问权限：{0}（FAT32/exFAT 盘或网络盘不支持，不影响使用）' -f $_.Exception.Message)
+        return $false
+    }
+}
+
+function Get-ShareableConfig([string]$Text) {
+    # 给别人排查问题用的摘要：只输出白名单里、并且取值合法的几项，未知的值一律不回显，
+    # 所以订阅地址、节点、密钥、服务器地址都不可能出现在结果里。
+    $out = New-Object System.Collections.Generic.List[string]
+    $out.Add('# mihomo-kit 配置摘要（只用于排查，不是可运行的配置，不含订阅、节点和密钥）')
+    $ver = Get-KitVersion
+    if ($ver -match '^\d+(\.\d+){1,3}$') { $out.Add("kit-version: $ver") }
+    $rules = [ordered]@{
+        'mixed-port'     = 'port'
+        'allow-lan'      = 'bool'
+        'ipv6'           = 'bool'
+        'unified-delay'  = 'bool'
+        'tcp-concurrent' = 'bool'
+        'mode'           = 'rule|global|direct'
+        'log-level'      = 'silent|error|warning|info|debug'
+    }
+    foreach ($key in $rules.Keys) {
+        $m = [regex]::Match($Text, ('(?m)^' + [regex]::Escape($key) + ':[ \t]*"?([A-Za-z0-9]+)"?[ \t]*(?:#[^\r\n]*)?\r?$'))
+        if (-not $m.Success) { continue }
+        $v = $m.Groups[1].Value
+        $kind = $rules[$key]
+        if ($kind -eq 'port') {
+            $port = 0
+            if ([int]::TryParse($v, [ref]$port) -and $port -ge 1 -and $port -le 65535) { $out.Add("${key}: $port") }
+        } elseif ($kind -eq 'bool') {
+            if ($v -cin @('true', 'false')) { $out.Add("${key}: $v") }
+        } elseif ($v -cin ($kind -split '\|')) { $out.Add("${key}: $v") }
+    }
+    return ,$out.ToArray()
+}
+
 function Get-ConfigText {
-    return [IO.File]::ReadAllText($ConfigFile, [Text.Encoding]::UTF8)
+    # 还没生成 config.yaml 时只读模板（不写文件），例如 prepare 之前运行 doctor
+    $src = if (Test-Path -LiteralPath $ConfigFile -PathType Leaf) { $ConfigFile } else { Join-Path $ConfDir 'config.template.yaml' }
+    return [IO.File]::ReadAllText($src, [Text.Encoding]::UTF8)
 }
 
 function ConvertFrom-YamlScalar([string]$Raw) {
@@ -1334,6 +1450,37 @@ function Test-MihomoConfig {
 }
 
 # ---------- 快照 ----------
+# 应用新配置时的切换：停 → 启 → 等就绪。任何一步出错或超时，都退回 $Restore 恢复的上一次成功配置，
+# 先用 $Validate 单独校验恢复出来的配置，再按切换前的状态决定是否重新启动（原来停着就保持停止）。
+# 成功返回内核版本；失败一律抛出，消息里说明是否已经退回。切换前服务状态不稳定（启动中/停止中）就不动。
+function Invoke-ApplyTransition([string]$PriorStatus, [bool]$CanRestore, [scriptblock]$Stop, [scriptblock]$Start,
+                                [scriptblock]$Ready, [scriptblock]$Restore, [scriptblock]$Validate) {
+    if ($PriorStatus -notin @('Running', 'Stopped')) { throw "服务当前状态是 $PriorStatus，未切换配置，请稍后再试" }
+    try {
+        $null = & $Stop
+        $null = & $Start
+        $version = & $Ready
+        if (-not $version) { throw '新配置下内核 30 秒内没有就绪' }
+        return $version
+    } catch {
+        $original = $_.Exception.Message
+        if (-not $CanRestore) { throw "$original；没有可退回的版本，请运行 rescue.cmd 恢复直连" }
+        try {
+            $null = & $Stop
+            $null = & $Restore
+            if (-not (& $Validate)) { throw '退回的配置没有通过校验' }
+            if ($PriorStatus -eq 'Running') {
+                $null = & $Start
+                if (-not (& $Ready)) { throw '退回后内核仍没有就绪' }
+            }
+        } catch {
+            throw "$original；自动退回也失败了：$($_.Exception.Message)。请运行 rescue.cmd 恢复直连"
+        }
+        $after = if ($PriorStatus -eq 'Running') { '已恢复运行' } else { '服务保持原来的停止状态' }
+        throw "$original；已自动退回上一次成功应用的配置，$after。出问题的版本保存在 backup\history 的存档里"
+    }
+}
+
 function Save-Snapshot([string]$Dest) {
     $isSub = Test-SubscriptionMode
     $staleRel = if ($isSub) { 'private\nodes.yaml' } else { 'private\subscription.txt' }

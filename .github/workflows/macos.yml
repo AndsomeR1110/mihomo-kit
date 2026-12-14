@@ -4,9 +4,9 @@ name: macOS
 
 on:
   push:
-    paths: ['macos/**', 'config/**', '.github/**']
+    paths: ['macos/**', 'config/**', '.github/**', 'scripts/trusted-assets.sha256', 'scripts/verify-asset.sh', 'tests/shell-contracts.sh']
   pull_request:
-    paths: ['macos/**', 'config/**', '.github/**']
+    paths: ['macos/**', 'config/**', '.github/**', 'scripts/trusted-assets.sha256', 'scripts/verify-asset.sh', 'tests/shell-contracts.sh']
   workflow_dispatch:
 
 permissions:
@@ -21,7 +21,9 @@ jobs:
         run: |
           shellcheck --version | head -2
           shellcheck -x -S warning macos/scripts/*.sh macos/*.command \
-            macos/menubar/build.sh macos/menubar/*.command .github/ci/*.sh
+            macos/menubar/build.sh macos/menubar/*.command .github/ci/*.sh scripts/verify-asset.sh
+      - name: 下载摘要清单与校验函数
+        run: bash tests/shell-contracts.sh
       - name: bash 3.2 中文变量陷阱
         # macOS 自带 bash 3.2 会把紧跟在 $var 后面的中文字节当成变量名的一部分（输出乱码、值丢失），必须写成 ${var}
         run: |

@@ -52,6 +52,7 @@ git clone https://github.com/AndsomeR1110/mihomo-kit C:\mihomo
 | `status.cmd` | 套件版本、服务状态、内存、当前出口、节点延迟、出口实测、最近日志 | 否 |
 | `panel.cmd` | 打开面板（自动带密钥，免登录） | 否 |
 | `doctor.cmd` | **一键诊断**：全部检查汇总成 `doctor-report-*.txt`，发给分享者即可远程排障 | 否 |
+| `export-config.cmd` | 显示配置摘要（端口、开关等白名单项），不含订阅、节点和密钥，可以直接复制给别人 | 否 |
 | `update.cmd` | **一键升级**脚本与文档（你的配置/节点/日志都不动；也可加 `-CheckOnly` 只查不升） | 否 |
 | `logs.cmd` | 实时看内核日志（Ctrl+C 退出） | 否 |
 | `start.cmd` / `stop.cmd` / `restart.cmd` | 启动 / 停止 / 重启服务 | 是 |

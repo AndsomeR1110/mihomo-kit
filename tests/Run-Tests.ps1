@@ -104,7 +104,7 @@ Invoke-Test 'YAML config files use LF without BOM and have no stack:mips typo' {
         $crlf = ([regex]::Matches($text, "`r`n")).Count
         Assert-Equal $crlf 0 "$($f.Name) should use LF only"
     }
-    $cfgText = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.yaml'), [Text.Encoding]::UTF8)
+    $cfgText = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.template.yaml'), [Text.Encoding]::UTF8)
     Assert-True ($cfgText -notmatch '可试\s+mips|stack:\s*mips') 'config.yaml must not contain invalid TUN stack typo mips'
     Assert-True ($cfgText.Contains('mixed')) 'config.yaml comment should reference valid mixed stack'
 }
@@ -129,10 +129,12 @@ Invoke-Test '.gitignore protects private secrets, subscription.txt, and doctor r
     Assert-True ($gi -match '(?m)^config/private/subscription\.txt\s*$') '.gitignore missing config/private/subscription.txt'
     Assert-True ($gi -match '(?m)^config/private/\*\.txt\s*$') '.gitignore missing config/private/*.txt'
     Assert-True ($gi -match '(?m)^doctor-report-\*\.txt\s*$') '.gitignore missing doctor-report-*.txt'
+    Assert-True ($gi -match '(?m)^config/config\.yaml\s*$') '.gitignore missing config/config.yaml (runtime config holds the panel secret)'
+    Assert-True (Test-Path -LiteralPath (Join-Path $RepoRoot 'config\config.template.yaml')) 'config/config.template.yaml must ship with the kit'
 
     $gitCmd = Get-Command 'git' -ErrorAction SilentlyContinue
     if ($gitCmd) {
-        foreach ($sample in @('config/private/subscription.txt', 'config/private/nodes.yaml', 'doctor-report-20261204-000000.txt')) {
+        foreach ($sample in @('config/private/subscription.txt', 'config/private/nodes.yaml', 'doctor-report-20261204-000000.txt', 'config/config.yaml')) {
             $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
             try {
                 $out = & git -C $RepoRoot check-ignore $sample 2>&1
@@ -273,7 +275,7 @@ Invoke-Test 'Get-SubscriptionNodeNamesFromText parses block/flow/JSON/nested pro
 }
 
 Invoke-Test 'Set-SubscriptionProviderInConfigText updates ONLY nodes provider, preserves LF/rule-providers, handles case-sensitive filters and multi-line use:' {
-    $origCfg = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.yaml'), [Text.Encoding]::UTF8)
+    $origCfg = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.template.yaml'), [Text.Encoding]::UTF8)
 
     # First import: file -> http
     $url1 = 'https://panel.example.com/u/firsttoken12345'
@@ -350,7 +352,7 @@ Invoke-Test 'Find-PlaceholdersInText ignores YAML comment lines (infra-direct.ex
     Assert-Equal $filledPh.Count 0 ("Filled infra-direct.yaml should have 0 placeholders, got: $($filledPh -join ', ')")
 
     # Config template secret placeholder still detected despite trailing inline comment
-    $cfgText = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.yaml'), [Text.Encoding]::UTF8)
+    $cfgText = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.template.yaml'), [Text.Encoding]::UTF8)
     $cfgPh = Find-PlaceholdersInText $cfgText
     Assert-True ($cfgPh -contains '__API_SECRET__') 'config.yaml must detect __API_SECRET__'
 }
@@ -492,6 +494,169 @@ Invoke-Test 'Protect-SecretUrl and Protect-LogLine redact URLs, strict paths, JS
     Assert-True (-not $safeZh.Contains('AlphaOnlySecretTokenPath') -and -not $safeZh.Contains('SecretTokenPath')) "Wrapped ZH Host Application alpha-only URL token leaked: $safeZh"
 }
 
+Invoke-Test 'Test-TrustedAsset accepts only the pinned SHA-256, and pins match scripts\trusted-assets.sha256' {
+    $manifest = [IO.File]::ReadAllLines((Join-Path $RepoRoot 'scripts\trusted-assets.sha256'))
+    Assert-True ($TrustedAssetHashes.Count -ge 3) 'common.ps1 must pin kernel zip, kernel exe and WinSW'
+    foreach ($k in @($TrustedAssetHashes.Keys)) {
+        $line = @($manifest | Where-Object { $_ -cmatch ('^[0-9a-f]{64}  ' + [regex]::Escape($k) + '$') })
+        Assert-Equal $line.Count 1 "trusted-assets.sha256 must pin $k exactly once"
+        Assert-Equal $line[0].Substring(0, 64) $TrustedAssetHashes[$k] "$k pin differs between common.ps1 and trusted-assets.sha256"
+    }
+    $prep = [IO.File]::ReadAllText((Join-Path $RepoRoot 'scripts\prepare.ps1'), [Text.Encoding]::UTF8)
+    $kver = [regex]::Match($prep, 'mihomo/releases/download/v([0-9.]+)/').Groups[1].Value
+    Assert-True ($TrustedAssetHashes.ContainsKey("mihomo-windows-amd64-v$kver.zip")) "kernel v$kver in prepare.ps1 has no pinned zip hash"
+    Assert-True ($prep.Contains("'mihomo-windows-amd64-v$kver.zip'")) 'prepare.ps1 must download the kernel with its pin name'
+
+    $tmp = Join-Path $env:TEMP ('mihomo-test-asset-' + [guid]::NewGuid().ToString('N'))
+    try {
+        [IO.File]::WriteAllText($tmp, 'hello', (New-Object Text.UTF8Encoding($false)))
+        $TrustedAssetHashes['__test__'] = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant()
+        Assert-True (Test-TrustedAsset $tmp '__test__') 'matching file must pass'
+        Assert-True (-not (Test-TrustedAsset $tmp 'no-such-pin')) 'unknown name must fail'
+        Assert-True (-not (Test-TrustedAsset ($tmp + '.missing') '__test__')) 'missing file must fail'
+        Assert-TrustedAsset $tmp '__test__'
+        [IO.File]::WriteAllText($tmp, 'tampered', (New-Object Text.UTF8Encoding($false)))
+        Assert-True (-not (Test-TrustedAsset $tmp '__test__')) 'changed file must fail'
+        Assert-Throws { Assert-TrustedAsset $tmp '__test__' } 'Assert-TrustedAsset must throw on mismatch'
+    } finally {
+        $TrustedAssetHashes.Remove('__test__')
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Invoke-Test 'Initialize-RuntimeConfig creates config.yaml from the template once and never overwrites it' {
+    $tmp = Join-Path $env:TEMP ('mihomo-test-tpl-' + [guid]::NewGuid().ToString('N'))
+    $savedConf = $ConfDir; $savedCfg = $ConfigFile
+    try {
+        $ConfDir = Join-Path $tmp 'config'
+        $ConfigFile = Join-Path $ConfDir 'config.yaml'
+        New-Item -ItemType Directory -Path $ConfDir -Force | Out-Null
+        Assert-Throws { Initialize-RuntimeConfig } 'missing template must throw'
+        $tplText = "mixed-port: 7890`nsecret: `"__API_SECRET__`"`n"
+        [IO.File]::WriteAllText((Join-Path $ConfDir 'config.template.yaml'), $tplText, (New-Object Text.UTF8Encoding($false)))
+        Assert-Equal (Get-ConfigText) $tplText 'Get-ConfigText falls back to the template before config.yaml exists'
+        Assert-True (-not (Test-Path -LiteralPath $ConfigFile)) 'reading must not create config.yaml'
+        Assert-True (Initialize-RuntimeConfig) 'first call creates config.yaml'
+        Assert-Equal ([IO.File]::ReadAllText($ConfigFile, [Text.Encoding]::UTF8)) $tplText
+        [IO.File]::WriteAllText($ConfigFile, "secret: `"mine`"`n", (New-Object Text.UTF8Encoding($false)))
+        Assert-True (-not (Initialize-RuntimeConfig)) 'second call must not recreate'
+        Assert-Equal ([IO.File]::ReadAllText($ConfigFile, [Text.Encoding]::UTF8)) "secret: `"mine`"`n" 'existing config.yaml must stay untouched'
+        Assert-Equal (Get-ConfigText) "secret: `"mine`"`n" 'Get-ConfigText reads config.yaml once it exists'
+    } finally {
+        $ConfDir = $savedConf; $ConfigFile = $savedCfg
+        Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Invoke-Test 'Protect-PrivateRuntime limits config.yaml, private and backup to SYSTEM/Administrators/current user and skips links' {
+    $tmp = Join-Path $env:TEMP ('mihomo-test-acl-' + [guid]::NewGuid().ToString('N'))
+    $outside = Join-Path $env:TEMP ('mihomo-test-acl-outside-' + [guid]::NewGuid().ToString('N'))
+    $savedConf = $ConfDir; $savedCfg = $ConfigFile; $savedPriv = $PrivDir; $savedBak = $BackupDir
+    try {
+        $ConfDir = Join-Path $tmp 'config'
+        $ConfigFile = Join-Path $ConfDir 'config.yaml'
+        $PrivDir = Join-Path $ConfDir 'private'
+        $BackupDir = Join-Path $tmp 'backup'
+        $nested = Join-Path $BackupDir 'history\20261214-000000\private'
+        New-Item -ItemType Directory -Path $PrivDir, $nested, $outside -Force | Out-Null
+        foreach ($f in @($ConfigFile, (Join-Path $PrivDir 'subscription.txt'), (Join-Path $nested 'nodes.yaml'), (Join-Path $outside 'keep.txt'))) {
+            [IO.File]::WriteAllText($f, 'x', (New-Object Text.UTF8Encoding($false)))
+        }
+        New-Item -ItemType Junction -Path (Join-Path $BackupDir 'link') -Target $outside | Out-Null
+
+        Assert-True (Protect-PrivateRuntime) 'Protect-PrivateRuntime should succeed on NTFS temp dir'
+
+        $sidType = [Security.Principal.SecurityIdentifier]
+        $allowed = @('S-1-5-18', 'S-1-5-32-544', [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+        $owner = (Get-Acl -LiteralPath $tmp).GetOwner($sidType).Value
+        if ($owner -like 'S-1-5-21-*' -or $owner -like 'S-1-12-1-*') { $allowed += $owner }
+        foreach ($p in @($ConfigFile, $PrivDir, (Join-Path $PrivDir 'subscription.txt'), $BackupDir, (Join-Path $nested 'nodes.yaml'))) {
+            $acl = Get-Acl -LiteralPath $p
+            Assert-True $acl.AreAccessRulesProtected "$p must not inherit parent permissions"
+            foreach ($r in $acl.GetAccessRules($true, $true, $sidType)) {
+                Assert-True ($allowed -contains $r.IdentityReference.Value) ("{0} grants access to {1}" -f $p, $r.IdentityReference.Value)
+            }
+        }
+        Assert-True (-not (Get-Acl -LiteralPath $outside).AreAccessRulesProtected) 'junction target outside the kit must stay untouched'
+        Assert-True (-not (Get-Acl -LiteralPath (Join-Path $outside 'keep.txt')).AreAccessRulesProtected) 'files behind a junction must stay untouched'
+        Assert-Equal ([IO.File]::ReadAllText($ConfigFile)) 'x' 'current user can still read config.yaml'
+    } finally {
+        $ConfDir = $savedConf; $ConfigFile = $savedCfg; $PrivDir = $savedPriv; $BackupDir = $savedBak
+        $link = Join-Path $tmp 'backup\link'
+        if (Test-Path -LiteralPath $link) { [IO.Directory]::Delete($link) }
+        Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item $outside -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Invoke-Test 'Invoke-ApplyTransition rolls back on start failure or timeout and restores the prior service state' {
+    $script:steps = New-Object System.Collections.Generic.List[string]
+    $script:readyQueue = New-Object System.Collections.Generic.Queue[object]
+    $stop     = { $script:steps.Add('stop') }
+    $start    = { $script:steps.Add('start') }
+    $failStart = { $script:steps.Add('start'); if ($script:steps.Count -le 2) { throw 'boom' } }
+    $ready    = { $script:steps.Add('ready'); $script:readyQueue.Dequeue() }
+    $restore  = { $script:steps.Add('restore') }
+    $validOk  = { $script:steps.Add('validate'); $true }
+    $validBad = { $script:steps.Add('validate'); $false }
+
+    # 成功：停 → 启 → 就绪，返回版本，不碰快照
+    $script:readyQueue.Enqueue('v1.19')
+    $v = Invoke-ApplyTransition 'Running' $true $stop $start $ready $restore $validOk
+    Assert-Equal $v 'v1.19'
+    Assert-Equal ($script:steps -join ',') 'stop,start,ready'
+
+    # 超时且原来在运行：退回、校验、重新启动
+    $script:steps.Clear(); $script:readyQueue.Clear()
+    $script:readyQueue.Enqueue($null); $script:readyQueue.Enqueue('v-old')
+    $msg = ''
+    try { Invoke-ApplyTransition 'Running' $true $stop $start $ready $restore $validOk; throw 'should have thrown' } catch { $msg = $_.Exception.Message }
+    Assert-True ($msg -like '*已自动退回*已恢复运行*') "timeout message: $msg"
+    Assert-Equal ($script:steps -join ',') 'stop,start,ready,stop,restore,validate,start,ready'
+
+    # 启动抛错且原来是停止的：退回、校验，保持停止，不再启动
+    $script:steps.Clear(); $script:readyQueue.Clear()
+    try { Invoke-ApplyTransition 'Stopped' $true $stop $failStart $ready $restore $validOk; throw 'should have thrown' } catch { $msg = $_.Exception.Message }
+    Assert-True ($msg -like 'boom*已自动退回*保持原来的停止状态*') "start failure message: $msg"
+    Assert-Equal ($script:steps -join ',') 'stop,start,stop,restore,validate'
+
+    # 退回的配置校验不过：不再启动，提示 rescue
+    $script:steps.Clear(); $script:readyQueue.Clear(); $script:readyQueue.Enqueue($null)
+    try { Invoke-ApplyTransition 'Running' $true $stop $start $ready $restore $validBad; throw 'should have thrown' } catch { $msg = $_.Exception.Message }
+    Assert-True ($msg -like '*自动退回也失败*rescue.cmd*') "bad restore message: $msg"
+    Assert-Equal ($script:steps -join ',') 'stop,start,ready,stop,restore,validate'
+
+    # 没有快照（第一次应用）：照旧报错并提示 rescue，不尝试退回
+    $script:steps.Clear(); $script:readyQueue.Clear(); $script:readyQueue.Enqueue($null)
+    try { Invoke-ApplyTransition 'Running' $false $stop $start $ready $restore $validOk; throw 'should have thrown' } catch { $msg = $_.Exception.Message }
+    Assert-True ($msg -like '*没有可退回的版本*rescue.cmd*') "no snapshot message: $msg"
+    Assert-Equal ($script:steps -join ',') 'stop,start,ready'
+
+    # 服务正在启动或停止：什么都不做
+    $script:steps.Clear()
+    Assert-Throws { Invoke-ApplyTransition 'StartPending' $true $stop $start $ready $restore $validOk } 'pending state must refuse'
+    Assert-Equal $script:steps.Count 0 'pending state must not touch the service'
+}
+
+Invoke-Test 'Get-ShareableConfig prints only allow-listed keys with valid values and never secrets or servers' {
+    $cfg = @(
+        'mixed-port: 7890', 'allow-lan: "false"', 'ipv6: true', 'mode: rule # comment', 'log-level: verbose',
+        'secret: "S3CRET-TOKEN"', 'secret: S3CRETTOKEN', 'external-controller: 10.9.8.7:9097',
+        'proxy-providers:', '  sub:', '    url: "https://sub.invalid/x?token=SUB-TOKEN"',
+        'mixed-port: 1111', 'tcp-concurrent: yes'
+    ) -join "`r`n"
+    $out = (Get-ShareableConfig $cfg) -join "`n"
+    foreach ($want in @('mixed-port: 7890', 'allow-lan: false', 'ipv6: true', 'mode: rule')) {
+        Assert-True ($out -match ('(?m)^' + [regex]::Escape($want) + '$')) "summary should contain '$want': $out"
+    }
+    foreach ($bad in @('S3CRET', 'SUB-TOKEN', 'sub.invalid', '10.9.8.7', 'secret', 'url', 'verbose', '1111', 'tcp-concurrent')) {
+        Assert-True (-not $out.Contains($bad)) "summary must not contain '$bad': $out"
+    }
+    $tpl = (Get-ShareableConfig ([IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.template.yaml'), [Text.Encoding]::UTF8))) -join "`n"
+    Assert-True ($tpl -match '(?m)^mixed-port: \d+$') "template summary should include mixed-port: $tpl"
+    Assert-True (Test-Path -LiteralPath (Join-Path $RepoRoot 'export-config.cmd')) 'export-config.cmd launcher must exist'
+}
+
 Invoke-Test 'Compare-KitVersion, Format-WindowsArgument, Resolve-TeredoRevertState, Get-AnsiEncoding, Test-UpdateRootFileAllowed, ConvertFrom-Utf8Bytes' {
     Assert-Equal (Compare-KitVersion '1.1.0' '1.1.1') -1
     Assert-Equal (Compare-KitVersion '1.1.1' '1.1.1') 0
@@ -625,7 +790,7 @@ Invoke-Test 'Fresh subscription-mode config passes Get-Placeholders & Get-Finger
         New-Item -ItemType Directory -Path $PrivDir -Force | Out-Null
 
         # Real config.yaml with secret generated and subscription provider enabled
-        $cfgText = ([IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.yaml'), [Text.Encoding]::UTF8)).Replace('__API_SECRET__', 'deadbeef0123456789abcdef')
+        $cfgText = ([IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.template.yaml'), [Text.Encoding]::UTF8)).Replace('__API_SECRET__', 'deadbeef0123456789abcdef')
         $subUrl = 'https://panel.example.com/u/freshtoken123456'
         $rewritten = Set-SubscriptionProviderInConfigText -ConfigText $cfgText -Url $subUrl -NodeNames @('HK-1', 'US-1')
         [IO.File]::WriteAllText($ConfigFile, $rewritten.Text, (New-Object Text.UTF8Encoding($false)))
@@ -707,7 +872,7 @@ Invoke-Test 'import-subscription.ps1 guards missing mihomo.exe and atomically ro
         Copy-Item (Join-Path $RepoRoot 'panel.cmd') $tmp
         Copy-Item (Join-Path $RepoRoot 'scripts\common.ps1') $scriptsTmp
         Copy-Item (Join-Path $RepoRoot 'scripts\import-subscription.ps1') $scriptsTmp
-        Copy-Item (Join-Path $RepoRoot 'config\config.yaml') $confTmp
+        Copy-Item (Join-Path $RepoRoot 'config\config.template.yaml') (Join-Path $confTmp 'config.yaml')
         Copy-Item (Join-Path $RepoRoot 'config\private\infra-direct.example.yaml') (Join-Path $privTmp 'infra-direct.yaml')
 
         $cfgPath = Join-Path $confTmp 'config.yaml'
@@ -744,7 +909,7 @@ Invoke-Test 'import-subscription.ps1 sanitizes transcript logs in logs\scripts\*
         Copy-Item (Join-Path $RepoRoot 'panel.cmd') $tmp
         Copy-Item (Join-Path $RepoRoot 'scripts\common.ps1') $scriptsTmp
         Copy-Item (Join-Path $RepoRoot 'scripts\import-subscription.ps1') $scriptsTmp
-        Copy-Item (Join-Path $RepoRoot 'config\config.yaml') $confTmp
+        Copy-Item (Join-Path $RepoRoot 'config\config.template.yaml') (Join-Path $confTmp 'config.yaml')
         Copy-Item (Join-Path $RepoRoot 'config\private\infra-direct.example.yaml') (Join-Path $privTmp 'infra-direct.yaml')
 
         $psExe = if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh' } else { 'powershell.exe' }

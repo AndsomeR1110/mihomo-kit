@@ -3,6 +3,14 @@
 版本号写在套件根目录 `VERSION` 文件里（单行，如 `1.1.0`）。
 `status.cmd` 会显示当前版本；`update.cmd` 会对比 GitHub 上的最新版本并升级。
 
+## 未发布
+
+- 安全：下载内核与 WinSW（Windows）、内核（macOS）时校验固定的 SHA-256（`scripts/trusted-assets.sha256`），摘要不对的下载会被丢弃、换下一个来源；已有的 `mihomo.exe` 摘要不对只提示，不删除
+- 变更：仓库里只放 `config/config.template.yaml`，`config.yaml` 由 prepare / 导入订阅在第一次运行时生成，之后升级不会再覆盖你的配置。**用 git 安装的老用户**升级前先把 `config\config.yaml` 复制到别处，`git checkout -- config/config.yaml` 后再 `git pull`，最后把自己的文件复制回来；用 `update.cmd` 或离线包的用户不受影响
+- 安全：`config.yaml`、`config\private\`、`backup\` 只允许系统、管理员和你本人读写（macOS 为 600/700），不跟随链接
+- 改进：`apply-config` 停服务、启服务、等就绪任何一步出错或超时，都会自动退回上一次成功应用的配置，并先校验退回的配置；切换前服务是停着的就保持停止
+- 新增：`export-config.cmd` / `export-config.command` 显示脱敏的配置摘要，只含端口和开关类白名单项，可以直接发给别人排查问题
+
 ## 1.1.1 - 2026-10-30
 
 - 新增：**一键导入订阅** `import-subscription.cmd`——双击弹出输入框粘贴订阅链接（或直接运行面板下载的「一键导入订阅.cmd」），自动完成：备份当前配置 → 写入订阅 → 切换为在线订阅 → 校验 → 可选重启生效。再也不用手动改任何文件
