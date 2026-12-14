@@ -32,12 +32,18 @@ cn-ip.mrs|$RULE_BASE/geoip/cn.mrs"
 
 # 国内网络优先走 gh-proxy.com 镜像，失败回退直连；30 秒速度低于 10KB/s 视为失败。
 # 先下到 .part，成功才改名，半截文件不会被下次当成“已存在”
+# 第三个参数是 trusted-assets.sha256 里的名字：给了就校验 SHA-256，不一致的丢弃并换下一个来源
 get_file() {
-    local url="$1" out="$2" u a
+    local url="$1" out="$2" pin="${3:-}" u a
     for u in "$MIRROR$url" "$url"; do
         a=(-sSL --fail --retry 1 --connect-timeout 8 --max-time 300 --speed-limit 10240 --speed-time 30 -o "$out.part")
         [ -n "$PROXY" ] && a+=(-x "$PROXY")
         if curl "${a[@]}" "$u" 2>/dev/null && [ -s "$out.part" ]; then
+            if [ -n "$pin" ] && ! verify_asset "$ASSET_MANIFEST" "$pin" "$out.part"; then
+                warn "$pin 的 SHA-256 与固定摘要不一致，已丢弃：$u"
+                rm -f "$out.part"
+                continue
+            fi
             mv -f "$out.part" "$out"
             return 0
         fi
@@ -57,19 +63,24 @@ ok "$ROOT"
 title "2/6 内核 mihomo ${KERNEL_VER}（darwin-${ARCH}）"
 if [ -x "$MIHOMO_BIN" ] && [ "$FORCE" != 1 ]; then
     ok '已存在 bin/mihomo（加 --force 可覆盖）'
-elif get_file "$KERNEL_URL" "$TMP/mihomo.gz"; then
-    if gunzip -c "$TMP/mihomo.gz" > "$TMP/mihomo" && chmod 755 "$TMP/mihomo" && "$TMP/mihomo" -v >/dev/null 2>&1; then
+elif get_file "$KERNEL_URL" "$TMP/mihomo.gz" "mihomo-darwin-$ARCH-$KERNEL_VER.gz"; then
+    if gunzip -c "$TMP/mihomo.gz" > "$TMP/mihomo" && verify_asset "$ASSET_MANIFEST" "mihomo-darwin-$ARCH" "$TMP/mihomo" \
+        && chmod 755 "$TMP/mihomo" && "$TMP/mihomo" -v >/dev/null 2>&1; then
         mv -f "$TMP/mihomo" "$MIHOMO_BIN"
-        ok '已下载并解压到 bin/mihomo'
+        ok '已下载并解压到 bin/mihomo（SHA-256 校验通过）'
     else
-        fail '内核压缩包解压后无法运行（下载不完整？）'
+        fail '内核解压后 SHA-256 不一致或无法运行，未使用'
         failed=$((failed + 1))
     fi
 else
-    fail "内核下载失败（直连与镜像都没成功）：$KERNEL_URL"
+    fail "内核下载失败或 SHA-256 校验不通过（直连与镜像都没成功）：$KERNEL_URL"
     failed=$((failed + 1))
 fi
-[ -x "$MIHOMO_BIN" ] && info "$("$MIHOMO_BIN" -v 2>/dev/null | head -n 1)"
+if [ -x "$MIHOMO_BIN" ]; then
+    verify_asset "$ASSET_MANIFEST" "mihomo-darwin-$ARCH" "$MIHOMO_BIN" 2>/dev/null \
+        || warn "现有 bin/mihomo 与 ${KERNEL_VER} 官方版本的 SHA-256 不一致（旧版本或自行替换过）。想换回官方版本：prepare.command --force"
+    info "$("$MIHOMO_BIN" -v 2>/dev/null | head -n 1)"
+fi
 
 title '3/6 下载 zashboard 面板'
 UI_DIR="$CONF_DIR/ui"

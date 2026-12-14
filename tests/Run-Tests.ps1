@@ -492,6 +492,36 @@ Invoke-Test 'Protect-SecretUrl and Protect-LogLine redact URLs, strict paths, JS
     Assert-True (-not $safeZh.Contains('AlphaOnlySecretTokenPath') -and -not $safeZh.Contains('SecretTokenPath')) "Wrapped ZH Host Application alpha-only URL token leaked: $safeZh"
 }
 
+Invoke-Test 'Test-TrustedAsset accepts only the pinned SHA-256, and pins match scripts\trusted-assets.sha256' {
+    $manifest = [IO.File]::ReadAllLines((Join-Path $RepoRoot 'scripts\trusted-assets.sha256'))
+    Assert-True ($TrustedAssetHashes.Count -ge 3) 'common.ps1 must pin kernel zip, kernel exe and WinSW'
+    foreach ($k in @($TrustedAssetHashes.Keys)) {
+        $line = @($manifest | Where-Object { $_ -cmatch ('^[0-9a-f]{64}  ' + [regex]::Escape($k) + '$') })
+        Assert-Equal $line.Count 1 "trusted-assets.sha256 must pin $k exactly once"
+        Assert-Equal $line[0].Substring(0, 64) $TrustedAssetHashes[$k] "$k pin differs between common.ps1 and trusted-assets.sha256"
+    }
+    $prep = [IO.File]::ReadAllText((Join-Path $RepoRoot 'scripts\prepare.ps1'), [Text.Encoding]::UTF8)
+    $kver = [regex]::Match($prep, 'mihomo/releases/download/v([0-9.]+)/').Groups[1].Value
+    Assert-True ($TrustedAssetHashes.ContainsKey("mihomo-windows-amd64-v$kver.zip")) "kernel v$kver in prepare.ps1 has no pinned zip hash"
+    Assert-True ($prep.Contains("'mihomo-windows-amd64-v$kver.zip'")) 'prepare.ps1 must download the kernel with its pin name'
+
+    $tmp = Join-Path $env:TEMP ('mihomo-test-asset-' + [guid]::NewGuid().ToString('N'))
+    try {
+        [IO.File]::WriteAllText($tmp, 'hello', (New-Object Text.UTF8Encoding($false)))
+        $TrustedAssetHashes['__test__'] = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant()
+        Assert-True (Test-TrustedAsset $tmp '__test__') 'matching file must pass'
+        Assert-True (-not (Test-TrustedAsset $tmp 'no-such-pin')) 'unknown name must fail'
+        Assert-True (-not (Test-TrustedAsset ($tmp + '.missing') '__test__')) 'missing file must fail'
+        Assert-TrustedAsset $tmp '__test__'
+        [IO.File]::WriteAllText($tmp, 'tampered', (New-Object Text.UTF8Encoding($false)))
+        Assert-True (-not (Test-TrustedAsset $tmp '__test__')) 'changed file must fail'
+        Assert-Throws { Assert-TrustedAsset $tmp '__test__' } 'Assert-TrustedAsset must throw on mismatch'
+    } finally {
+        $TrustedAssetHashes.Remove('__test__')
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    }
+}
+
 Invoke-Test 'Compare-KitVersion, Format-WindowsArgument, Resolve-TeredoRevertState, Get-AnsiEncoding, Test-UpdateRootFileAllowed, ConvertFrom-Utf8Bytes' {
     Assert-Equal (Compare-KitVersion '1.1.0' '1.1.1') -1
     Assert-Equal (Compare-KitVersion '1.1.1' '1.1.1') 0

@@ -20,6 +20,11 @@ MIHOMO_BIN="$BIN_DIR/mihomo"
 CONFIG_FILE="$CONF_DIR/config.yaml"
 CORE_LOG="$LOG_DIR/mihomo.out.log"
 
+# 下载文件的固定 SHA-256（与 Windows 共用 scripts/trusted-assets.sha256）
+# shellcheck source=../../scripts/verify-asset.sh
+. "$ROOT/scripts/verify-asset.sh"
+ASSET_MANIFEST="$ROOT/scripts/trusted-assets.sha256"
+
 # launchd 系统守护进程（相当于 Windows 服务）与日志滚动任务
 LABEL='com.mihomo-kit.mihomo'
 PLIST="/Library/LaunchDaemons/$LABEL.plist"

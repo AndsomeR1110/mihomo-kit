@@ -24,6 +24,29 @@ $WinSWExe    = Join-Path $BinDir 'mihomo-service.exe'
 $ConfigFile  = Join-Path $ConfDir 'config.yaml'
 $ServiceName = 'mihomo'
 
+# ---------- 下载文件的 SHA-256 ----------
+# 与 scripts\trusted-assets.sha256 保持一致（测试会比对）。写在脚本里而不只放清单文件：
+# 旧版 update.cmd 只复制 *.ps1，升级上来的用户照样有摘要可用。
+$TrustedAssetHashes = @{
+    'mihomo-windows-amd64-v1.19.32.zip' = '1ac84e795b5b915446e20139677fb6cc013a0778e876e8d4c96f994750b4c4a3'
+    'mihomo-windows-amd64.exe'          = 'beb9878924d7bd38c67176b441ab5e668cc378bfe751c8dc8fef3eb5aaf566d5'
+    'WinSW-x64.exe'                     = '05b82d46ad331cc16bdc00de5c6332c1ef818df8ceefcd49c726553209b3a0da'
+}
+
+# 文件存在、清单里有这一项且 SHA-256 一致才返回 $true
+function Test-TrustedAsset([string]$File, [string]$Name) {
+    $pin = $TrustedAssetHashes[$Name]
+    if (-not $pin -or -not (Test-Path -LiteralPath $File -PathType Leaf)) { return $false }
+    $hash = (Get-FileHash -LiteralPath $File -Algorithm SHA256 -ErrorAction Stop).Hash
+    return ($hash -ieq $pin)
+}
+
+function Assert-TrustedAsset([string]$File, [string]$Name) {
+    if (-not (Test-TrustedAsset $File $Name)) {
+        throw "SHA-256 校验失败：$Name（文件可能被篡改或下载不完整），未使用该文件"
+    }
+}
+
 # ---------- 版本 ----------
 $VersionFile = Join-Path $Root 'VERSION'
 function Get-KitVersion {

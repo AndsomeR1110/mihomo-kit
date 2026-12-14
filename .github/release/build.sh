@@ -7,6 +7,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
+# shellcheck source=../../scripts/verify-asset.sh
+. "$ROOT/scripts/verify-asset.sh"
+MANIFEST="$ROOT/scripts/trusted-assets.sha256"
 VER=$(tr -d ' \r\n' < VERSION)
 KERNEL_VER=$(grep -oE "mihomo/releases/download/v[0-9.]+" scripts/prepare.ps1 | head -1 | sed 's#.*/v##')
 WINSW_URL=$(grep -oE "https://github.com/winsw/[^']+" scripts/prepare.ps1 | head -1)
@@ -29,10 +32,13 @@ find "$STAGE" -name '*.cmd' -exec sed -i 's/\r$//; s/$/\r/' {} +
 
 # 2) 离线包：补齐二进制与规则集
 dl "https://github.com/MetaCubeX/mihomo/releases/download/v$KERNEL_VER/mihomo-windows-amd64-v$KERNEL_VER.zip" "$WORK/kernel.zip"
+verify_asset "$MANIFEST" "mihomo-windows-amd64-v$KERNEL_VER.zip" "$WORK/kernel.zip"
 unzip -qo "$WORK/kernel.zip" -d "$WORK/kernel"
 mkdir -p "$STAGE/bin"
-cp "$(find "$WORK/kernel" -name '*.exe' | head -1)" "$STAGE/bin/mihomo.exe"
+verify_asset "$MANIFEST" mihomo-windows-amd64.exe "$WORK/kernel/mihomo-windows-amd64.exe"
+cp "$WORK/kernel/mihomo-windows-amd64.exe" "$STAGE/bin/mihomo.exe"
 dl "$WINSW_URL" "$STAGE/bin/mihomo-service.exe"
+verify_asset "$MANIFEST" WinSW-x64.exe "$STAGE/bin/mihomo-service.exe"
 
 dl "$UI_URL" "$WORK/ui.zip"
 unzip -qo "$WORK/ui.zip" -d "$WORK/ui"

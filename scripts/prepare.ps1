@@ -23,8 +23,9 @@ $RuleSets = [ordered]@{
     'cn-ip.mrs'          = "$RuleBase/geoip/cn.mrs"
 }
 
-function Get-File([string]$Url, [string]$OutFile) {
+function Get-File([string]$Url, [string]$OutFile, [string]$Pin = '') {
     # 指定 -Proxy 时优先直连，未指定时国内网络优先走 gh-proxy.com 镜像、失败回退直连；先下到 .part 再原子替换
+    # 给了 $Pin（trusted-assets 里的名字）时，SHA-256 不一致的下载直接丢弃，换下一个来源
     $urls = if ($Proxy) { @($Url, ($Mirror + $Url)) } else { @(($Mirror + $Url), $Url) }
     $part = "$OutFile.part"
     foreach ($u in $urls) {
@@ -35,6 +36,11 @@ function Get-File([string]$Url, [string]$OutFile) {
         $a += $u
         $r = Invoke-Native 'curl.exe' $a
         if ($r.ExitCode -eq 0 -and (Test-Path $part) -and (Get-Item $part).Length -gt 0) {
+            if ($Pin -and -not (Test-TrustedAsset $part $Pin)) {
+                Write-Warn2 ("{0} 的 SHA-256 与固定摘要不一致，已丢弃：{1}" -f $Pin, ([uri]$u).Host)
+                Remove-Item $part -Force -ErrorAction SilentlyContinue
+                continue
+            }
             Move-Item -Path $part -Destination $OutFile -Force
             return $true
         }
@@ -59,19 +65,19 @@ try {
         $zip = Join-Path $env:TEMP ('mihomo-kernel-' + [guid]::NewGuid().ToString('N') + '.zip')
         $tmp = Join-Path $env:TEMP ('mihomo-kernel-extract-' + [guid]::NewGuid().ToString('N'))
         try {
-            if (Get-File $KernelUrl $zip) {
+            if (Get-File $KernelUrl $zip 'mihomo-windows-amd64-v1.19.32.zip') {
                 if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
                 Expand-Archive -Path $zip -DestinationPath $tmp -Force
-                $inner = Get-ChildItem $tmp -Filter '*.exe' -Recurse | Select-Object -First 1
-                if ($inner) {
-                    Copy-Item -Path $inner.FullName -Destination $MihomoExe -Force
-                    Write-Ok '已下载并解压到 bin\mihomo.exe'
+                $inner = Join-Path $tmp 'mihomo-windows-amd64.exe'
+                if (Test-TrustedAsset $inner 'mihomo-windows-amd64.exe') {
+                    Copy-Item -Path $inner -Destination $MihomoExe -Force
+                    Write-Ok '已下载并解压到 bin\mihomo.exe（SHA-256 校验通过）'
                 } else {
-                    Write-Fail '内核压缩包里没有找到 exe'
+                    Write-Fail '内核压缩包里的 mihomo-windows-amd64.exe 缺失或 SHA-256 不一致，未使用'
                     $failed++
                 }
             } else {
-                Write-Fail "内核下载失败（直连与镜像都没成功）：$KernelUrl"
+                Write-Fail "内核下载失败或 SHA-256 校验不通过（直连与镜像都没成功）：$KernelUrl"
                 $failed++
             }
         } finally {
@@ -80,6 +86,9 @@ try {
         }
     }
     if (Test-Path $MihomoExe) {
+        if (-not (Test-TrustedAsset $MihomoExe 'mihomo-windows-amd64.exe')) {
+            Write-Warn2 '现有 bin\mihomo.exe 与 v1.19.32 官方版本的 SHA-256 不一致（旧版本或自行替换过）。想换回官方版本：prepare.cmd -Force'
+        }
         $v = Invoke-Native $MihomoExe @('-v')
         Write-Info ($v.Output | Select-Object -First 1)
     }
@@ -87,10 +96,13 @@ try {
     Write-Title '3/6 下载 WinSW v2.12.0'
     if ((Test-Path $WinSWExe) -and -not $Force) {
         Write-Ok '已存在 bin\mihomo-service.exe'
-    } elseif (Get-File $WinSWUrl $WinSWExe) {
-        Write-Ok '已下载为 bin\mihomo-service.exe'
+        if (-not (Test-TrustedAsset $WinSWExe 'WinSW-x64.exe')) {
+            Write-Warn2 '现有 bin\mihomo-service.exe 与 WinSW v2.12.0 官方版本的 SHA-256 不一致。想换回官方版本：prepare.cmd -Force'
+        }
+    } elseif (Get-File $WinSWUrl $WinSWExe 'WinSW-x64.exe') {
+        Write-Ok '已下载为 bin\mihomo-service.exe（SHA-256 校验通过）'
     } else {
-        Write-Fail "下载失败：$WinSWUrl"; $failed++
+        Write-Fail "下载失败或 SHA-256 校验不通过：$WinSWUrl"; $failed++
     }
 
     Write-Title '4/6 下载 zashboard 面板'
