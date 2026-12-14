@@ -559,8 +559,21 @@ function Invoke-Native {
 }
 
 # ---------- 读配置 ----------
+# 运行中的 config.yaml 不进仓库（含面板密钥与订阅地址），第一次用时从 config.template.yaml 复制一份。
+# 已有 config.yaml 一律不动。返回是否新建了。
+function Initialize-RuntimeConfig {
+    if (Test-Path -LiteralPath $ConfigFile -PathType Leaf) { return $false }
+    $tpl = Join-Path $ConfDir 'config.template.yaml'
+    if (-not (Test-Path -LiteralPath $tpl -PathType Leaf)) { throw '缺少 config\config.template.yaml，套件文件不完整，请重新下载' }
+    New-Item -ItemType Directory -Path $ConfDir -Force | Out-Null
+    Copy-Item -LiteralPath $tpl -Destination $ConfigFile -ErrorAction Stop
+    return $true
+}
+
 function Get-ConfigText {
-    return [IO.File]::ReadAllText($ConfigFile, [Text.Encoding]::UTF8)
+    # 还没生成 config.yaml 时只读模板（不写文件），例如 prepare 之前运行 doctor
+    $src = if (Test-Path -LiteralPath $ConfigFile -PathType Leaf) { $ConfigFile } else { Join-Path $ConfDir 'config.template.yaml' }
+    return [IO.File]::ReadAllText($src, [Text.Encoding]::UTF8)
 }
 
 function ConvertFrom-YamlScalar([string]$Raw) {

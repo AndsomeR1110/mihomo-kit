@@ -42,6 +42,8 @@ try {
         throw '找不到 bin\mihomo.exe，无法校验配置。请先运行 install.cmd 或 prepare.cmd 完成初始化后再导入订阅'
     }
 
+    if (Initialize-RuntimeConfig) { Write-Ok '已从 config\config.template.yaml 生成 config\config.yaml' }
+
     # 1) 备份当前 config.yaml 与原订阅状态（改写或校验失败可原子回滚）
     $histDir = Join-Path $HistoryDir 'subscription-import'
     New-Item -ItemType Directory -Path $histDir -Force | Out-Null

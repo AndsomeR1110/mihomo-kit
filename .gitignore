@@ -22,3 +22,6 @@ bin/mihomo
 
 # 发布打包产物
 dist/
+
+# 运行中的配置（含面板密钥，订阅模式下还有订阅地址）：由 config.template.yaml 首次运行时生成
+config/config.yaml

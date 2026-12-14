@@ -61,7 +61,7 @@ Windows 版的 Mac 移植：mihomo 独立内核以 **launchd 系统守护进程*
 | `mark-good.command` | 把当前配置存为「已知可用」版本 | 否 |
 | `rollback.command` | 退回「已知可用」版本 | 是 |
 
-配置文件就是套件根目录的 `config/config.yaml`，与 Windows 版通用。
+配置文件就是套件根目录的 `config/config.yaml`，与 Windows 版通用。它在第一次运行 `prepare.command` 时由 `config/config.template.yaml` 生成，含面板密钥，不进 git。
 
 ## 面板（zashboard）
 

@@ -57,6 +57,7 @@ try {
         New-Item -ItemType Directory -Path $d -Force | Out-Null
     }
     Write-Ok $Root
+    if (Initialize-RuntimeConfig) { Write-Ok '已从 config\config.template.yaml 生成 config\config.yaml' }
 
     Write-Title '2/6 内核 mihomo v1.19.32'
     if ((Test-Path $MihomoExe) -and -not $Force) {

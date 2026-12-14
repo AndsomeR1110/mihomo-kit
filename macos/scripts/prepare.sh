@@ -59,6 +59,7 @@ trap 'rm -rf "$TMP"; finish_run' EXIT
 title '1/6 创建目录'
 mkdir -p "$BIN_DIR" "$PRIV_DIR" "$CONF_DIR/ruleset" "$CONF_DIR/ui" "$LOG_DIR" "$BACKUP_DIR" || die "无法在 $ROOT 下创建目录"
 ok "$ROOT"
+initialize_runtime_config && ok '已从 config/config.template.yaml 生成 config/config.yaml'
 
 title "2/6 内核 mihomo ${KERNEL_VER}（darwin-${ARCH}）"
 if [ -x "$MIHOMO_BIN" ] && [ "$FORCE" != 1 ]; then

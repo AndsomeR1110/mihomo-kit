@@ -104,7 +104,7 @@ Invoke-Test 'YAML config files use LF without BOM and have no stack:mips typo' {
         $crlf = ([regex]::Matches($text, "`r`n")).Count
         Assert-Equal $crlf 0 "$($f.Name) should use LF only"
     }
-    $cfgText = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.yaml'), [Text.Encoding]::UTF8)
+    $cfgText = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.template.yaml'), [Text.Encoding]::UTF8)
     Assert-True ($cfgText -notmatch '可试\s+mips|stack:\s*mips') 'config.yaml must not contain invalid TUN stack typo mips'
     Assert-True ($cfgText.Contains('mixed')) 'config.yaml comment should reference valid mixed stack'
 }
@@ -129,10 +129,12 @@ Invoke-Test '.gitignore protects private secrets, subscription.txt, and doctor r
     Assert-True ($gi -match '(?m)^config/private/subscription\.txt\s*$') '.gitignore missing config/private/subscription.txt'
     Assert-True ($gi -match '(?m)^config/private/\*\.txt\s*$') '.gitignore missing config/private/*.txt'
     Assert-True ($gi -match '(?m)^doctor-report-\*\.txt\s*$') '.gitignore missing doctor-report-*.txt'
+    Assert-True ($gi -match '(?m)^config/config\.yaml\s*$') '.gitignore missing config/config.yaml (runtime config holds the panel secret)'
+    Assert-True (Test-Path -LiteralPath (Join-Path $RepoRoot 'config\config.template.yaml')) 'config/config.template.yaml must ship with the kit'
 
     $gitCmd = Get-Command 'git' -ErrorAction SilentlyContinue
     if ($gitCmd) {
-        foreach ($sample in @('config/private/subscription.txt', 'config/private/nodes.yaml', 'doctor-report-20261204-000000.txt')) {
+        foreach ($sample in @('config/private/subscription.txt', 'config/private/nodes.yaml', 'doctor-report-20261204-000000.txt', 'config/config.yaml')) {
             $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
             try {
                 $out = & git -C $RepoRoot check-ignore $sample 2>&1
@@ -273,7 +275,7 @@ Invoke-Test 'Get-SubscriptionNodeNamesFromText parses block/flow/JSON/nested pro
 }
 
 Invoke-Test 'Set-SubscriptionProviderInConfigText updates ONLY nodes provider, preserves LF/rule-providers, handles case-sensitive filters and multi-line use:' {
-    $origCfg = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.yaml'), [Text.Encoding]::UTF8)
+    $origCfg = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.template.yaml'), [Text.Encoding]::UTF8)
 
     # First import: file -> http
     $url1 = 'https://panel.example.com/u/firsttoken12345'
@@ -350,7 +352,7 @@ Invoke-Test 'Find-PlaceholdersInText ignores YAML comment lines (infra-direct.ex
     Assert-Equal $filledPh.Count 0 ("Filled infra-direct.yaml should have 0 placeholders, got: $($filledPh -join ', ')")
 
     # Config template secret placeholder still detected despite trailing inline comment
-    $cfgText = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.yaml'), [Text.Encoding]::UTF8)
+    $cfgText = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.template.yaml'), [Text.Encoding]::UTF8)
     $cfgPh = Find-PlaceholdersInText $cfgText
     Assert-True ($cfgPh -contains '__API_SECRET__') 'config.yaml must detect __API_SECRET__'
 }
@@ -522,6 +524,30 @@ Invoke-Test 'Test-TrustedAsset accepts only the pinned SHA-256, and pins match s
     }
 }
 
+Invoke-Test 'Initialize-RuntimeConfig creates config.yaml from the template once and never overwrites it' {
+    $tmp = Join-Path $env:TEMP ('mihomo-test-tpl-' + [guid]::NewGuid().ToString('N'))
+    $savedConf = $ConfDir; $savedCfg = $ConfigFile
+    try {
+        $ConfDir = Join-Path $tmp 'config'
+        $ConfigFile = Join-Path $ConfDir 'config.yaml'
+        New-Item -ItemType Directory -Path $ConfDir -Force | Out-Null
+        Assert-Throws { Initialize-RuntimeConfig } 'missing template must throw'
+        $tplText = "mixed-port: 7890`nsecret: `"__API_SECRET__`"`n"
+        [IO.File]::WriteAllText((Join-Path $ConfDir 'config.template.yaml'), $tplText, (New-Object Text.UTF8Encoding($false)))
+        Assert-Equal (Get-ConfigText) $tplText 'Get-ConfigText falls back to the template before config.yaml exists'
+        Assert-True (-not (Test-Path -LiteralPath $ConfigFile)) 'reading must not create config.yaml'
+        Assert-True (Initialize-RuntimeConfig) 'first call creates config.yaml'
+        Assert-Equal ([IO.File]::ReadAllText($ConfigFile, [Text.Encoding]::UTF8)) $tplText
+        [IO.File]::WriteAllText($ConfigFile, "secret: `"mine`"`n", (New-Object Text.UTF8Encoding($false)))
+        Assert-True (-not (Initialize-RuntimeConfig)) 'second call must not recreate'
+        Assert-Equal ([IO.File]::ReadAllText($ConfigFile, [Text.Encoding]::UTF8)) "secret: `"mine`"`n" 'existing config.yaml must stay untouched'
+        Assert-Equal (Get-ConfigText) "secret: `"mine`"`n" 'Get-ConfigText reads config.yaml once it exists'
+    } finally {
+        $ConfDir = $savedConf; $ConfigFile = $savedCfg
+        Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 Invoke-Test 'Compare-KitVersion, Format-WindowsArgument, Resolve-TeredoRevertState, Get-AnsiEncoding, Test-UpdateRootFileAllowed, ConvertFrom-Utf8Bytes' {
     Assert-Equal (Compare-KitVersion '1.1.0' '1.1.1') -1
     Assert-Equal (Compare-KitVersion '1.1.1' '1.1.1') 0
@@ -655,7 +681,7 @@ Invoke-Test 'Fresh subscription-mode config passes Get-Placeholders & Get-Finger
         New-Item -ItemType Directory -Path $PrivDir -Force | Out-Null
 
         # Real config.yaml with secret generated and subscription provider enabled
-        $cfgText = ([IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.yaml'), [Text.Encoding]::UTF8)).Replace('__API_SECRET__', 'deadbeef0123456789abcdef')
+        $cfgText = ([IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.template.yaml'), [Text.Encoding]::UTF8)).Replace('__API_SECRET__', 'deadbeef0123456789abcdef')
         $subUrl = 'https://panel.example.com/u/freshtoken123456'
         $rewritten = Set-SubscriptionProviderInConfigText -ConfigText $cfgText -Url $subUrl -NodeNames @('HK-1', 'US-1')
         [IO.File]::WriteAllText($ConfigFile, $rewritten.Text, (New-Object Text.UTF8Encoding($false)))
@@ -737,7 +763,7 @@ Invoke-Test 'import-subscription.ps1 guards missing mihomo.exe and atomically ro
         Copy-Item (Join-Path $RepoRoot 'panel.cmd') $tmp
         Copy-Item (Join-Path $RepoRoot 'scripts\common.ps1') $scriptsTmp
         Copy-Item (Join-Path $RepoRoot 'scripts\import-subscription.ps1') $scriptsTmp
-        Copy-Item (Join-Path $RepoRoot 'config\config.yaml') $confTmp
+        Copy-Item (Join-Path $RepoRoot 'config\config.template.yaml') (Join-Path $confTmp 'config.yaml')
         Copy-Item (Join-Path $RepoRoot 'config\private\infra-direct.example.yaml') (Join-Path $privTmp 'infra-direct.yaml')
 
         $cfgPath = Join-Path $confTmp 'config.yaml'
@@ -774,7 +800,7 @@ Invoke-Test 'import-subscription.ps1 sanitizes transcript logs in logs\scripts\*
         Copy-Item (Join-Path $RepoRoot 'panel.cmd') $tmp
         Copy-Item (Join-Path $RepoRoot 'scripts\common.ps1') $scriptsTmp
         Copy-Item (Join-Path $RepoRoot 'scripts\import-subscription.ps1') $scriptsTmp
-        Copy-Item (Join-Path $RepoRoot 'config\config.yaml') $confTmp
+        Copy-Item (Join-Path $RepoRoot 'config\config.template.yaml') (Join-Path $confTmp 'config.yaml')
         Copy-Item (Join-Path $RepoRoot 'config\private\infra-direct.example.yaml') (Join-Path $privTmp 'infra-direct.yaml')
 
         $psExe = if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh' } else { 'powershell.exe' }
