@@ -1419,6 +1419,37 @@ function Test-MihomoConfig {
 }
 
 # ---------- 快照 ----------
+# 应用新配置时的切换：停 → 启 → 等就绪。任何一步出错或超时，都退回 $Restore 恢复的上一次成功配置，
+# 先用 $Validate 单独校验恢复出来的配置，再按切换前的状态决定是否重新启动（原来停着就保持停止）。
+# 成功返回内核版本；失败一律抛出，消息里说明是否已经退回。切换前服务状态不稳定（启动中/停止中）就不动。
+function Invoke-ApplyTransition([string]$PriorStatus, [bool]$CanRestore, [scriptblock]$Stop, [scriptblock]$Start,
+                                [scriptblock]$Ready, [scriptblock]$Restore, [scriptblock]$Validate) {
+    if ($PriorStatus -notin @('Running', 'Stopped')) { throw "服务当前状态是 $PriorStatus，未切换配置，请稍后再试" }
+    try {
+        $null = & $Stop
+        $null = & $Start
+        $version = & $Ready
+        if (-not $version) { throw '新配置下内核 30 秒内没有就绪' }
+        return $version
+    } catch {
+        $original = $_.Exception.Message
+        if (-not $CanRestore) { throw "$original；没有可退回的版本，请运行 rescue.cmd 恢复直连" }
+        try {
+            $null = & $Stop
+            $null = & $Restore
+            if (-not (& $Validate)) { throw '退回的配置没有通过校验' }
+            if ($PriorStatus -eq 'Running') {
+                $null = & $Start
+                if (-not (& $Ready)) { throw '退回后内核仍没有就绪' }
+            }
+        } catch {
+            throw "$original；自动退回也失败了：$($_.Exception.Message)。请运行 rescue.cmd 恢复直连"
+        }
+        $after = if ($PriorStatus -eq 'Running') { '已恢复运行' } else { '服务保持原来的停止状态' }
+        throw "$original；已自动退回上一次成功应用的配置，$after。出问题的版本保存在 backup\history 的存档里"
+    }
+}
+
 function Save-Snapshot([string]$Dest) {
     $isSub = Test-SubscriptionMode
     $staleRel = if ($isSub) { 'private\nodes.yaml' } else { 'private\subscription.txt' }

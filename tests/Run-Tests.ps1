@@ -589,6 +589,55 @@ Invoke-Test 'Protect-PrivateRuntime limits config.yaml, private and backup to SY
     }
 }
 
+Invoke-Test 'Invoke-ApplyTransition rolls back on start failure or timeout and restores the prior service state' {
+    $script:steps = New-Object System.Collections.Generic.List[string]
+    $script:readyQueue = New-Object System.Collections.Generic.Queue[object]
+    $stop     = { $script:steps.Add('stop') }
+    $start    = { $script:steps.Add('start') }
+    $failStart = { $script:steps.Add('start'); if ($script:steps.Count -le 2) { throw 'boom' } }
+    $ready    = { $script:steps.Add('ready'); $script:readyQueue.Dequeue() }
+    $restore  = { $script:steps.Add('restore') }
+    $validOk  = { $script:steps.Add('validate'); $true }
+    $validBad = { $script:steps.Add('validate'); $false }
+
+    # 成功：停 → 启 → 就绪，返回版本，不碰快照
+    $script:readyQueue.Enqueue('v1.19')
+    $v = Invoke-ApplyTransition 'Running' $true $stop $start $ready $restore $validOk
+    Assert-Equal $v 'v1.19'
+    Assert-Equal ($script:steps -join ',') 'stop,start,ready'
+
+    # 超时且原来在运行：退回、校验、重新启动
+    $script:steps.Clear(); $script:readyQueue.Clear()
+    $script:readyQueue.Enqueue($null); $script:readyQueue.Enqueue('v-old')
+    $msg = ''
+    try { Invoke-ApplyTransition 'Running' $true $stop $start $ready $restore $validOk; throw 'should have thrown' } catch { $msg = $_.Exception.Message }
+    Assert-True ($msg -like '*已自动退回*已恢复运行*') "timeout message: $msg"
+    Assert-Equal ($script:steps -join ',') 'stop,start,ready,stop,restore,validate,start,ready'
+
+    # 启动抛错且原来是停止的：退回、校验，保持停止，不再启动
+    $script:steps.Clear(); $script:readyQueue.Clear()
+    try { Invoke-ApplyTransition 'Stopped' $true $stop $failStart $ready $restore $validOk; throw 'should have thrown' } catch { $msg = $_.Exception.Message }
+    Assert-True ($msg -like 'boom*已自动退回*保持原来的停止状态*') "start failure message: $msg"
+    Assert-Equal ($script:steps -join ',') 'stop,start,stop,restore,validate'
+
+    # 退回的配置校验不过：不再启动，提示 rescue
+    $script:steps.Clear(); $script:readyQueue.Clear(); $script:readyQueue.Enqueue($null)
+    try { Invoke-ApplyTransition 'Running' $true $stop $start $ready $restore $validBad; throw 'should have thrown' } catch { $msg = $_.Exception.Message }
+    Assert-True ($msg -like '*自动退回也失败*rescue.cmd*') "bad restore message: $msg"
+    Assert-Equal ($script:steps -join ',') 'stop,start,ready,stop,restore,validate'
+
+    # 没有快照（第一次应用）：照旧报错并提示 rescue，不尝试退回
+    $script:steps.Clear(); $script:readyQueue.Clear(); $script:readyQueue.Enqueue($null)
+    try { Invoke-ApplyTransition 'Running' $false $stop $start $ready $restore $validOk; throw 'should have thrown' } catch { $msg = $_.Exception.Message }
+    Assert-True ($msg -like '*没有可退回的版本*rescue.cmd*') "no snapshot message: $msg"
+    Assert-Equal ($script:steps -join ',') 'stop,start,ready'
+
+    # 服务正在启动或停止：什么都不做
+    $script:steps.Clear()
+    Assert-Throws { Invoke-ApplyTransition 'StartPending' $true $stop $start $ready $restore $validOk } 'pending state must refuse'
+    Assert-Equal $script:steps.Count 0 'pending state must not touch the service'
+}
+
 Invoke-Test 'Compare-KitVersion, Format-WindowsArgument, Resolve-TeredoRevertState, Get-AnsiEncoding, Test-UpdateRootFileAllowed, ConvertFrom-Utf8Bytes' {
     Assert-Equal (Compare-KitVersion '1.1.0' '1.1.1') -1
     Assert-Equal (Compare-KitVersion '1.1.1' '1.1.1') 0
