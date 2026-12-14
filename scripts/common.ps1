@@ -619,6 +619,37 @@ function Protect-PrivateRuntime {
     }
 }
 
+function Get-ShareableConfig([string]$Text) {
+    # 给别人排查问题用的摘要：只输出白名单里、并且取值合法的几项，未知的值一律不回显，
+    # 所以订阅地址、节点、密钥、服务器地址都不可能出现在结果里。
+    $out = New-Object System.Collections.Generic.List[string]
+    $out.Add('# mihomo-kit 配置摘要（只用于排查，不是可运行的配置，不含订阅、节点和密钥）')
+    $ver = Get-KitVersion
+    if ($ver -match '^\d+(\.\d+){1,3}$') { $out.Add("kit-version: $ver") }
+    $rules = [ordered]@{
+        'mixed-port'     = 'port'
+        'allow-lan'      = 'bool'
+        'ipv6'           = 'bool'
+        'unified-delay'  = 'bool'
+        'tcp-concurrent' = 'bool'
+        'mode'           = 'rule|global|direct'
+        'log-level'      = 'silent|error|warning|info|debug'
+    }
+    foreach ($key in $rules.Keys) {
+        $m = [regex]::Match($Text, ('(?m)^' + [regex]::Escape($key) + ':[ \t]*"?([A-Za-z0-9]+)"?[ \t]*(?:#[^\r\n]*)?\r?$'))
+        if (-not $m.Success) { continue }
+        $v = $m.Groups[1].Value
+        $kind = $rules[$key]
+        if ($kind -eq 'port') {
+            $port = 0
+            if ([int]::TryParse($v, [ref]$port) -and $port -ge 1 -and $port -le 65535) { $out.Add("${key}: $port") }
+        } elseif ($kind -eq 'bool') {
+            if ($v -cin @('true', 'false')) { $out.Add("${key}: $v") }
+        } elseif ($v -cin ($kind -split '\|')) { $out.Add("${key}: $v") }
+    }
+    return ,$out.ToArray()
+}
+
 function Get-ConfigText {
     # 还没生成 config.yaml 时只读模板（不写文件），例如 prepare 之前运行 doctor
     $src = if (Test-Path -LiteralPath $ConfigFile -PathType Leaf) { $ConfigFile } else { Join-Path $ConfDir 'config.template.yaml' }

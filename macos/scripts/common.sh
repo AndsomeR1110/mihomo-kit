@@ -197,6 +197,35 @@ protect_private_runtime() {
 # 还没生成 config.yaml 时只读模板，不写文件
 config_source() { if [ -f "$CONFIG_FILE" ]; then echo "$CONFIG_FILE"; else echo "$CONF_DIR/config.template.yaml"; fi; }
 
+# 给别人排查问题用的配置摘要：只输出白名单里、并且取值合法的几项，未知的值一律不回显，
+# 所以订阅地址、节点、密钥、服务器地址都不可能出现在结果里。与 Windows 的 Get-ShareableConfig 对应。
+shareable_config() {
+    local ver=''
+    echo '# mihomo-kit 配置摘要（只用于排查，不是可运行的配置，不含订阅、节点和密钥）'
+    [ -f "$ROOT/VERSION" ] && ver="$(head -n 1 "$ROOT/VERSION" | tr -d '\r[:space:]')"
+    if printf '%s\n' "$ver" | grep -Eq '^[0-9]+(\.[0-9]+){1,3}$'; then echo "kit-version: $ver"; fi
+    [ -f "$1" ] || return 0
+    awk '
+    BEGIN {
+        kind["mixed-port"] = "port"; kind["allow-lan"] = "bool"; kind["ipv6"] = "bool"
+        kind["unified-delay"] = "bool"; kind["tcp-concurrent"] = "bool"
+        kind["mode"] = "|rule|global|direct|"; kind["log-level"] = "|silent|error|warning|info|debug|"
+        n = split("mixed-port allow-lan ipv6 unified-delay tcp-concurrent mode log-level", order, " ")
+    }
+    { sub(/\r$/, ""); sub(/[ \t]+#.*$/, ""); sub(/[ \t]+$/, "") }
+    /^[a-z0-9-]+:[ \t]*"?[A-Za-z0-9]+"?$/ {
+        i = index($0, ":"); k = substr($0, 1, i - 1); v = substr($0, i + 1)
+        sub(/^[ \t]*/, "", v); gsub(/"/, "", v)
+        if (!(k in kind) || (k in val)) next
+        t = kind[k]
+        if (t == "port") { if (v ~ /^[0-9]+$/ && v + 0 >= 1 && v + 0 <= 65535) val[k] = v + 0 }
+        else if (t == "bool") { if (v == "true" || v == "false") val[k] = v }
+        else if (index(t, "|" v "|") > 0) val[k] = v
+    }
+    END { for (j = 1; j <= n; j++) if (order[j] in val) print order[j] ": " val[order[j]] }
+    ' "$1"
+}
+
 config_value() {
     local line v
     line="$(grep -m 1 "^$1:" "$(config_source)" 2>/dev/null)"

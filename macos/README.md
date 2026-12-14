@@ -31,6 +31,7 @@ Windows 版的 Mac 移植：mihomo 独立内核以 **launchd 系统守护进程*
 | 文件 | 作用 | 要密码 |
 | --- | --- | --- |
 | `status.command` | 守护进程状态、内存、当前出口、节点延迟、出口实测、最近日志 | 否 |
+| `export-config.command` | 显示配置摘要（端口、开关等白名单项），不含订阅、节点和密钥，可以直接复制给别人 | 否 |
 | `panel.command` | 打开面板（自动带密钥，免登录） | 否 |
 | `logs.command` | 实时看内核日志（Ctrl+C 退出） | 否 |
 | `start.command` / `stop.command` / `restart.command` | 启动 / 停止 / 重启内核 | 是 |

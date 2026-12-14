@@ -638,6 +638,25 @@ Invoke-Test 'Invoke-ApplyTransition rolls back on start failure or timeout and r
     Assert-Equal $script:steps.Count 0 'pending state must not touch the service'
 }
 
+Invoke-Test 'Get-ShareableConfig prints only allow-listed keys with valid values and never secrets or servers' {
+    $cfg = @(
+        'mixed-port: 7890', 'allow-lan: "false"', 'ipv6: true', 'mode: rule # comment', 'log-level: verbose',
+        'secret: "S3CRET-TOKEN"', 'secret: S3CRETTOKEN', 'external-controller: 10.9.8.7:9097',
+        'proxy-providers:', '  sub:', '    url: "https://sub.invalid/x?token=SUB-TOKEN"',
+        'mixed-port: 1111', 'tcp-concurrent: yes'
+    ) -join "`r`n"
+    $out = (Get-ShareableConfig $cfg) -join "`n"
+    foreach ($want in @('mixed-port: 7890', 'allow-lan: false', 'ipv6: true', 'mode: rule')) {
+        Assert-True ($out -match ('(?m)^' + [regex]::Escape($want) + '$')) "summary should contain '$want': $out"
+    }
+    foreach ($bad in @('S3CRET', 'SUB-TOKEN', 'sub.invalid', '10.9.8.7', 'secret', 'url', 'verbose', '1111', 'tcp-concurrent')) {
+        Assert-True (-not $out.Contains($bad)) "summary must not contain '$bad': $out"
+    }
+    $tpl = (Get-ShareableConfig ([IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.template.yaml'), [Text.Encoding]::UTF8))) -join "`n"
+    Assert-True ($tpl -match '(?m)^mixed-port: \d+$') "template summary should include mixed-port: $tpl"
+    Assert-True (Test-Path -LiteralPath (Join-Path $RepoRoot 'export-config.cmd')) 'export-config.cmd launcher must exist'
+}
+
 Invoke-Test 'Compare-KitVersion, Format-WindowsArgument, Resolve-TeredoRevertState, Get-AnsiEncoding, Test-UpdateRootFileAllowed, ConvertFrom-Utf8Bytes' {
     Assert-Equal (Compare-KitVersion '1.1.0' '1.1.1') -1
     Assert-Equal (Compare-KitVersion '1.1.1' '1.1.1') 0

@@ -43,5 +43,26 @@ for n in "mihomo-windows-amd64-v$wver.zip" mihomo-windows-amd64.exe WinSW-x64.ex
         '[ -n "$want" ] && grep -qF "'"'"'$n'"'"'" scripts/common.ps1 && grep -F "'"'"'$n'"'"'" scripts/common.ps1 | grep -qF "$want"'
 done
 
+# 配置摘要只输出白名单项，密钥、订阅地址、服务器地址和非法取值都不能出现
+cat > "$T/cfg.yaml" <<'YAML'
+mixed-port: 7890
+allow-lan: "false"
+ipv6: true
+mode: rule # comment
+log-level: verbose
+secret: "S3CRET-TOKEN"
+secret: S3CRETTOKEN
+external-controller: 10.9.8.7:9097
+proxy-providers:
+  sub:
+    url: "https://sub.invalid/x?token=SUB-TOKEN"
+mixed-port: 1111
+tcp-concurrent: yes
+YAML
+summary="$(bash -c '. macos/scripts/common.sh; shareable_config "$1"' _ "$T/cfg.yaml")"
+check '配置摘要包含白名单里的合法项' 'printf "%s\n" "$summary" | grep -qx "mixed-port: 7890" && printf "%s\n" "$summary" | grep -qx "allow-lan: false" && printf "%s\n" "$summary" | grep -qx "ipv6: true" && printf "%s\n" "$summary" | grep -qx "mode: rule"'
+check '配置摘要不含密钥、订阅、服务器地址' '! printf "%s\n" "$summary" | grep -qE "S3CRET|SUB-TOKEN|sub\.invalid|10\.9\.8\.7|secret|url"'
+check '配置摘要丢掉非法取值和重复键' '! printf "%s\n" "$summary" | grep -qE "verbose|1111|tcp-concurrent"'
+
 echo "== shell contracts: $pass passed, $failn failed"
 [ "$failn" -eq 0 ]
