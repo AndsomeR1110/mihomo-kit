@@ -174,6 +174,7 @@ try {
             Write-Ok "config\private\$n.yaml 已存在"
         }
     }
+    if (Protect-PrivateRuntime) { Write-Ok 'config.yaml、private\ 与 backup\ 只允许本机系统、管理员和你访问' }
 
     Write-Title '结果'
     $ph = Get-Placeholders

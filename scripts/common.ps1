@@ -570,6 +570,55 @@ function Initialize-RuntimeConfig {
     return $true
 }
 
+# ---------- 私有文件权限 ----------
+# config.yaml（面板密钥、订阅地址）、private\（节点与订阅）、backup\（它们的副本）只给
+# SYSTEM（服务）、Administrators 和当前用户读写，去掉从上级目录继承来的「所有已登录用户可读」。
+# 用另一个管理员账号提权运行时，保留文件原所有者（解压套件的那个账户），不把他锁在外面。
+function Set-PrivateAcl([string]$Path, [switch]$Directory) {
+    $sidType = [Security.Principal.SecurityIdentifier]
+    $sids = New-Object System.Collections.Generic.List[string]
+    foreach ($s in @('S-1-5-18', 'S-1-5-32-544', [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)) {
+        if (-not $sids.Contains($s)) { $sids.Add($s) }
+    }
+    $owner = (Get-Acl -LiteralPath $Path -ErrorAction Stop).GetOwner($sidType)
+    if ($owner -and ($owner.Value -like 'S-1-5-21-*' -or $owner.Value -like 'S-1-12-1-*') -and -not $sids.Contains($owner.Value)) {
+        $sids.Add($owner.Value)
+    }
+    $acl = if ($Directory) { New-Object Security.AccessControl.DirectorySecurity } else { New-Object Security.AccessControl.FileSecurity }
+    $acl.SetAccessRuleProtection($true, $false)
+    $inherit = if ($Directory) { [Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit' } else { [Security.AccessControl.InheritanceFlags]::None }
+    foreach ($s in $sids) {
+        $sid = New-Object Security.Principal.SecurityIdentifier($s)
+        $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', $inherit, 'None', 'Allow')))
+    }
+    Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
+}
+
+# 收紧上面三处；目录里的链接（junction / 符号链接）不跟进去。
+# FAT32/exFAT/网络盘不支持权限时只提示，不影响使用。成功返回 $true。
+function Protect-PrivateRuntime {
+    try {
+        if (Test-Path -LiteralPath $ConfigFile -PathType Leaf) { Set-PrivateAcl $ConfigFile }
+        foreach ($d in @($PrivDir, $BackupDir)) {
+            if (-not (Test-Path -LiteralPath $d -PathType Container)) { continue }
+            $pending = New-Object System.Collections.Generic.Stack[string]
+            $pending.Push($d)
+            while ($pending.Count -gt 0) {
+                $dir = $pending.Pop()
+                Set-PrivateAcl $dir -Directory
+                foreach ($c in (Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop)) {
+                    if ($c.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+                    if ($c.PSIsContainer) { $pending.Push($c.FullName) } else { Set-PrivateAcl $c.FullName }
+                }
+            }
+        }
+        return $true
+    } catch {
+        Write-Warn2 ('没能收紧私有文件的访问权限：{0}（FAT32/exFAT 盘或网络盘不支持，不影响使用）' -f $_.Exception.Message)
+        return $false
+    }
+}
+
 function Get-ConfigText {
     # 还没生成 config.yaml 时只读模板（不写文件），例如 prepare 之前运行 doctor
     $src = if (Test-Path -LiteralPath $ConfigFile -PathType Leaf) { $ConfigFile } else { Join-Path $ConfDir 'config.template.yaml' }

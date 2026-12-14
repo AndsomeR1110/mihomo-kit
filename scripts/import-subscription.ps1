@@ -75,6 +75,7 @@ try {
             throw '配置校验未通过：链接可能拉不到节点或配置存在问题'
         }
         Write-Ok '配置校验通过'
+        [void](Protect-PrivateRuntime)
     }
     catch {
         if ($mutated) {

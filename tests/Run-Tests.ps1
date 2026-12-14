@@ -548,6 +548,47 @@ Invoke-Test 'Initialize-RuntimeConfig creates config.yaml from the template once
     }
 }
 
+Invoke-Test 'Protect-PrivateRuntime limits config.yaml, private and backup to SYSTEM/Administrators/current user and skips links' {
+    $tmp = Join-Path $env:TEMP ('mihomo-test-acl-' + [guid]::NewGuid().ToString('N'))
+    $outside = Join-Path $env:TEMP ('mihomo-test-acl-outside-' + [guid]::NewGuid().ToString('N'))
+    $savedConf = $ConfDir; $savedCfg = $ConfigFile; $savedPriv = $PrivDir; $savedBak = $BackupDir
+    try {
+        $ConfDir = Join-Path $tmp 'config'
+        $ConfigFile = Join-Path $ConfDir 'config.yaml'
+        $PrivDir = Join-Path $ConfDir 'private'
+        $BackupDir = Join-Path $tmp 'backup'
+        $nested = Join-Path $BackupDir 'history\20261214-000000\private'
+        New-Item -ItemType Directory -Path $PrivDir, $nested, $outside -Force | Out-Null
+        foreach ($f in @($ConfigFile, (Join-Path $PrivDir 'subscription.txt'), (Join-Path $nested 'nodes.yaml'), (Join-Path $outside 'keep.txt'))) {
+            [IO.File]::WriteAllText($f, 'x', (New-Object Text.UTF8Encoding($false)))
+        }
+        New-Item -ItemType Junction -Path (Join-Path $BackupDir 'link') -Target $outside | Out-Null
+
+        Assert-True (Protect-PrivateRuntime) 'Protect-PrivateRuntime should succeed on NTFS temp dir'
+
+        $sidType = [Security.Principal.SecurityIdentifier]
+        $allowed = @('S-1-5-18', 'S-1-5-32-544', [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+        $owner = (Get-Acl -LiteralPath $tmp).GetOwner($sidType).Value
+        if ($owner -like 'S-1-5-21-*' -or $owner -like 'S-1-12-1-*') { $allowed += $owner }
+        foreach ($p in @($ConfigFile, $PrivDir, (Join-Path $PrivDir 'subscription.txt'), $BackupDir, (Join-Path $nested 'nodes.yaml'))) {
+            $acl = Get-Acl -LiteralPath $p
+            Assert-True $acl.AreAccessRulesProtected "$p must not inherit parent permissions"
+            foreach ($r in $acl.GetAccessRules($true, $true, $sidType)) {
+                Assert-True ($allowed -contains $r.IdentityReference.Value) ("{0} grants access to {1}" -f $p, $r.IdentityReference.Value)
+            }
+        }
+        Assert-True (-not (Get-Acl -LiteralPath $outside).AreAccessRulesProtected) 'junction target outside the kit must stay untouched'
+        Assert-True (-not (Get-Acl -LiteralPath (Join-Path $outside 'keep.txt')).AreAccessRulesProtected) 'files behind a junction must stay untouched'
+        Assert-Equal ([IO.File]::ReadAllText($ConfigFile)) 'x' 'current user can still read config.yaml'
+    } finally {
+        $ConfDir = $savedConf; $ConfigFile = $savedCfg; $PrivDir = $savedPriv; $BackupDir = $savedBak
+        $link = Join-Path $tmp 'backup\link'
+        if (Test-Path -LiteralPath $link) { [IO.Directory]::Delete($link) }
+        Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item $outside -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 Invoke-Test 'Compare-KitVersion, Format-WindowsArgument, Resolve-TeredoRevertState, Get-AnsiEncoding, Test-UpdateRootFileAllowed, ConvertFrom-Utf8Bytes' {
     Assert-Equal (Compare-KitVersion '1.1.0' '1.1.1') -1
     Assert-Equal (Compare-KitVersion '1.1.1' '1.1.1') 0

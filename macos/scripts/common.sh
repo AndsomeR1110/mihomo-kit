@@ -179,6 +179,21 @@ initialize_runtime_config() {
     cp "$CONF_DIR/config.template.yaml" "$CONFIG_FILE" || die '无法生成 config/config.yaml'
     return 0
 }
+# config.yaml（面板密钥、订阅地址）、private/（节点与订阅）、backup/（它们的副本）只给所有者读写：
+# 目录 700、文件 600，去掉 ACL；不跟随符号链接。守护进程以 root 运行，不受影响。
+protect_private_runtime() {
+    local d
+    [ -f "$CONFIG_FILE" ] && [ ! -L "$CONFIG_FILE" ] && { chmod -N "$CONFIG_FILE" 2>/dev/null; chmod 600 "$CONFIG_FILE" || return 1; }
+    for d in "$PRIV_DIR" "$BACKUP_DIR"; do
+        [ -d "$d" ] && [ ! -L "$d" ] || continue
+        find "$d" -type d -exec chmod -N {} + 2>/dev/null
+        find "$d" -type f -exec chmod -N {} + 2>/dev/null
+        find "$d" -type d -exec chmod 700 {} + || return 1
+        find "$d" -type f -exec chmod 600 {} + || return 1
+    done
+    return 0
+}
+
 # 还没生成 config.yaml 时只读模板，不写文件
 config_source() { if [ -f "$CONFIG_FILE" ]; then echo "$CONFIG_FILE"; else echo "$CONF_DIR/config.template.yaml"; fi; }
 

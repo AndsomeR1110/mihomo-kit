@@ -137,6 +137,8 @@ for n in nodes infra-direct; do
         ok "config/private/$n.yaml 已存在"
     fi
 done
+if protect_private_runtime; then ok 'config.yaml、private/ 与 backup/ 只允许你本人（和系统）读写'
+else warn '没能收紧私有文件的权限（外置盘或网络盘可能不支持），不影响使用'; fi
 
 title '结果'
 ph="$(list_placeholders)"
