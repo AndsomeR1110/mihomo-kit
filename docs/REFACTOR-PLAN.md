@@ -55,7 +55,8 @@
 | --- | --- | --- |
 | 1 | 导入（Windows）：识别 / 归类、导入源、分组迁移、回滚；`update-panel`；测试 | 本 PR |
 | 2 | 托盘：节点子菜单、测速、导入与更新面板入口、外观细节 | 本 PR |
-| 3 | macOS：同样的导入脚本、`update-panel.command`、菜单栏节点切换 | 下一个 PR |
+| 3a | macOS：`import.command`（核心 `import-lib.js`，node 单元测试 + CI 真机跑）、`update-panel.command` | 本 PR |
+| 3b | macOS 菜单栏切节点（MihomoBar.swift） | 下一个 PR |
 | 4 | 精简：`common.ps1`（1700+ 行）按「输出 / 配置文本 / 服务 / 订阅导入」拆文件，删掉只为旧版兼容的分支 | 之后单独做，先有测试再拆 |
 
 第 4 步故意放最后：拆大文件本身不增加功能，却最容易引入回归，先把新功能和测试落稳再动。

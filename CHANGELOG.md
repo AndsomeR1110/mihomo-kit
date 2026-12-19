@@ -10,6 +10,7 @@
 - 新增：`update-panel.cmd` 把面板更新到 zashboard 最新版（之前装好后就一直是安装那天的版本），旧版留在 `backup\ui-previous`，`-Rollback` 换回；zashboard v3.30 起会自动连同源后端
 - 新增：托盘 v3.2——右键直接切节点（每个分组一行，展开是节点列表 + 延迟，点一下就切）、一键测速、子菜单与长列表滚动；「导入订阅 / 节点」「更新面板」入口；代理模式收进子菜单。需要重跑一次 `tray\build.ps1`
 - 改进：安装时 `config\private\links.txt` 也算节点来源，只有分享链接 / 机场订阅、没有自建 VPS 的也能一键装好
+- 新增（macOS）：`import.command`（读剪贴板或粘贴，规则与 Windows 版相同，核心用系统自带的 JavaScript for Automation 实现）、`update-panel.command`；安装时 `links.txt` / `subscriptions.txt` 也算节点来源；备份 / 回滚带上导入文件
 - 文档：`docs/REFACTOR-PLAN.md` 写明这轮重构的思路和后续步骤
 - 新增：**DNS 覆写**开关 `dns-override.cmd -State on|off`（macOS：`dns-override.command on|off`）——打开后所有域名都用境外 DoH 解析、查询经「美国组」隧道发出，并打开 `tun.strict-route`；关闭即回到出厂 DNS。两种方案在 `config/dns/on.yaml` / `off.yaml`，切换时检查不过就恢复原文件，内核起不来自动退回。老的 `config.yaml` 第一次切换时会自动补上管理标记。`update.cmd` 会补上缺少的方案文件
 - 新增：**代理模式热切换** `proxy-mode.cmd -Mode rule|global|direct`（macOS：`proxy-mode.command`），调内核接口立即生效，不需要管理员，并写回 `config.yaml` 重启后保持

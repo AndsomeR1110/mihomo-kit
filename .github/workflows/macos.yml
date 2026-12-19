@@ -4,9 +4,9 @@ name: macOS
 
 on:
   push:
-    paths: ['macos/**', 'config/**', '.github/**', 'scripts/trusted-assets.sha256', 'scripts/verify-asset.sh', 'tests/shell-contracts.sh']
+    paths: ['macos/**', 'config/**', '.github/**', 'scripts/trusted-assets.sha256', 'scripts/verify-asset.sh', 'tests/shell-contracts.sh', 'tests/import-lib.test.js']
   pull_request:
-    paths: ['macos/**', 'config/**', '.github/**', 'scripts/trusted-assets.sha256', 'scripts/verify-asset.sh', 'tests/shell-contracts.sh']
+    paths: ['macos/**', 'config/**', '.github/**', 'scripts/trusted-assets.sha256', 'scripts/verify-asset.sh', 'tests/shell-contracts.sh', 'tests/import-lib.test.js']
   workflow_dispatch:
 
 permissions:
@@ -24,6 +24,8 @@ jobs:
             macos/menubar/build.sh macos/menubar/*.command .github/ci/*.sh scripts/verify-asset.sh
       - name: 下载摘要清单与校验函数
         run: bash tests/shell-contracts.sh
+      - name: 导入核心（import-lib.js）单元测试
+        run: node tests/import-lib.test.js
       - name: bash 3.2 中文变量陷阱
         # macOS 自带 bash 3.2 会把紧跟在 $var 后面的中文字节当成变量名的一部分（输出乱码、值丢失），必须写成 ${var}
         run: |
@@ -59,6 +61,35 @@ jobs:
 
       - name: 导入源：真实内核能加载各类分享链接、base64 订阅和 Clash 节点配置，地区组按名字归类
         run: bash .github/ci/imported-providers-smoke.sh
+
+      - name: 导入脚本（JXA）：粘贴的链接写进导入源、通过内核校验；认不出的内容不改任何文件；可列出、可清空
+        run: |
+          set -x
+          cp config/config.yaml "$RUNNER_TEMP/cfg.bak"
+          cp -R config/private "$RUNNER_TEMP/priv.bak"
+          bash macos/scripts/import.sh --text 'vless://00000000-0000-4000-8000-000000000001@192.0.2.1:443?encryption=none&security=tls&sni=a.example.com&type=tcp#🇭🇰 香港 01 trojan://pw@192.0.2.2:443?sni=b.example.com#US-01' --yes --no-apply --no-pause | tee "$RUNNER_TEMP/import.out"
+          grep -qx '  links:' config/config.yaml
+          grep -q 'trojan://pw@192.0.2.2' config/private/links.txt
+          grep -q '分享链接 2 条' "$RUNNER_TEMP/import.out"
+          ! grep -q 'trojan://pw@' logs/scripts/import-*.log || exit 1
+          grep -qx '  - name: 全部节点            # 想用哪个点哪个（日本、新加坡等也在这里）' config/config.yaml
+          bash macos/scripts/import.sh --list --no-pause | grep -q '分享链接：2 条'
+          cp config/config.yaml "$RUNNER_TEMP/after.yaml"
+          if bash macos/scripts/import.sh --text 'nothing useful here' --yes --no-apply --no-pause; then exit 1; fi
+          cmp config/config.yaml "$RUNNER_TEMP/after.yaml"
+          bash macos/scripts/import.sh --clear --yes --no-apply --no-pause
+          ! grep -qx '  links:' config/config.yaml || exit 1
+          test ! -e config/private/links.txt
+          cp "$RUNNER_TEMP/cfg.bak" config/config.yaml
+          rm -rf config/private && cp -R "$RUNNER_TEMP/priv.bak" config/private
+
+      - name: 更新面板与退回
+        run: |
+          bash macos/scripts/update-panel.sh --no-pause
+          test -f config/ui/index.html
+          test -f backup/ui-previous/index.html
+          bash macos/scripts/update-panel.sh --rollback --no-pause
+          test -f config/ui/index.html
 
       - name: DNS 覆写两种方案都能通过内核校验（BSD awk + 真实内核）
         run: |
