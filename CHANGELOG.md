@@ -5,6 +5,12 @@
 
 ## 未发布
 
+- 新增：**导入节点**——`import-subscription.cmd` 改为弹窗粘贴，认得 `https://` 订阅、`clash://install-config?url=…` 等各家客户端的一键导入链接、`vless/vmess/trojan/ss/ssr/hysteria/hysteria2/tuic/anytls/socks5` 分享链接、base64 订阅内容和 Clash 节点配置，多条可以混在一起。分享链接交给内核自己解析（不再维护一份转换器），存在 `config\private\links.txt`；额外订阅在 `subscriptions.txt`；Clash 节点配置存成 `import-*.yaml`。都在 `config.yaml` 的 `proxy-providers` 下一对标记之间自动生成，备份 / 回滚一起带上；重启后报告每个来源加载了多少节点。只粘一条订阅时行为和以前一样（面板的一键导入文件不受影响）
+- 新增：分组「**全部节点**」（任意节点手选）与「**自动选择**」（按延迟自动挑），都加进「默认出口」；香港组 / 美国组改为包含所有节点来源，并按名字自动归类（`HK-` 前缀，或名字里有港 / Hong Kong / 🇭🇰，美国同理）。老的 `config.yaml` 第一次导入时自动升级（只改出厂写法）
+- 新增：`update-panel.cmd` 把面板更新到 zashboard 最新版（之前装好后就一直是安装那天的版本），旧版留在 `backup\ui-previous`，`-Rollback` 换回；zashboard v3.30 起会自动连同源后端
+- 新增：托盘 v3.2——右键直接切节点（每个分组一行，展开是节点列表 + 延迟，点一下就切）、一键测速、子菜单与长列表滚动；「导入订阅 / 节点」「更新面板」入口；代理模式收进子菜单。需要重跑一次 `tray\build.ps1`
+- 改进：安装时 `config\private\links.txt` 也算节点来源，只有分享链接 / 机场订阅、没有自建 VPS 的也能一键装好
+- 文档：`docs/REFACTOR-PLAN.md` 写明这轮重构的思路和后续步骤
 - 新增：**DNS 覆写**开关 `dns-override.cmd -State on|off`（macOS：`dns-override.command on|off`）——打开后所有域名都用境外 DoH 解析、查询经「美国组」隧道发出，并打开 `tun.strict-route`；关闭即回到出厂 DNS。两种方案在 `config/dns/on.yaml` / `off.yaml`，切换时检查不过就恢复原文件，内核起不来自动退回。老的 `config.yaml` 第一次切换时会自动补上管理标记。`update.cmd` 会补上缺少的方案文件
 - 新增：**代理模式热切换** `proxy-mode.cmd -Mode rule|global|direct`（macOS：`proxy-mode.command`），调内核接口立即生效，不需要管理员，并写回 `config.yaml` 重启后保持
 - 新增：托盘管家右键菜单可以切换代理模式、开关 DNS 覆写；`status` 显示当前 DNS 方案、运行中的模式与严格路由

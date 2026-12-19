@@ -134,7 +134,7 @@ Invoke-Test '.gitignore protects private secrets, subscription.txt, and doctor r
 
     $gitCmd = Get-Command 'git' -ErrorAction SilentlyContinue
     if ($gitCmd) {
-        foreach ($sample in @('config/private/subscription.txt', 'config/private/nodes.yaml', 'doctor-report-20261204-000000.txt', 'config/config.yaml')) {
+        foreach ($sample in @('config/private/subscription.txt', 'config/private/nodes.yaml', 'config/private/links.txt', 'config/private/subscriptions.txt', 'config/private/import-0a1b2c3d.yaml', 'config/private/sub-0a1b2c3d.cache', 'doctor-report-20261204-000000.txt', 'config/config.yaml')) {
             $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
             try {
                 $out = & git -C $RepoRoot check-ignore $sample 2>&1
@@ -274,8 +274,10 @@ Invoke-Test 'Get-SubscriptionNodeNamesFromText parses block/flow/JSON/nested pro
     Assert-True ($names -notcontains '香港组') 'Must not include proxy-groups names'
 }
 
-Invoke-Test 'Set-SubscriptionProviderInConfigText updates ONLY nodes provider, preserves LF/rule-providers, handles case-sensitive filters and multi-line use:' {
+Invoke-Test 'Set-SubscriptionProviderInConfigText updates ONLY nodes provider, preserves LF/rule-providers, and keeps region filters non-empty' {
     $origCfg = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.template.yaml'), [Text.Encoding]::UTF8)
+    $hkLine = '    filter: ' + (Format-YamlSingleQuoted $RegionGroups[0].Filter)
+    $usLine = '    filter: ' + (Format-YamlSingleQuoted $RegionGroups[1].Filter)
 
     # First import: file -> http
     $url1 = 'https://panel.example.com/u/firsttoken12345'
@@ -284,8 +286,9 @@ Invoke-Test 'Set-SubscriptionProviderInConfigText updates ONLY nodes provider, p
     Assert-Equal (([regex]::Matches($r1.Text, "`r`n")).Count) 0 'Must preserve LF line endings without introducing CRLF'
     Assert-True ($r1.Text.Contains('    url: "https://panel.example.com/u/firsttoken12345"')) 'nodes.url must be written'
     Assert-Equal (([regex]::Matches($r1.Text, 'https://raw\.githubusercontent\.com/MetaCubeX/meta-rules-dat/')).Count) 6 'All 6 rule-providers URLs must remain intact'
-    Assert-True ($r1.Text.Contains('    filter: "^HK-"')) 'HK filter kept'
-    Assert-True ($r1.Text.Contains('    filter: "^US-"')) 'US filter kept'
+    Assert-True ($r1.Text.Contains($hkLine)) 'HK filter kept'
+    Assert-True ($r1.Text.Contains($usLine)) 'US filter kept'
+    Assert-True ($r1.Text.Contains($ImportedBegin) -and $r1.Text.Contains($ImportedEnd)) 'imported-providers markers untouched'
 
     # Second import: http -> http with regex-special $ tokens, quotes, and backslashes
     $url2 = 'https://panel.example.com/sub?a=$1&b=$$&c=$&&d="q"&e=\x'
@@ -301,38 +304,37 @@ Invoke-Test 'Set-SubscriptionProviderInConfigText updates ONLY nodes provider, p
     $r3 = Set-SubscriptionProviderInConfigText -ConfigText $r2.Text -Url $url2 -NodeNames $null
     Assert-Equal $r3.Status 'already'
 
-    # Lowercase hk-/us- names DO NOT match case-sensitive Go regex ^HK-/^US- -> filters must be removed!
-    $rLower = Set-SubscriptionProviderInConfigText -ConfigText $r2.Text -Url $url2 -NodeNames @('hk-1', 'us-1')
-    Assert-Equal $rLower.Status 'updated'
-    Assert-True (-not $rLower.Text.Contains('    filter: "^HK-"')) 'Lowercase hk- must not keep case-sensitive ^HK- filter'
-    Assert-True (-not $rLower.Text.Contains('    filter: "^US-"')) 'Lowercase us- must not keep case-sensitive ^US- filter'
+    # 小写 hk-/us- 与机场命名都能归进去：filter 不动
+    $rLower = Set-SubscriptionProviderInConfigText -ConfigText $r2.Text -Url $url2 -NodeNames @('hk-1', '🇺🇸 美国 01')
+    Assert-Equal $rLower.Status 'already'
 
     # US-only subscription: drops HK filter (prevents empty 香港组 -> REJECT) while keeping US filter
     $rUsOnly = Set-SubscriptionProviderInConfigText -ConfigText $r2.Text -Url $url2 -NodeNames @('US-1', 'US-2')
     Assert-Equal $rUsOnly.Status 'updated'
-    Assert-True (-not $rUsOnly.Text.Contains('    filter: "^HK-"')) 'HK filter must be removed for US-only subscription'
-    Assert-True ($rUsOnly.Text.Contains('    filter: "^US-"')) 'US filter must stay for US-only subscription'
+    Assert-True (-not $rUsOnly.Text.Contains($hkLine)) 'HK filter must be removed for US-only subscription'
+    Assert-True ($rUsOnly.Text.Contains($usLine)) 'US filter must stay for US-only subscription'
     Assert-True (-not $rUsOnly.Text.Contains("`n`n`n")) 'Removing filter must not leave stray blank lines'
 
-    # Non-prefixed subscription: removes both filters cleanly
+    # Non-regional subscription: removes both filters cleanly
     $rGeneric = Set-SubscriptionProviderInConfigText -ConfigText $r2.Text -Url $url2 -NodeNames @('JP-1', 'SG-2')
     Assert-Equal $rGeneric.Status 'updated'
-    Assert-True (-not $rGeneric.Text.Contains('    filter: "^HK-"')) 'HK filter removed'
-    Assert-True (-not $rGeneric.Text.Contains('    filter: "^US-"')) 'US filter removed'
+    Assert-True (-not $rGeneric.Text.Contains($hkLine)) 'HK filter removed'
+    Assert-True (-not $rGeneric.Text.Contains($usLine)) 'US filter removed'
+    Assert-Equal $rGeneric.FilterRemovedGroups.Count 2
     Assert-True (-not $rGeneric.Text.Contains("`n`n`n")) 'Must not leave stray blank lines'
 
-    # Re-importing HK-/US- subscription restores both filters!
-    $rRestored = Set-SubscriptionProviderInConfigText -ConfigText $rGeneric.Text -Url $url2 -NodeNames @('HK-1', 'US-1')
+    # Re-importing a regional subscription restores both filters
+    $rRestored = Set-SubscriptionProviderInConfigText -ConfigText $rGeneric.Text -Url $url2 -NodeNames @('HK-1', '🇺🇸 United States 1')
     Assert-Equal $rRestored.Status 'updated'
-    Assert-True ($rRestored.Text.Contains('    filter: "^HK-"')) 'HK filter must be restored'
-    Assert-True ($rRestored.Text.Contains('    filter: "^US-"')) 'US filter must be restored'
+    Assert-True ($rRestored.Text.Contains($hkLine)) 'HK filter must be restored'
+    Assert-True ($rRestored.Text.Contains($usLine)) 'US filter must be restored'
     Assert-Equal $rRestored.FilterRestoredGroups.Count 2
 
     # Multi-line use: YAML sequence must NOT be split when restoring filter:
-    $multiUseCfg = $rGeneric.Text -replace '    use: \[nodes\]', "    use:`n      - nodes"
+    $multiUseCfg = $rGeneric.Text -replace '    include-all-providers: true', "    use:`n      - nodes"
     $rMulti = Set-SubscriptionProviderInConfigText -ConfigText $multiUseCfg -Url $url2 -NodeNames @('HK-1', 'US-1')
-    Assert-True ($rMulti.Text.Contains("    use:`n      - nodes`n    filter: `"^HK-`"")) 'HK filter must be inserted AFTER multi-line use: items'
-    Assert-True ($rMulti.Text.Contains("    use:`n      - nodes`n    filter: `"^US-`"")) 'US filter must be inserted AFTER multi-line use: items'
+    Assert-True ($rMulti.Text.Contains("    use:`n      - nodes`n$hkLine")) 'HK filter must be inserted AFTER multi-line use: items'
+    Assert-True ($rMulti.Text.Contains("    use:`n      - nodes`n$usLine")) 'US filter must be inserted AFTER multi-line use: items'
 
     # Multi-line URL rejected
     Assert-Throws { [void](Set-SubscriptionProviderInConfigText -ConfigText $origCfg -Url "https://a.com/1`nhttps://b.com/2") }
@@ -766,6 +768,174 @@ Invoke-Test 'Proxy mode text helpers only touch the top-level mode: line' {
     Assert-Throws { Set-ProxyModeInText $t 'bogus' } 'Unknown mode must be refused'
 }
 
+Invoke-Test 'ConvertFrom-ImportText sorts subscriptions, client import links, share links, base64, YAML and unsupported lines' {
+    $vmessJson = '{"v":"2","ps":"🇭🇰 香港 02","add":"192.0.2.2","port":"443","id":"00000000-0000-4000-8000-000000000002","aid":"0","net":"ws","type":"none","tls":"tls"}'
+    $vmess = 'vmess://' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($vmessJson))
+    $clash = 'clash://install-config?url=' + [Uri]::EscapeDataString('https://sub.example.com/api/v1/client/subscribe?token=abc&flag=clash') + '&name=Air'
+    $text = @(
+        '# 注释会被忽略',
+        'https://sub.example.com/link/AAA',
+        $clash,
+        'vless://00000000-0000-4000-8000-000000000001@192.0.2.1:443?security=reality&type=tcp#HK 01',
+        "trojan://pw@192.0.2.3:443#US-3  hysteria2://pw@192.0.2.4:443?sni=a.example.com#JP%2004",
+        $vmess,
+        'ss://YWVzLTI1Ni1nY206cGFzcw@192.0.2.5:8388#SS',
+        'tuic://uuid:pw@192.0.2.6:443#TUIC',
+        'wireguard://key@192.0.2.7:51820#WG',
+        'just some words',
+        'https://sub.example.com/link/AAA'
+    ) -join "`r`n"
+    $r = ConvertFrom-ImportText $text
+    Assert-Equal $r.Subscriptions.Count 2 'two distinct subscriptions (duplicate dropped)'
+    Assert-Equal $r.Subscriptions[1] 'https://sub.example.com/api/v1/client/subscribe?token=abc&flag=clash' 'clash:// url decoded'
+    Assert-Equal $r.Links.Count 6 'six share links'
+    Assert-True ($r.Links -contains 'vless://00000000-0000-4000-8000-000000000001@192.0.2.1:443?security=reality&type=tcp#HK%2001') 'space inside the name is encoded'
+    Assert-True ($r.Links -contains 'trojan://pw@192.0.2.3:443#US-3') 'two links on one line are split'
+    Assert-Equal $r.Unsupported.Count 1 'wireguard is reported as unsupported'
+    Assert-Equal $r.Unknown.Count 1 'plain words are unknown'
+    Assert-Equal $r.Yaml.Count 0
+
+    # base64 订阅内容整段：解开再认
+    $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("vless://u@192.0.2.1:443#A`ntrojan://p@192.0.2.2:443#B`n"))
+    $rb = ConvertFrom-ImportText ($b64.Substring(0, 30) + "`r`n" + $b64.Substring(30))
+    Assert-Equal $rb.Links.Count 2 'base64 content is decoded (line-wrapped too)'
+
+    # Clash YAML
+    $ry = ConvertFrom-ImportText "proxies:`n  - {name: WG-1, type: wireguard, server: 192.0.2.9, port: 51820}`n"
+    Assert-Equal $ry.Yaml.Count 1
+    Assert-Equal $ry.Links.Count 0
+
+    # Shadowrocket sub:// 与 mihomo:// 也算订阅
+    $rs = ConvertFrom-ImportText ('sub://' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('https://s.example.com/x')) + '#n' + "`n" +
+                                  'mihomo://install-config?url=https%3A%2F%2Fm.example.com%2Fy')
+    Assert-Equal ($rs.Subscriptions -join ',') 'https://s.example.com/x,https://m.example.com/y'
+
+    # 只有不认识的内容
+    $rn = ConvertFrom-ImportText 'hello world'
+    Assert-Equal ($rn.Subscriptions.Count + $rn.Links.Count + $rn.Yaml.Count) 0
+    Assert-Equal (ConvertFrom-ImportText '').Links.Count 0
+}
+
+Invoke-Test 'Get-ShareLinkName reads fragment, vmess ps and ssr remarks; Get-NodeNamesFromSubscriptionContent handles YAML and base64' {
+    Assert-Equal (Get-ShareLinkName 'trojan://p@h:1#%F0%9F%87%AD%F0%9F%87%B0%20HK%2001') '🇭🇰 HK 01'
+    $vm = 'vmess://' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('{"ps":"美国 01","add":"h"}'))
+    Assert-Equal (Get-ShareLinkName $vm) '美国 01'
+    $remarks = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('香港 SSR')).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+    $ssrBody = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("192.0.2.1:443:origin:aes-256-cfb:plain:cGFzcw/?remarks=$remarks"))
+    Assert-Equal (Get-ShareLinkName ('ssr://' + $ssrBody)) '香港 SSR'
+    Assert-Equal (Get-ShareLinkName 'ss://abc@h:1') $null
+
+    $yamlNames = @(Get-NodeNamesFromSubscriptionContent "proxies:`n  - name: HK-1`n    type: ss`n")
+    Assert-Equal ($yamlNames -join ',') 'HK-1'
+    $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("vless://u@h:1#US%2001`nss://x@h:2#JP`n"))
+    Assert-Equal (@(Get-NodeNamesFromSubscriptionContent $b64) -join ',') 'US 01,JP'
+}
+
+Invoke-Test 'Region filters: template matches HK-/US- prefixes and common airport names, and not other regions' {
+    $tpl = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.template.yaml'), [Text.Encoding]::UTF8)
+    foreach ($rg in $RegionGroups) {
+        Assert-True ($tpl.Contains('    filter: ' + (Format-YamlSingleQuoted $rg.Filter))) "template filter for $($rg.Name) must equal `$RegionGroups"
+    }
+    $hk = $RegionGroups[0].Filter; $us = $RegionGroups[1].Filter
+    foreach ($n in @('HK-Reality', 'hk-1', '🇭🇰 香港 01', 'Hong Kong 02', 'HongKong-IEPL', '[HK] 03')) { Assert-True ([regex]::IsMatch($n, $hk)) "HK should match $n" }
+    foreach ($n in @('US-Reality', '🇺🇸 美国 01', '美國 02', 'United States', 'USA LA', 'US 01')) { Assert-True ([regex]::IsMatch($n, $us)) "US should match $n" }
+    foreach ($n in @('JP-1', '🇯🇵 日本', 'Singapore', 'HKG-cdn')) { Assert-True (-not [regex]::IsMatch($n, $hk)) "HK must not match $n" }
+    foreach ($n in @('JP-1', 'Australia', 'Russia', '南美 01')) { Assert-True (-not [regex]::IsMatch($n, $us)) "US must not match $n" }
+}
+
+Invoke-Test 'Update-ConfigLayoutInText migrates the old factory groups once and leaves customised groups alone' {
+    $tpl = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.template.yaml'), [Text.Encoding]::UTF8)
+    # 还原成 1.1.x 的出厂写法
+    $legacy = $tpl.Replace('    proxies: [香港组, 美国组, 全部节点, 自动选择, DIRECT]', '    proxies: [香港组, 美国组, DIRECT]')
+    $legacy = $legacy.Replace('    include-all-providers: true', '    use: [nodes]')
+    $legacy = $legacy.Replace('    filter: ' + (Format-YamlSingleQuoted $RegionGroups[0].Filter), '    filter: "^HK-"')
+    $legacy = $legacy.Replace('    filter: ' + (Format-YamlSingleQuoted $RegionGroups[1].Filter), '    filter: "^US-"')
+    $cut = $legacy.IndexOf('  - name: 全部节点'); $end = $legacy.IndexOf('# ---------- 规则集')
+    $legacy = $legacy.Substring(0, $cut).TrimEnd() + "`n`n" + $legacy.Substring($end)
+    Assert-True (-not $legacy.Contains('全部节点            #')) 'legacy text must not contain new groups'
+
+    $m = Update-ConfigLayoutInText $legacy
+    Assert-True ($m.Changes.Count -ge 5) ("expected several changes, got: " + ($m.Changes -join ' | '))
+    Assert-True ($m.Text.Contains('    proxies: [香港组, 美国组, 全部节点, 自动选择, DIRECT]')) '默认出口 gains the new groups before DIRECT'
+    Assert-Equal ([regex]::Matches($m.Text, '(?m)^  - name: 全部节点').Count) 1
+    Assert-Equal ([regex]::Matches($m.Text, '(?m)^  - name: 自动选择').Count) 1
+    Assert-Equal ([regex]::Matches($m.Text, '(?m)^    use: \[nodes\]').Count) 0 'use: [nodes] replaced'
+    Assert-True ($m.Text.Contains('    filter: ' + (Format-YamlSingleQuoted $RegionGroups[0].Filter))) 'HK filter upgraded'
+    Assert-True ($m.Text.IndexOf('  - name: 自动选择') -lt $m.Text.IndexOf('# ---------- 规则集')) 'new groups stay inside proxy-groups'
+    Assert-Equal (([regex]::Matches($m.Text, "`r`n")).Count) 0 'LF preserved'
+
+    $again = Update-ConfigLayoutInText $m.Text
+    Assert-Equal $again.Changes.Count 0 'second run changes nothing'
+    Assert-Equal $again.Text $m.Text
+
+    $fresh = Update-ConfigLayoutInText $tpl
+    Assert-Equal $fresh.Changes.Count 0 'template is already current'
+
+    $custom = $legacy.Replace("  - name: 香港组`n    type: select`n    use: [nodes]", "  - name: 香港组`n    type: select`n    use: [nodes, mine]")
+    $mc = Update-ConfigLayoutInText $custom
+    Assert-True ($mc.Text.Contains('    use: [nodes, mine]')) 'customised use: left untouched'
+    Assert-True (@($mc.Skipped | Where-Object { $_ -like '香港组*' }).Count -eq 1) 'skip is reported'
+
+    $crlf = Update-ConfigLayoutInText ($legacy -replace "`n", "`r`n")
+    Assert-Equal (([regex]::Matches($crlf.Text, "(?<!`r)`n")).Count) 0 'CRLF preserved'
+}
+
+Invoke-Test 'Set-ImportedProvidersInText renders providers between markers, adds markers to old configs, and is idempotent' {
+    $tpl = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.template.yaml'), [Text.Encoding]::UTF8)
+    $entries = @(
+        [pscustomobject]@{ Name = 'links'; Kind = 'file'; Path = './private/links.txt'; Url = $null; Count = 2 },
+        [pscustomobject]@{ Name = 'sub-0a1b2c3d'; Kind = 'http'; Path = './private/sub-0a1b2c3d.cache'; Url = 'https://s.example.com/x?a="b"'; Count = $null }
+    )
+    $t1 = Set-ImportedProvidersInText $tpl $entries
+    $block = $t1.Substring($t1.IndexOf($ImportedBegin), $t1.IndexOf($ImportedEnd) - $t1.IndexOf($ImportedBegin))
+    Assert-True ($block.Contains("`n  links:`n    type: file`n    path: ./private/links.txt`n")) 'links provider'
+    Assert-True ($block.Contains('    url: "https://s.example.com/x?a=\"b\""')) 'url escaped'
+    Assert-True ($t1.IndexOf($ImportedBegin) -lt $t1.IndexOf('# ---------- 出口分组')) 'block stays inside proxy-providers'
+    Assert-Equal (Set-ImportedProvidersInText $t1 $entries) $t1 'idempotent'
+    $t0 = Set-ImportedProvidersInText $t1 @()
+    Assert-Equal $t0 $tpl 'empty list restores the bare markers'
+
+    # 老配置没有标记：插在 nodes 段后面
+    $old = $tpl.Replace("$ImportedBegin`n", '').Replace("$ImportedEnd`n", '')
+    Assert-True (-not $old.Contains($ImportedBegin))
+    $t2 = Set-ImportedProvidersInText $old $entries
+    $iNodes = $t2.IndexOf('      lazy: false'); $iBegin = $t2.IndexOf($ImportedBegin); $iGroups = $t2.IndexOf('# ---------- 出口分组')
+    Assert-True ($iNodes -lt $iBegin -and $iBegin -lt $iGroups) 'markers inserted after the nodes provider'
+    Assert-Throws { Set-ImportedProvidersInText "mode: rule`n" $entries } 'no proxy-providers section -> error'
+}
+
+Invoke-Test 'Update-RegionFiltersInText keeps, upgrades, removes and restores only the factory filters' {
+    $tpl = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.template.yaml'), [Text.Encoding]::UTF8)
+    $hkLine = '    filter: ' + (Format-YamlSingleQuoted $RegionGroups[0].Filter)
+    $usLine = '    filter: ' + (Format-YamlSingleQuoted $RegionGroups[1].Filter)
+
+    $keep = Update-RegionFiltersInText $tpl @('🇭🇰 香港 01', '🇺🇸 美国 01')
+    Assert-True (-not $keep.Changed) 'airport names match the new filters'
+
+    $usOnly = Update-RegionFiltersInText $tpl @('US-1')
+    Assert-True (-not $usOnly.Text.Contains($hkLine)) 'HK filter removed when no HK node'
+    Assert-True ($usOnly.Text.Contains($usLine))
+    Assert-Equal ($usOnly.Removed -join ',') '香港组'
+    Assert-True (-not $usOnly.Text.Contains("`n`n`n")) 'no stray blank lines'
+
+    $back = Update-RegionFiltersInText $usOnly.Text @('HK-1', 'US-1')
+    Assert-True ($back.Text.Contains("    include-all-providers: true`n$hkLine`n")) 'HK filter restored right after include-all-providers'
+    Assert-Equal ($back.Restored -join ',') '香港组'
+
+    Assert-True (-not (Update-RegionFiltersInText $tpl @()).Changed) 'no names -> no change'
+
+    # 老写法 ^HK- 而节点叫「香港 01」：换成新写法而不是删掉
+    $legacy = $tpl.Replace($hkLine, '    filter: "^HK-"')
+    $up = Update-RegionFiltersInText $legacy @('香港 01', 'US-1')
+    Assert-True ($up.Text.Contains($hkLine)) 'legacy filter upgraded'
+    Assert-Equal ($up.Restored -join ',') '香港组'
+
+    # 用户自己写的 filter 不动
+    $custom = $tpl.Replace($hkLine, '    filter: "(?i)mine"')
+    Assert-True (-not (Update-RegionFiltersInText $custom @('US-1')).Text.Contains($hkLine))
+    Assert-True ((Update-RegionFiltersInText $custom @('US-1')).Text.Contains('    filter: "(?i)mine"')) 'custom filter kept'
+}
+
 # =====================================================================
 # 3. 隔离临时目录状态测试（订阅模式 / 快照回滚 / 快捷方式编码）
 # =====================================================================
@@ -938,6 +1108,7 @@ Invoke-Test 'import-subscription.ps1 guards missing mihomo.exe and atomically ro
         Copy-Item (Join-Path $RepoRoot 'panel.cmd') $tmp
         Copy-Item (Join-Path $RepoRoot 'scripts\common.ps1') $scriptsTmp
         Copy-Item (Join-Path $RepoRoot 'scripts\import-subscription.ps1') $scriptsTmp
+        Copy-Item (Join-Path $RepoRoot 'scripts\import-lib.ps1') $scriptsTmp
         Copy-Item (Join-Path $RepoRoot 'config\config.template.yaml') (Join-Path $confTmp 'config.yaml')
         Copy-Item (Join-Path $RepoRoot 'config\private\infra-direct.example.yaml') (Join-Path $privTmp 'infra-direct.yaml')
 
@@ -975,6 +1146,7 @@ Invoke-Test 'import-subscription.ps1 sanitizes transcript logs in logs\scripts\*
         Copy-Item (Join-Path $RepoRoot 'panel.cmd') $tmp
         Copy-Item (Join-Path $RepoRoot 'scripts\common.ps1') $scriptsTmp
         Copy-Item (Join-Path $RepoRoot 'scripts\import-subscription.ps1') $scriptsTmp
+        Copy-Item (Join-Path $RepoRoot 'scripts\import-lib.ps1') $scriptsTmp
         Copy-Item (Join-Path $RepoRoot 'config\config.template.yaml') (Join-Path $confTmp 'config.yaml')
         Copy-Item (Join-Path $RepoRoot 'config\private\infra-direct.example.yaml') (Join-Path $privTmp 'infra-direct.yaml')
 
@@ -991,6 +1163,111 @@ Invoke-Test 'import-subscription.ps1 sanitizes transcript logs in logs\scripts\*
             Assert-True (-not $logText.Contains($secretTok)) ("Transcript log $($lf.Name) leaked raw token '$secretTok':`n$logText")
             Assert-True ($logText.Contains('导入订阅')) "Transcript log $($lf.Name) should preserve UTF-8 Chinese output"
         }
+    } finally {
+        Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Invoke-Test 'Add-ImportedSources, provider entries, placeholder reset and snapshots cover imported files' {
+    $tmp = Join-Path $env:TEMP ('mihomo-test-imported-' + [guid]::NewGuid().ToString('N'))
+    $savedConf = $ConfDir; $savedPriv = $PrivDir; $savedSub = $SubscriptionFile; $savedCfg = $ConfigFile
+    try {
+        $ConfDir = Join-Path $tmp 'config'
+        $PrivDir = Join-Path $ConfDir 'private'
+        $ConfigFile = Join-Path $ConfDir 'config.yaml'
+        $SubscriptionFile = Join-Path $PrivDir 'subscription.txt'
+        New-Item -ItemType Directory -Path $PrivDir -Force | Out-Null
+        Copy-Item (Join-Path $RepoRoot 'config\config.template.yaml') $ConfigFile
+        Copy-Item (Join-Path $RepoRoot 'config\private\nodes.example.yaml') (Join-Path $PrivDir 'nodes.yaml')
+        Copy-Item (Join-Path $RepoRoot 'config\private\infra-direct.example.yaml') (Join-Path $PrivDir 'infra-direct.yaml')
+
+        $p1 = ConvertFrom-ImportText "vless://u@192.0.2.1:443#HK-1`nhttps://air.example.com/s?token=1`nhttps://main.example.com/m"
+        $a1 = Add-ImportedSources $p1 'https://main.example.com/m'
+        Assert-Equal $a1.Links 1; Assert-Equal $a1.Subscriptions 1
+        $a2 = Add-ImportedSources $p1 'https://main.example.com/m'
+        Assert-Equal ($a2.Links + $a2.Subscriptions) 0 'duplicates are skipped'
+        $a3 = Add-ImportedSources (ConvertFrom-ImportText "proxies:`n  - {name: WG-1, type: wireguard}") ''
+        Assert-Equal $a3.Yaml 1
+
+        $e = @(Get-ImportedProviderEntries)
+        Assert-Equal (($e | ForEach-Object { $_.Kind }) -join ',') 'file,http,file'
+        Assert-Equal $e[0].Name 'links'
+        Assert-True ($e[1].Name -match '^sub-[0-9a-f]{8}$')
+        Assert-True ($e[2].Name -match '^import-[0-9a-f]{8}$')
+        Assert-Equal @(Get-ImportedRelPaths).Count 3
+        Assert-True ((Get-ManagedFiles) -contains 'private\links.txt') 'managed files include imported sources'
+
+        # 示例文件换成空文件，原件存进备份目录
+        $reset = @(Reset-UnfilledPrivateFiles (Join-Path $tmp 'bak'))
+        Assert-Equal $reset.Count 2
+        Assert-Equal @(Get-Placeholders).Count 0 'no placeholders left'
+        Assert-True (Test-Path (Join-Path $tmp 'bak\nodes.yaml.unfilled'))
+        Assert-Equal @(Reset-UnfilledPrivateFiles (Join-Path $tmp 'bak')).Count 0 'second run does nothing'
+
+        $sync = Sync-ImportedConfigText ([IO.File]::ReadAllText($ConfigFile, [Text.Encoding]::UTF8)) @('HK-1', 'WG-1')
+        Assert-True ($sync.Text.Contains("  links:`n    type: file`n    path: ./private/links.txt")) 'links provider rendered'
+        Assert-True (-not $sync.Text.Contains('    filter: ' + (Format-YamlSingleQuoted $RegionGroups[1].Filter))) 'no US node -> US filter dropped'
+        Write-ConfigTextSafely $sync.Text
+
+        # 快照：保存 → 清空导入 → 还原，导入文件回来；还原到没有导入的快照，导入文件被删
+        $snap = Join-Path $tmp 'snap'
+        Save-Snapshot $snap
+        Assert-True (Test-Path (Join-Path $snap 'private\links.txt'))
+        Clear-ImportedSources
+        Assert-Equal @(Get-ImportedRelPaths).Count 0
+        Restore-Snapshot $snap
+        Assert-Equal @(Get-ImportedRelPaths).Count 3 'restore brings imported files back'
+
+        $snapEmpty = Join-Path $tmp 'snap-empty'
+        Clear-ImportedSources
+        Write-ConfigTextSafely (Set-ImportedProvidersInText ([IO.File]::ReadAllText($ConfigFile, [Text.Encoding]::UTF8)) @())
+        Save-Snapshot $snapEmpty
+        Restore-Snapshot $snap
+        Restore-Snapshot $snapEmpty
+        Assert-Equal @(Get-ImportedRelPaths).Count 0 'restoring a snapshot without imports removes them'
+    } finally {
+        $ConfDir = $savedConf; $PrivDir = $savedPriv; $SubscriptionFile = $savedSub; $ConfigFile = $savedCfg
+        Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Invoke-Test 'import-subscription.ps1 -Text with share links rolls back every file when validation fails, and -List works' {
+    $tmp = Join-Path $env:TEMP ('mihomo-test-importlinks-' + [guid]::NewGuid().ToString('N'))
+    try {
+        $scriptsTmp = Join-Path $tmp 'scripts'
+        $confTmp    = Join-Path $tmp 'config'
+        $privTmp    = Join-Path $confTmp 'private'
+        $binTmp     = Join-Path $tmp 'bin'
+        New-Item -ItemType Directory -Path $scriptsTmp, $privTmp, $binTmp -Force | Out-Null
+        Copy-Item (Join-Path $RepoRoot 'panel.cmd') $tmp
+        foreach ($n in 'common.ps1', 'import-lib.ps1', 'import-subscription.ps1') { Copy-Item (Join-Path $RepoRoot "scripts\$n") $scriptsTmp }
+        Copy-Item (Join-Path $RepoRoot 'config\config.template.yaml') (Join-Path $confTmp 'config.yaml')
+        Copy-Item (Join-Path $RepoRoot 'config\private\nodes.example.yaml') (Join-Path $privTmp 'nodes.yaml')
+        Copy-Item (Join-Path $RepoRoot 'config\private\infra-direct.example.yaml') (Join-Path $privTmp 'infra-direct.yaml')
+        [IO.File]::WriteAllText((Join-Path $binTmp 'mihomo.exe'), 'stub', (New-Object Text.UTF8Encoding($false)))
+
+        $before = @{}
+        foreach ($f in (Get-ChildItem -LiteralPath $confTmp -Recurse -File)) { $before[$f.FullName] = [IO.File]::ReadAllText($f.FullName) }
+        $psExe = if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh' } else { 'powershell.exe' }
+        $text = "vless://u@192.0.2.1:443#HK-1 trojan://SECRETPW123@192.0.2.2:443#US-1"
+        $r = Invoke-Native $psExe @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $scriptsTmp 'import-subscription.ps1'), '-Text', $text, '-Yes', '-NoRestart', '-NoPause')
+        $out = $r.Output -join "`n"
+        Assert-True ($r.ExitCode -ne 0) "stub kernel must fail validation:`n$out"
+        $logText = (Get-ChildItem -LiteralPath (Join-Path $tmp 'logs\scripts') -Filter '*.log' -File | ForEach-Object { [IO.File]::ReadAllText($_.FullName, [Text.Encoding]::UTF8) }) -join "`n"
+        Assert-True ($logText.Contains('分享链接：2 条')) "links were recognised:`n$logText"
+        Assert-True ($logText.Contains('已自动退回')) 'rollback reported'
+        Assert-True (-not $logText.Contains('SECRETPW123')) 'no secret in the transcript'
+        Assert-True (-not (Test-Path (Join-Path $privTmp 'links.txt'))) 'links.txt removed on rollback'
+        foreach ($k in $before.Keys) { Assert-Equal ([IO.File]::ReadAllText($k)) $before[$k] "$k restored byte-for-byte" }
+        Assert-True (-not $out.Contains('SECRETPW123')) 'no secret in console output'
+
+        $rl = Invoke-Native $psExe @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $scriptsTmp 'import-subscription.ps1'), '-List', '-NoPause')
+        Assert-Equal $rl.ExitCode 0 ("-List failed:`n" + ($rl.Output -join "`n"))
+
+        $rn = Invoke-Native $psExe @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $scriptsTmp 'import-subscription.ps1'), '-Text', 'nothing useful here', '-Yes', '-NoRestart', '-NoPause')
+        Assert-True ($rn.ExitCode -ne 0) 'unrecognised input fails'
+        $logText2 = (Get-ChildItem -LiteralPath (Join-Path $tmp 'logs\scripts') -Filter '*.log' -File | ForEach-Object { [IO.File]::ReadAllText($_.FullName, [Text.Encoding]::UTF8) }) -join "`n"
+        Assert-True ($logText2.Contains('没有认出可以导入的内容')) 'explains what is supported'
     } finally {
         Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -1177,6 +1454,23 @@ Invoke-Test 'tray/MihomoTray.cs compiles cleanly with .NET Framework csc.exe (an
             Assert-Equal (& $stateOf ((Set-DnsOverrideInText $tplText (Get-DnsSchemeBlock 'on') $true) -replace "`n", "`r`n")) 'on' 'Tray: CRLF on config is on'
             Assert-Equal (& $stateOf (Set-StrictRouteInText $tplText $true)) 'custom' 'Tray: mismatched strict-route is custom'
             Assert-Equal (& $stateOf "mode: rule`n") 'missing' 'Tray: no dns block'
+
+            # 托盘节点菜单：分组顺序跟 GLOBAL.all，只列 select 组；延迟取最近一次
+            Add-Type -AssemblyName System.Web.Extensions
+            $js = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+            $json = '{"proxies":{"GLOBAL":{"type":"Selector","now":"DIRECT","all":["默认出口","香港组","自动选择","全部节点"]},' +
+                    '"全部节点":{"type":"Selector","now":"HK-2","all":["HK-1","HK-2"]},"自动选择":{"type":"URLTest","now":"HK-1","all":["HK-1"]},' +
+                    '"香港组":{"type":"Selector","now":"HK-1","all":["HK-1","HK-2"]},"默认出口":{"type":"Selector","now":"香港组","all":["香港组","DIRECT"]},' +
+                    '"HK-1":{"type":"Vless","history":[{"delay":0},{"delay":123}]},"HK-2":{"type":"Vless","history":[{"delay":0}]}}}'
+            $snapType = $asm.GetType('MihomoTray.ProxySnapshot', $true)
+            $pa = New-Object object[] 1
+            $pa[0] = $js.DeserializeObject($json)
+            $snap = $snapType.GetMethod('Parse').Invoke($null, $pa)
+            Assert-Equal (($snapType.GetMethod('SelectableGroups').Invoke($snap, $null)) -join ',') '默认出口,香港组,全部节点' 'Tray: selectable groups in config order'
+            $da = New-Object object[] 1
+            $da[0] = 'HK-1'; Assert-Equal ($snapType.GetMethod('Delay').Invoke($snap, $da)) 123
+            $da[0] = 'HK-2'; Assert-Equal ($snapType.GetMethod('Delay').Invoke($snap, $da)) 0
+            $da[0] = 'nope'; Assert-Equal ($snapType.GetMethod('Delay').Invoke($snap, $da)) -1
 
             $invokeOne = {
                 param([type]$Type, [string]$MethodName, $Arg)

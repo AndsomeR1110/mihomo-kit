@@ -11,6 +11,7 @@
 - 分享者给你的节点凭据，二选一：
   - **订阅链接**（推荐）：把链接单独一行存为 `config\private\subscription.txt`（记事本新建、粘贴链接、保存即可）
   - 两个文件：`nodes.yaml` 和 `infra-direct.yaml` → 放进 `config\private\`
+  - 只有机场订阅或 `vless://`、`trojan://` 这类分享链接：一行一条存为 `config\private\links.txt`（或装好后用 `import-subscription.cmd` 粘贴导入，见下面「导入节点」）
   - 以上都是**凭据，别外传**
 - 电脑上已有的代理软件（Clash Verge 等）需先退出——两者不能同时用，安装器会检测
 
@@ -58,7 +59,8 @@ git clone https://github.com/AndsomeR1110/mihomo-kit C:\mihomo
 | `start.cmd` / `stop.cmd` / `restart.cmd` | 启动 / 停止 / 重启服务 | 是 |
 | `proxy-mode.cmd -Mode rule\|global\|direct` | **代理模式热切换**：规则分流 / 全部走默认出口 / 全部直连，立即生效，重启后保持（`-Mode get` 查看当前） | 否 |
 | `dns-override.cmd -State on\|off` | **DNS 覆写**（防 DNS 泄露）开关，见下面「DNS 覆写」；`-State get` 查看当前 | 是 |
-| `import-subscription.cmd` | **一键导入订阅**：粘贴订阅链接（或运行面板下载的导入文件），自动切换为在线订阅并生效 | 重启时是 |
+| `import-subscription.cmd` | **导入订阅 / 节点**：弹窗粘贴订阅链接、`clash://` 一键导入链接、各种分享链接、base64 订阅或 Clash 节点配置，可以多条混在一起，见下面「导入节点」 | 重启时是 |
+| `update-panel.cmd` | **更新面板**到 zashboard 最新版（旧版留在 `backup\ui-previous`，`-Rollback` 换回） | 否 |
 | `rescue.cmd` | **断网急救**：停服务、关残留系统代理、刷新 DNS、测直连 | 是 |
 
 ## 改配置
@@ -69,6 +71,24 @@ git clone https://github.com/AndsomeR1110/mihomo-kit C:\mihomo
 | `apply-config.cmd` | 检查 → 存档 → 重启 → 健康检查；起不来自动退回 | 是 |
 | `mark-good.cmd` | 把当前配置存为「已知可用」版本 | 否 |
 | `rollback.cmd` | 退回「已知可用」版本 | 是 |
+
+## 导入节点
+
+双击 `import-subscription.cmd`（或托盘右键「导入订阅 / 节点」），把下面任意内容粘贴进去，可以多条混在一起、一行一条，剪贴板里有链接会自动带上：
+
+| 粘贴的内容 | 怎么处理 |
+| --- | --- |
+| `https://…` 订阅链接（Clash 订阅、通用 base64 订阅都行） | 只有一条时和以前一样切换为在线订阅；已有订阅时会问「追加」还是「替换」 |
+| `clash://install-config?url=…`（也认 `clash-verge://`、`mihomo://`、`stash://`、`sing-box://`、Shadowrocket 的 `sub://` 等） | 取出里面的订阅地址，同上 |
+| `vless://` `vmess://` `trojan://` `ss://` `ssr://` `hysteria://` `hysteria2://`/`hy2://` `tuic://` `anytls://` `socks5://` 分享链接 | 存进 `config\private\links.txt`，由内核直接解析 |
+| 一整段 base64（「通用订阅」的内容） | 解开后按上面的规则处理 |
+| Clash 格式的节点（`proxies:` 开头，或 `- {name: …, type: …}`） | 存成 `config\private\import-xxxxxxxx.yaml`，WireGuard 等分享链接内核不认的节点用这种方式 |
+
+- 改动前整套备份到 `backup\history\import\`，校验不过自动退回；重启后会显示每个来源实际加载了多少节点
+- `import-subscription.cmd -List` 看现在导入了哪些；手动删了 `links.txt` 里的某行后跑 `-Refresh`；`-Clear` 删掉所有导入的链接和额外订阅（主订阅和 `nodes.yaml` 不动）
+- 节点按名字自动归组：`HK-` 开头或名字里有「港 / Hong Kong / 🇭🇰」的进**香港组**，美国同理；所有节点都在**全部节点**里，**自动选择**按延迟自动挑。「默认出口」里这几个都能选
+- 只用导入的节点、没有自建 VPS 时，`nodes.yaml` / `infra-direct.yaml` 如果还是没填的示例，会换成空文件（原件在备份里）
+- 老版本装的 `config.yaml` 第一次导入时会自动升级分组（只改认得出的出厂写法，你改过的保持原样并提示）
 
 ## DNS 覆写（防 DNS 泄露，可选）
 
@@ -94,8 +114,11 @@ git clone https://github.com/AndsomeR1110/mihomo-kit C:\mihomo
 - 免密入口：桌面快捷方式 或 `panel.cmd`
 - 手动填：后端 `http://127.0.0.1:9097`，密钥是 `config\config.yaml` 里的 `secret`
   （注意 zashboard 设置页默认预填 9090，**实际端口是 9097**，连不上先查这个）
-- 常用操作：切默认出口（香港组/美国组/直连）、看节点延迟、看每条连接走了哪个规则
+- 常用操作：切默认出口（香港组 / 美国组 / 全部节点 / 自动选择 / 直连）、看节点延迟、看每条连接走了哪个规则
 - 面板里的手动选择会被记住，重启不变；**美国组是 AI 专用的，一般不用动**
+- 只是切节点的话，托盘右键「节点」更快（见下面「托盘管家」）
+- **更新面板**：双击 `update-panel.cmd` 拉取 zashboard 最新版，刷新浏览器即可，不用重启内核；`-Rollback` 换回上一版。
+  zashboard v3.30 起在 `127.0.0.1:9097/ui` 打开会自动连同源后端，不再需要手填端口
 
 ## 系统调整（可选）
 
@@ -117,7 +140,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File <套件目录>\tray\build.ps
 - 用 Windows 自带的 csc 现场编译，无需装任何东西；开机随当前用户自启，内存占用约 85 MB
 - 运行中=彩色环，停止=灰色环；详细说明见 `tray\README.md`
 - 高 DPI（125%/150%/175%）下文字锐利，暗色菜单
-- 右键菜单里可以直接切换代理模式（规则 / 全局 / 直连，当前模式前打勾，不弹 UAC），以及开关「DNS 覆写」（会弹 UAC 并重启内核）
+- **右键直接切节点**：「节点」一节每个分组一行，右边是当前节点；悬停或点击展开节点列表，当前节点打勾、右边是延迟（绿 / 黄 / 红），点一下就切，不弹窗；列表里和菜单里都能一键测速；节点多时滚轮滚动
+- 「代理模式」子菜单切换规则 / 全局 / 直连（不弹 UAC），「DNS 覆写」开关（会弹 UAC 并重启内核）
+- 「导入订阅 / 节点」打开导入窗口；「更多」里有「更新面板」和「详细状态报告」
+- 托盘不随 `update.cmd` 更新，升级后重跑一次上面的 `build.ps1` 即可换成新版
 - 卸载：托盘右键「退出托盘」→ 删除 `tray\MihomoTray.exe`，再把启动文件夹里的 `mihomo 托盘管家.lnk` 删掉即可
 
 ## 卸载

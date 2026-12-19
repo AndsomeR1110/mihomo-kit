@@ -447,6 +447,7 @@ function Get-ManagedFiles {
     $f = @('config.yaml', 'private\infra-direct.yaml')
     if (Test-SubscriptionMode) { $f += 'private\subscription.txt' }
     else { $f += 'private\nodes.yaml' }
+    $f += @(Get-ImportedRelPaths)
     return $f
 }
 
@@ -556,6 +557,44 @@ function Invoke-Native {
         $ErrorActionPreference = $old
     }
     return [pscustomobject]@{ ExitCode = $code; Output = @($out) }
+}
+
+# ---------- 下载（GitHub 直连 / gh-proxy 镜像自动切换） ----------
+$GhMirror  = 'https://gh-proxy.com/'
+$ZashboardUrl = 'https://github.com/Zephyruso/zashboard/releases/latest/download/dist.zip'
+
+# 指定 -Proxy 时优先直连，未指定时国内网络优先走 gh-proxy.com 镜像、失败回退直连；先下到 .part 再原子替换。
+# 给了 $Pin（trusted-assets 里的名字）时，SHA-256 不一致的下载直接丢弃，换下一个来源。
+function Get-RemoteFile([string]$Url, [string]$OutFile, [string]$Pin = '', [string]$Proxy = '', [int]$MaxTimeSec = 300) {
+    $urls = if ($Proxy) { @($Url, ($GhMirror + $Url)) } else { @(($GhMirror + $Url), $Url) }
+    $part = "$OutFile.part"
+    foreach ($u in $urls) {
+        if (Test-Path $part) { Remove-Item $part -Force -ErrorAction SilentlyContinue }
+        $a = @('-sSL', '--fail', '--retry', '1', '--connect-timeout', '8', '--max-time', "$MaxTimeSec",
+               '--speed-limit', '10240', '--speed-time', '30', '-o', $part)
+        if ($Proxy) { $a += @('-x', $Proxy) }
+        $a += $u
+        $r = Invoke-Native 'curl.exe' $a
+        if ($r.ExitCode -eq 0 -and (Test-Path $part) -and (Get-Item $part).Length -gt 0) {
+            if ($Pin -and -not (Test-TrustedAsset $part $Pin)) {
+                Write-Warn2 ("{0} 的 SHA-256 与固定摘要不一致，已丢弃：{1}" -f $Pin, ([uri]$u).Host)
+                Remove-Item $part -Force -ErrorAction SilentlyContinue
+                continue
+            }
+            Move-Item -Path $part -Destination $OutFile -Force
+            return $true
+        }
+        if (Test-Path $part) { Remove-Item $part -Force -ErrorAction SilentlyContinue }
+    }
+    return $false
+}
+
+# zashboard 发布包解压后的目录里，真正放 index.html 的那一层（dist\ 或根目录）；找不到返回 $null
+function Find-PanelDistDir([string]$ExtractDir) {
+    foreach ($c in @((Join-Path $ExtractDir 'dist'), $ExtractDir)) {
+        if (Test-Path -LiteralPath (Join-Path $c 'index.html') -PathType Leaf) { return $c }
+    }
+    return $null
 }
 
 # ---------- 读配置 ----------
@@ -1208,7 +1247,7 @@ function Get-SubscriptionNodeNamesFromText([string]$Text) {
 function Get-SubscriptionNodeNames([string]$Url, [int]$TimeoutSec = 25) {
     $r = Invoke-Native 'curl.exe' @('-sSL', '--fail', '-A', 'mihomo/1.19.32', '--max-time', "$TimeoutSec", $Url)
     if ($r.ExitCode -ne 0) { return $null }
-    return (Get-SubscriptionNodeNamesFromText ($r.Output -join "`n"))
+    return (Get-NodeNamesFromSubscriptionContent ($r.Output -join "`n"))
 }
 
 function Set-SubscriptionProviderInConfigText {
@@ -1302,84 +1341,21 @@ function Set-SubscriptionProviderInConfigText {
         throw 'config.yaml 的 proxy-providers.nodes 不是预期的 file/http 型，请手动检查后再试'
     }
 
-    # 2) 按订阅节点前缀动态维护 proxy-groups 中的香港组/美国组 filter（可移除，也可恢复）
-    $filterChanged = $false
-    $filterRemovedGroups = New-Object System.Collections.Generic.List[string]
-    $filterRestoredGroups = New-Object System.Collections.Generic.List[string]
-
-    if ($null -ne $NodeNames) {
-        $nameList = @($NodeNames | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-        if ($nameList.Count -gt 0) {
-            $hasHK = @($nameList | Where-Object { $_ -clike 'HK-*' }).Count -gt 0
-            $hasUS = @($nameList | Where-Object { $_ -clike 'US-*' }).Count -gt 0
-            $groupTargets = @(
-                @{ Name = '香港组'; Filter = '^HK-'; Want = $hasHK },
-                @{ Name = '美国组'; Filter = '^US-'; Want = $hasUS }
-            )
-
-            $pgStart = -1
-            for ($i = 0; $i -lt $lines.Count; $i++) {
-                if ($lines[$i] -match '^proxy-groups\s*:\s*(?:#.*)?$') { $pgStart = $i; break }
-            }
-            if ($pgStart -ge 0) {
-                foreach ($gt in $groupTargets) {
-                    $pgEnd = $lines.Count
-                    for ($i = $pgStart + 1; $i -lt $lines.Count; $i++) {
-                        if ($lines[$i] -match '^\S' -and -not $lines[$i].StartsWith('#')) { $pgEnd = $i; break }
-                    }
-
-                    $gStart = -1
-                    for ($i = $pgStart + 1; $i -lt $pgEnd; $i++) {
-                        if ($lines[$i] -match '^  -\s+name\s*:\s*(.+)$') {
-                            if ((ConvertFrom-YamlScalar $Matches[1]) -eq $gt.Name) { $gStart = $i; break }
-                        }
-                    }
-                    if ($gStart -lt 0) { continue }
-
-                    $gEnd = $pgEnd
-                    for ($i = $gStart + 1; $i -lt $pgEnd; $i++) {
-                        if ($lines[$i] -match '^  -\s+') { $gEnd = $i; break }
-                    }
-
-                    $filterIdx = -1; $existingFilter = ''
-                    $useIdx = -1
-                    for ($i = $gStart + 1; $i -lt $gEnd; $i++) {
-                        if ($lines[$i] -match '^    filter\s*:\s*(.+)$') {
-                            $filterIdx = $i
-                            $existingFilter = ConvertFrom-YamlScalar $Matches[1]
-                        } elseif ($lines[$i] -match '^    use\s*:\s*') {
-                            $useIdx = $i
-                        }
-                    }
-
-                    if ($gt.Want) {
-                        if ($filterIdx -lt 0) {
-                            if ($useIdx -ge 0) {
-                                $insertAt = $useIdx + 1
-                                while ($insertAt -lt $gEnd -and ($lines[$insertAt] -match '^\s{5,}\S' -or $lines[$insertAt] -match '^\s{4,}-\s')) {
-                                    $insertAt++
-                                }
-                            } else {
-                                $insertAt = $gStart + 1
-                            }
-                            $lines.Insert($insertAt, ('    filter: "{0}"' -f $gt.Filter))
-                            $filterChanged = $true
-                            $filterRestoredGroups.Add($gt.Name)
-                        }
-                    } else {
-                        if ($filterIdx -ge 0 -and $existingFilter -ceq $gt.Filter) {
-                            $lines.RemoveAt($filterIdx)
-                            $filterChanged = $true
-                            $filterRemovedGroups.Add($gt.Name)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     $resultText = ($lines -join $nl)
     if ($hadTrailingNewline) { $resultText += $nl }
+
+    # 2) 按节点名维护香港组 / 美国组的 filter（一个都匹配不上就去掉，免得整组为空；有了再补回）
+    $filterRemovedGroups = @()
+    $filterRestoredGroups = @()
+    $filterChanged = $false
+    if ($null -ne $NodeNames) {
+        $rf = Update-RegionFiltersInText $resultText @($NodeNames)
+        $resultText = $rf.Text
+        $filterChanged = $rf.Changed
+        $filterRemovedGroups = $rf.Removed
+        $filterRestoredGroups = $rf.Restored
+    }
+
     $status = if ($urlChanged -or $filterChanged) { 'updated' } else { 'already' }
     return [pscustomobject]@{
         Status               = $status
@@ -1412,10 +1388,10 @@ function Enable-SubscriptionProvider {
 
     $res = Set-SubscriptionProviderInConfigText -ConfigText $text -Url $url -NodeNames $names
     if ($res.FilterRemovedGroups.Count -gt 0) {
-        Write-Warn2 ("订阅节点缺少对应前缀，已取消以下分组的过滤（全部节点可用）：{0}" -f ($res.FilterRemovedGroups -join '、'))
+        Write-Warn2 ("订阅里没有这些地区的节点，已取消分组过滤（组里是全部节点）：{0}" -f ($res.FilterRemovedGroups -join '、'))
     }
     if ($res.FilterRestoredGroups.Count -gt 0) {
-        Write-Ok ("订阅节点包含 HK-/US- 前缀，已恢复分组过滤：{0}" -f ($res.FilterRestoredGroups -join '、'))
+        Write-Ok ("已按节点名自动归类：{0}" -f ($res.FilterRestoredGroups -join '、'))
     }
 
     if ($res.Status -eq 'already') { return 'already' }
@@ -1691,6 +1667,13 @@ function Save-Snapshot([string]$Dest) {
     $staleRel = if ($isSub) { 'private\nodes.yaml' } else { 'private\subscription.txt' }
     $stalePath = Join-Path $Dest $staleRel
     if (Test-Path $stalePath) { Remove-Item -Path $stalePath -Force -ErrorAction SilentlyContinue }
+    # 导入源每次按当前文件整套保存，删掉的不留在快照里
+    $destPriv = Join-Path $Dest 'private'
+    if (Test-Path $destPriv) {
+        Get-ChildItem -LiteralPath $destPriv -File -ErrorAction SilentlyContinue |
+            Where-Object { (Test-ImportedFileName $_.Name) } |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+    }
 
     foreach ($rel in (Get-ManagedFiles)) {
         $src = Join-Path $ConfDir $rel
@@ -1716,6 +1699,20 @@ function Restore-Snapshot([string]$Src) {
     if (-not $snapHasSub -and (Test-Path $SubscriptionFile)) {
         Remove-Item -Path $SubscriptionFile -Force -ErrorAction SilentlyContinue
     }
+    # 快照里的 config.yaml 带导入源标记时，导入源文件和快照保持一致（快照里没有的删掉）
+    $snapCfg = Join-Path $Src 'config.yaml'
+    if ((Test-Path $snapCfg) -and ([IO.File]::ReadAllText($snapCfg, [Text.Encoding]::UTF8)).Contains($ImportedBegin)) {
+        foreach ($rel in (Get-ImportedRelPaths)) {
+            if (-not (Test-Path (Join-Path $Src $rel))) { Remove-Item -LiteralPath (Join-Path $ConfDir $rel) -Force -ErrorAction SilentlyContinue }
+        }
+        $snapPriv = Join-Path $Src 'private'
+        if (Test-Path $snapPriv) {
+            foreach ($f in @(Get-ChildItem -LiteralPath $snapPriv -File -ErrorAction SilentlyContinue | Where-Object { (Test-ImportedFileName $_.Name) })) {
+                New-Item -ItemType Directory -Path $PrivDir -Force | Out-Null
+                Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $PrivDir $f.Name) -Force
+            }
+        }
+    }
 }
 
 # ---------- 日志 ----------
@@ -1731,3 +1728,6 @@ function Show-RecentLog([int]$Lines = 30) {
     Write-Info "日志文件：$($f.FullName)"
     Get-Content -Path $f.FullName -Tail $Lines -Encoding UTF8 | ForEach-Object { Write-Host ("    " + (Protect-LogLine $_)) }
 }
+
+# 导入节点（识别分享链接 / 订阅 / Clash 节点配置，维护 config.yaml 里的导入源）
+. "$PSScriptRoot\import-lib.ps1"

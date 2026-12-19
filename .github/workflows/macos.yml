@@ -57,6 +57,9 @@ jobs:
           bash .github/ci/fill-dummy-private.sh
           bash macos/scripts/test-config.sh --no-pause
 
+      - name: 导入源：真实内核能加载各类分享链接、base64 订阅和 Clash 节点配置，地区组按名字归类
+        run: bash .github/ci/imported-providers-smoke.sh
+
       - name: DNS 覆写两种方案都能通过内核校验（BSD awk + 真实内核）
         run: |
           bash tests/shell-contracts.sh
