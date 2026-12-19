@@ -4,7 +4,7 @@
 # 用法：proxy-mode.command rule|global|direct|get
 # shellcheck source=common.sh
 . "$(dirname "$0")/common.sh"
-MODE=get
+MODE='get'
 for a in "$@"; do
     case "$a" in
         rule|global|direct|get) MODE="$a" ;;

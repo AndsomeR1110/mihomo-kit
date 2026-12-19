@@ -8,7 +8,7 @@
 #   get 只查看；--no-restart 只改文件、不重启（都不需要管理员），之后运行 apply-config.command 生效
 # shellcheck source=common.sh
 . "$(dirname "$0")/common.sh"
-STATE=get
+STATE='get'
 NO_RESTART=0
 for a in "$@"; do
     case "$a" in
