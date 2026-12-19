@@ -259,7 +259,8 @@ function Get-ImportedProviderEntries {
         $n = [IO.Path]::GetFileNameWithoutExtension($f.Name)
         $entries.Add([pscustomobject]@{ Name = $n; Kind = 'file'; Path = "./private/$($f.Name)"; Url = $null; Count = $null })
     }
-    return @($entries)
+    # 不能写 @($entries)：Windows PowerShell 5.1 对 List[object] 做 @() 会报「Argument types do not match」
+    return $entries.ToArray()
 }
 
 function Format-ImportedProviderLines($Entries) {
