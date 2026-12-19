@@ -15,6 +15,8 @@ function Invoke-Test([string]$Name, [scriptblock]$Body) {
     } catch {
         $script:Failed++
         $msg = "{0}: {1}" -f $Name, $_.Exception.Message
+        $where = @(($_.ScriptStackTrace -split "`r?`n") | Where-Object { $_ -and $_ -notmatch 'Run-Tests\.ps1' } | Select-Object -First 3)
+        if ($where.Count -gt 0) { $msg += ' @ ' + ($where -join ' <- ') }
         $script:Failures.Add($msg)
         Write-Host ("  [FAIL] {0}" -f $msg) -ForegroundColor Red
     }

@@ -330,7 +330,11 @@ try {
     Write-Info ('想撤销：rollback.cmd，或从 backup\history\import\{0} 手动还原' -f (Split-Path -Leaf $histDir))
 }
 catch {
-    if ($_.Exception.Message -ne 'CANCEL-STOP') { Write-Fail (Protect-LogLine $_.Exception.Message) }
+    if ($_.Exception.Message -ne 'CANCEL-STOP') {
+        Write-Fail (Protect-LogLine $_.Exception.Message)
+        $where = @(($_.ScriptStackTrace -split "`r?`n") | Select-Object -First 3)
+        if ($where.Count -gt 0) { Write-Info ('位置：' + ($where -join ' <- ')) }
+    }
 }
 finally { Wait-Close -NoPause:$NoPause }
 exit $exitCode
