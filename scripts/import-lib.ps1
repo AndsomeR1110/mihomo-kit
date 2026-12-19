@@ -274,7 +274,7 @@ function Format-ImportedProviderLines($Entries) {
         $lines.Add("    path: $($e.Path)")
         $lines.Add("    health-check: $ImportHealthCheck")
     }
-    return ,$lines
+    return $lines.ToArray()
 }
 
 # 把导入源写进 config.yaml 的标记之间；老配置没有标记时补在 proxy-providers 段末尾
@@ -301,7 +301,9 @@ function Set-ImportedProvidersInText([string]$Text, $Entries) {
         $end = $last + 2
     }
     if ($end - $begin - 1 -gt 0) { $lines.RemoveRange($begin + 1, $end - $begin - 1) }
-    $lines.InsertRange($begin + 1, (Format-ImportedProviderLines $Entries))
+    # 逐行插入：PowerShell 5.1 把函数返回的 List 传给 InsertRange 会报「Argument types do not match」
+    $at = $begin + 1
+    foreach ($l in @(Format-ImportedProviderLines $Entries)) { $lines.Insert($at, [string]$l); $at++ }
     $out = Join-ConfigLines $lines.ToArray() $Text
     return $out
 }
@@ -380,10 +382,8 @@ function Update-ConfigLayoutInText([string]$Text) {
         if ($g.Found) { continue }
         $last = $g.SectionStart
         for ($i = $g.SectionStart + 1; $i -lt $g.SectionEnd; $i++) { if ($lines[$i].Trim().Length -gt 0 -and -not ($lines[$i] -match '^#')) { $last = $i } }
-        $block = New-Object System.Collections.Generic.List[string]
-        $block.Add('')
-        foreach ($b in $NewGroupBlocks[$name]) { $block.Add($b) }
-        $lines.InsertRange($last + 1, $block)
+        $at = $last + 1
+        foreach ($b in @('') + @($NewGroupBlocks[$name])) { $lines.Insert($at, [string]$b); $at++ }
         $changes.Add("新增分组「$name」")
     }
 

@@ -6,7 +6,9 @@ set -eu
 cd "$(dirname "$0")/../.."
 KIT=$PWD
 T="$(mktemp -d)"
-trap 'kill "${PID:-0}" 2>/dev/null || true; rm -rf "$T"' EXIT
+PID=''
+cleanup() { if [ -n "$PID" ]; then kill "$PID" 2>/dev/null || true; fi; rm -rf "$T"; }
+trap cleanup EXIT
 cp -R config/. "$T/"
 P="$T/private"
 
@@ -31,8 +33,10 @@ printf '# 没有自建 VPS\npayload: []\n' > "$P/infra-direct.yaml"
 printf '# 节点来自导入\nproxies: []\n' > "$P/nodes.yaml"
 
 hc='    health-check: { enable: true, url: https://www.gstatic.com/generate_204, interval: 600, timeout: 5000, lazy: true }'
-block="$(printf '  links:\n    type: file\n    path: ./private/links.txt\n%s\n  sub-0a1b2c3d:\n    type: file\n    path: ./private/sub-0a1b2c3d.cache\n%s\n  import-0a1b2c3d:\n    type: file\n    path: ./private/import-0a1b2c3d.yaml\n%s' "$hc" "$hc" "$hc")"
-awk -v block="$block" '{ print } /^  # >>> imported-providers >>>$/ { print block }' "$T/config.yaml" > "$T/c.yaml"
+printf '  links:\n    type: file\n    path: ./private/links.txt\n%s\n  sub-0a1b2c3d:\n    type: file\n    path: ./private/sub-0a1b2c3d.cache\n%s\n  import-0a1b2c3d:\n    type: file\n    path: ./private/import-0a1b2c3d.yaml\n%s\n' \
+    "$hc" "$hc" "$hc" > "$T/block.txt"
+# BSD awk 的 -v 不能带换行，用 sed 的 r 命令把整段插到开始标记后面
+sed -e "/^  # >>> imported-providers >>>\$/r $T/block.txt" "$T/config.yaml" > "$T/c.yaml"
 grep -q '^  links:$' "$T/c.yaml"
 sed -e 's/^mixed-port: .*/mixed-port: 17897/' -e 's/^external-controller: .*/external-controller: 127.0.0.1:19097/' \
     -e '/^tun:/,/^[^ ]/ s/^  enable: true/  enable: false/' "$T/c.yaml" > "$T/config.yaml"

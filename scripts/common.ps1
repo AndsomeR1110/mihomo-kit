@@ -241,6 +241,8 @@ function Protect-SecretUrl {
 
 function Protect-LogLine([string]$Line) {
     if ([string]::IsNullOrEmpty($Line)) { return $Line }
+    # 分享链接整条都是凭据（密码 / UUID / 密钥都在里面）：只留协议名
+    $Line = [regex]::Replace($Line, '(?i)\b(vless|vmess|trojan|ssr?|hysteria2?|hy2|tuic|anytls|mierus|wireguard|wg)://[^\s"''<>)\]]+', '$1://***')
     $out = [regex]::Replace($Line, '(?i)(?:https?|socks[45]h?)://[^\s"''<>)\]]+', {
         param($m)
         $raw = $m.Value
@@ -268,7 +270,7 @@ function Protect-LogLine([string]$Line) {
 
 function Protect-TranscriptLine([string]$Line) {
     if ([string]::IsNullOrEmpty($Line)) { return $Line }
-    $out = [regex]::Replace($Line, '(?i)((?:^|[\s"''&(;])-(?:url|proxy)(?:\s+|:\s*))(?:"((?:[^"\\]|\\.)*)"|''([^'']*)''|([^\s"''<>)\];]+))', {
+    $out = [regex]::Replace($Line, '(?i)((?:^|[\s"''&(;])-(?:url|proxy|text)(?:\s+|:\s*))(?:"((?:[^"\\]|\\.)*)"|''([^'']*)''|([^\s"''<>)\];]+))', {
         param($m)
         $prefix = $m.Groups[1].Value
         $quote = ''
@@ -280,7 +282,7 @@ function Protect-TranscriptLine([string]$Line) {
             if ($val -match '^-[A-Za-z]') { return $m.Value }
         }
         if ([string]::IsNullOrWhiteSpace($val)) { return $m.Value }
-        $masked = if ($val -match '(?i)^[a-z][a-z0-9+.-]*://') { Protect-SecretUrl $val -Strict } else { '***' }
+        $masked = if ($prefix -match '(?i)-text') { '***' } elseif ($val -match '(?i)^[a-z][a-z0-9+.-]*://') { Protect-SecretUrl $val -Strict } else { '***' }
         return ($prefix + $quote + $masked + $quote)
     })
     $out = [regex]::Replace($out, '(?i)(?:https?|socks[45]h?)://[^\s"''<>)\]]+', {

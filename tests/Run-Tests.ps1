@@ -824,6 +824,8 @@ Invoke-Test 'Get-ShareLinkName reads fragment, vmess ps and ssr remarks; Get-Nod
     $ssrBody = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("192.0.2.1:443:origin:aes-256-cfb:plain:cGFzcw/?remarks=$remarks"))
     Assert-Equal (Get-ShareLinkName ('ssr://' + $ssrBody)) '香港 SSR'
     Assert-Equal (Get-ShareLinkName 'ss://abc@h:1') $null
+    Assert-Equal (Protect-LogLine 'bad: trojan://pw@h:1#n and vmess://eyJ9 end') 'bad: trojan://*** and vmess://*** end'
+    Assert-True (-not (Protect-TranscriptLine 'Host Application: powershell.exe -File a.ps1 -Text "vless://u@h:1#A trojan://PW@h:2"').Contains('PW@')) 'transcript hides -Text'
 
     $yamlNames = @(Get-NodeNamesFromSubscriptionContent "proxies:`n  - name: HK-1`n    type: ss`n")
     Assert-Equal ($yamlNames -join ',') 'HK-1'
@@ -1069,6 +1071,7 @@ Invoke-Test 'make-panel-shortcut.ps1 writes ANSI .url with escaped secret and re
         $destTmp = Join-Path $tmp 'desktop'
         New-Item -ItemType Directory -Path $scriptsTmp, $confTmp, $destTmp -Force | Out-Null
         Copy-Item (Join-Path $RepoRoot 'scripts\common.ps1') $scriptsTmp
+        Copy-Item (Join-Path $RepoRoot 'scripts\import-lib.ps1') $scriptsTmp
         Copy-Item (Join-Path $RepoRoot 'scripts\make-panel-shortcut.ps1') $scriptsTmp
         Copy-Item (Join-Path $RepoRoot 'panel-icon.ico') $kitTmp
 
