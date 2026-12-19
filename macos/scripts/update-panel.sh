@@ -21,7 +21,7 @@ start_run_log update-panel
 UI_DIR="$CONF_DIR/ui"
 PREV_DIR="$BACKUP_DIR/ui-previous"
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"; finish_run' EXIT
+trap 'rc=$?; rm -rf "$TMP"; (exit "$rc"); finish_run' EXIT
 
 # 先把新目录放到 config 旁边（同一个盘，mv 是原子的），再换进去；换失败把旧的挪回去
 swap_in() {

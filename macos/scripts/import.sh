@@ -31,7 +31,7 @@ done
 start_run_log import
 
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"; finish_run' EXIT
+trap 'rc=$?; rm -rf "$TMP"; (exit "$rc"); finish_run' EXIT
 
 title '导入订阅 / 节点'
 if [ "$ACTION" = list ]; then
