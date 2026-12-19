@@ -1182,7 +1182,7 @@ Invoke-Test 'Add-ImportedSources, provider entries, placeholder reset and snapsh
         $ConfigFile = Join-Path $ConfDir 'config.yaml'
         $SubscriptionFile = Join-Path $PrivDir 'subscription.txt'
         New-Item -ItemType Directory -Path $PrivDir -Force | Out-Null
-        Copy-Item (Join-Path $RepoRoot 'config\config.template.yaml') $ConfigFile
+        [IO.File]::WriteAllText($ConfigFile, ([IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.template.yaml'), [Text.Encoding]::UTF8)).Replace('__API_SECRET__', 'testsecret'), (New-Object Text.UTF8Encoding($false)))
         Copy-Item (Join-Path $RepoRoot 'config\private\nodes.example.yaml') (Join-Path $PrivDir 'nodes.yaml')
         Copy-Item (Join-Path $RepoRoot 'config\private\infra-direct.example.yaml') (Join-Path $PrivDir 'infra-direct.yaml')
 
