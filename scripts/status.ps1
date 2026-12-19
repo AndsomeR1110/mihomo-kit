@@ -48,6 +48,26 @@ try {
         Write-Warn2 '内核未运行或 API 无响应（现在可能是直连状态）'
     }
 
+    Write-Title 'DNS 覆写 / 代理模式'
+    $di = $null
+    try {
+        $di = Get-DnsOverrideInfo
+        $line = 'DNS 覆写（config.yaml）：' + $DnsStateNames[$di.State]
+        if ($di.State -in @('custom', 'missing')) { Write-Warn2 ($line + '。运行 dns-override.cmd -State on 或 off 重新对齐') }
+        else { Write-Info $line }
+    } catch { Write-Warn2 $_.Exception.Message }
+    $rt = Get-RuntimeDnsState
+    if ($rt) {
+        $modeName = $ProxyModeNames[$rt.Mode]
+        if (-not $modeName) { $modeName = $rt.Mode }
+        Write-Info ("运行中：{0}　tun.strict-route = {1}" -f $modeName, $rt.StrictRoute.ToString().ToLowerInvariant())
+        if ($di -and $di.State -in @('on', 'off') -and $rt.StrictRoute -ne ($di.State -eq 'on')) {
+            Write-Warn2 '运行中的严格路由和 config.yaml 不一致：改完还没应用？运行 apply-config.cmd'
+        }
+    } else {
+        Write-Info ('代理模式（config.yaml）：' + $ProxyModeNames[(Get-ProxyModeFromText (Get-ConfigText))])
+    }
+
     Write-Title '出口实测（经系统路由，与真实应用一致）'
     $d = Invoke-Probe $ProbeDirect
     if ($d.Code -eq '200') { Write-Info ("国内直连：{0}" -f ($d.Body -replace '\s+', ' ')) }

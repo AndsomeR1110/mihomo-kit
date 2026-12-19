@@ -49,6 +49,27 @@ else
     warn '内核未运行或 API 无响应（现在可能是直连状态）'
 fi
 
+title 'DNS 覆写 / 代理模式'
+dstate=''
+if [ -f "$CONFIG_FILE" ]; then
+    dstate="$(dns_override_state "$CONFIG_FILE")"
+    case "$dstate" in
+        on|off) info "DNS 覆写（config.yaml）：$(dns_state_name "$dstate")" ;;
+        *) warn "DNS 覆写（config.yaml）：$(dns_state_name "$dstate")。运行 dns-override.command on 或 off 重新对齐" ;;
+    esac
+fi
+if runtime_dns_state; then
+    info "运行中：$(proxy_mode_name "$RT_MODE")　tun.strict-route = $RT_STRICT"
+    want=''
+    [ "$dstate" = on ] && want=true
+    [ "$dstate" = off ] && want=false
+    if [ -n "$want" ] && [ "$RT_STRICT" != "$want" ]; then
+        warn '运行中的严格路由和 config.yaml 不一致：改完还没应用？运行 apply-config.command'
+    fi
+else
+    info "代理模式（config.yaml）：$(proxy_mode_name "$(proxy_mode_from_file "$(config_source)")")"
+fi
+
 title '出口实测（经系统路由，与真实应用一致）'
 probe "$PROBE_DIRECT"
 if [ "$PROBE_CODE" = 200 ]; then info "国内直连：$(printf '%s' "$PROBE_BODY" | tr -s '[:space:]' ' ')"

@@ -5,6 +5,10 @@
 
 ## 未发布
 
+- 新增：**DNS 覆写**开关 `dns-override.cmd -State on|off`（macOS：`dns-override.command on|off`）——打开后所有域名都用境外 DoH 解析、查询经「美国组」隧道发出，并打开 `tun.strict-route`；关闭即回到出厂 DNS。两种方案在 `config/dns/on.yaml` / `off.yaml`，切换时检查不过就恢复原文件，内核起不来自动退回。老的 `config.yaml` 第一次切换时会自动补上管理标记。`update.cmd` 会补上缺少的方案文件
+- 新增：**代理模式热切换** `proxy-mode.cmd -Mode rule|global|direct`（macOS：`proxy-mode.command`），调内核接口立即生效，不需要管理员，并写回 `config.yaml` 重启后保持
+- 新增：托盘管家右键菜单可以切换代理模式、开关 DNS 覆写；`status` 显示当前 DNS 方案、运行中的模式与严格路由
+- 这两项功能移植自社区贡献的 PR #1（hlulu123），按当前版本的配置模板、自动退回和 macOS 版重写
 - 安全：下载内核与 WinSW（Windows）、内核（macOS）时校验固定的 SHA-256（`scripts/trusted-assets.sha256`），摘要不对的下载会被丢弃、换下一个来源；已有的 `mihomo.exe` 摘要不对只提示，不删除
 - 变更：仓库里只放 `config/config.template.yaml`，`config.yaml` 由 prepare / 导入订阅在第一次运行时生成，之后升级不会再覆盖你的配置。**用 git 安装的老用户**升级前先把 `config\config.yaml` 复制到别处，`git checkout -- config/config.yaml` 后再 `git pull`，最后把自己的文件复制回来；用 `update.cmd` 或离线包的用户不受影响
 - 安全：`config.yaml`、`config\private\`、`backup\` 只允许系统、管理员和你本人读写（macOS 为 600/700），不跟随链接

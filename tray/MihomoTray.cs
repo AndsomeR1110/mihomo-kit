@@ -8,6 +8,7 @@
 //   · 暗色主题、Win11 圆角 + 细边框 + 阴影；图标用 Segoe Fluent Icons 统一对齐
 //   · 状态行右侧显示当前出口节点（从 external-controller API 读取，secret 取自 .url）
 //   · 功能契约与 v2 一致：7 项菜单、双击开面板、气泡、免 UAC 启停（失败回退 UAC）
+// v3.1：代理模式热切换（规则 / 全局 / 直连，调 scripts\proxy-mode.ps1）与「DNS 覆写」开关（scripts\dns-override.ps1）
 
 using System;
 using System.Collections.Generic;
@@ -29,8 +30,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("mihomo 托盘管家")]
 [assembly: AssemblyProduct("mihomo 托盘管家")]
-[assembly: AssemblyVersion("3.0.0.0")]
-[assembly: AssemblyFileVersion("3.0.0.0")]
+[assembly: AssemblyVersion("3.1.0.0")]
+[assembly: AssemblyFileVersion("3.1.0.0")]
 
 namespace MihomoTray
 {
@@ -57,6 +58,9 @@ namespace MihomoTray
         public static readonly string IconOff = Path.Combine(RootDir, "panel-icon-off.ico");
         public static readonly string ConfigFile = Path.Combine(RootDir, @"config\config.yaml");
         public static readonly string StatusScript = Path.Combine(RootDir, @"scripts\status.ps1");
+        public static readonly string ProxyModeScript = Path.Combine(RootDir, @"scripts\proxy-mode.ps1");
+        public static readonly string DnsOverrideScript = Path.Combine(RootDir, @"scripts\dns-override.ps1");
+        public static readonly string DnsSchemeDir = Path.Combine(RootDir, @"config\dns");
 
         static string FindRoot()
         {
@@ -114,6 +118,7 @@ namespace MihomoTray
         readonly PopupMenu menu = new PopupMenu();
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
         readonly Row header, startRow, stopRow, restartRow, panelRow, reportRow, quitRow;
+        readonly Row ruleRow, globalRow, directRow, dnsRow;
 
         Icon iconOn, iconOff;
         ServiceState state = ServiceState.Unknown;
@@ -121,6 +126,8 @@ namespace MihomoTray
         bool busy;
         string busyText;
         string exitName;
+        string mode;     // 运行中的代理模式：rule / global / direct；内核没在运行时为 null
+        string dnsState; // DNS 覆写：on / off / custom / missing；读不到为 null
         DateTime exitAt = DateTime.MinValue;
         int fetching;
         bool cleaned;
@@ -135,10 +142,17 @@ namespace MihomoTray
             panelRow   = Row.Cmd("\uE774", "◈", "打开面板", "双击图标", OpenPanel);
             reportRow  = Row.Cmd("\uE946", "☰", "详细状态报告", null, OpenReport);
             quitRow    = Row.Cmd("\uE711", "✕", "退出托盘", "内核不受影响", ExitApp);
+            // 代理模式：当前模式前打勾（字形在 UpdateUi 里设置）
+            ruleRow    = Row.Cmd("", "", "规则模式", "按规则分流", delegate { SetMode("rule"); });
+            globalRow  = Row.Cmd("", "", "全局模式", "全走默认出口", delegate { SetMode("global"); });
+            directRow  = Row.Cmd("", "", "直连模式", "全部不走代理", delegate { SetMode("direct"); });
+            dnsRow     = Row.Cmd("\uE72E", "◆", "DNS 覆写（防泄露）", null, ToggleDns);
 
             menu.SetRows(new List<Row> {
                 header, Row.Separator(),
                 startRow, stopRow, restartRow, Row.Separator(),
+                ruleRow, globalRow, directRow, Row.Separator(),
+                dnsRow, Row.Separator(),
                 panelRow, reportRow, Row.Separator(),
                 quitRow
             });
@@ -181,7 +195,7 @@ namespace MihomoTray
                 if (stable != ServiceState.Unknown && stable != state) NotifyStable(state);
                 stable = state;
             }
-            if (state != ServiceState.Running) exitName = null;
+            if (state != ServiceState.Running) { exitName = null; mode = null; }
             exitAt = DateTime.MinValue; // 状态一变就尽快刷新出口
             UpdateUi();
         }
@@ -221,6 +235,13 @@ namespace MihomoTray
             stopRow.Enabled    = !busy && (running || starting);
             restartRow.Enabled = !busy && running;
 
+            bool canMode = !busy && running;
+            SetModeRow(ruleRow, "rule", canMode);
+            SetModeRow(globalRow, "global", canMode);
+            SetModeRow(directRow, "direct", canMode);
+            dnsRow.Hint = DnsHint(dnsState);
+            dnsRow.Enabled = !busy;
+
             Icon want = running ? iconOn : iconOff;
             if (want != null && tray.Icon != want) tray.Icon = want;
 
@@ -229,6 +250,37 @@ namespace MihomoTray
             tray.Text = Truncate(tip, 63);
 
             menu.Repaint();
+        }
+
+        void SetModeRow(Row r, string key, bool enabled)
+        {
+            bool current = enabled && mode == key;
+            r.Glyph = current ? "\uE73E" : "";
+            r.AltGlyph = current ? "✓" : "";
+            r.Enabled = enabled;
+        }
+
+        static string DnsHint(string s)
+        {
+            switch (s)
+            {
+                case "on":      return "已开启";
+                case "off":     return "已关闭";
+                case "custom":  return "自定义";
+                case "missing": return "缺少 dns 段";
+                default:        return "读不到配置";
+            }
+        }
+
+        static string ModeName(string m)
+        {
+            switch (m)
+            {
+                case "rule":   return "规则模式";
+                case "global": return "全局模式";
+                case "direct": return "直连模式";
+                default:       return m;
+            }
         }
 
         static string Truncate(string s, int max)
@@ -247,8 +299,9 @@ namespace MihomoTray
             ThreadPool.QueueUserWorkItem(delegate
             {
                 string name = null;
+                string liveMode = null;
                 bool ok = true;
-                try { name = MihomoApi.ResolveExit(); }
+                try { name = MihomoApi.ResolveExit(out liveMode); }
                 catch { ok = false; }
                 Post(delegate
                 {
@@ -256,7 +309,7 @@ namespace MihomoTray
                     if (!ok) { exitAt = DateTime.UtcNow.AddSeconds(3 - Config.ExitRefreshSec); return; } // 3 秒后重试
                     if (state != ServiceState.Running) return;
                     string display = MihomoApi.Friendly(name);
-                    if (display != exitName) { exitName = display; UpdateUi(); }
+                    if (display != exitName || liveMode != mode) { exitName = display; mode = liveMode; UpdateUi(); }
                 });
             });
         }
@@ -265,7 +318,9 @@ namespace MihomoTray
         void OnTrayMouseUp(object sender, MouseEventArgs e)
         {
             if (e.Button != MouseButtons.Right) return;
+            dnsState = DnsOverride.ReadState(); // 读的是本地小文件，很快
             Poll(); // 打开前同步一次，所见即所得
+            UpdateUi();
             menu.ShowAt(Cursor.Position);
             if (state == ServiceState.Running && (DateTime.UtcNow - exitAt).TotalSeconds > 3) RefreshExit();
         }
@@ -315,6 +370,67 @@ namespace MihomoTray
                     Poll();
                 });
             });
+        }
+
+        // 代理模式热切换：后台隐藏运行 proxy-mode.ps1（调 API 立即生效并写回 config.yaml），不需要管理员
+        void SetMode(string m)
+        {
+            if (busy || state != ServiceState.Running || m == mode) return;
+            if (m != "rule" && m != "global" && m != "direct") return;
+            if (!File.Exists(Config.ProxyModeScript))
+            {
+                Balloon("找不到脚本", Config.ProxyModeScript, ToolTipIcon.Warning);
+                return;
+            }
+            busy = true;
+            busyText = "切换模式…";
+            UpdateUi();
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string err = null;
+                try
+                {
+                    ProcessStartInfo psi = new ProcessStartInfo("powershell.exe",
+                        "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File " + ProcessArgs.Quote(Config.ProxyModeScript) +
+                        " -Mode " + m + " -NoPause");
+                    psi.UseShellExecute = false;
+                    psi.CreateNoWindow = true;
+                    psi.WorkingDirectory = Config.RootDir;
+                    using (Process p = Process.Start(psi))
+                    {
+                        if (!p.WaitForExit(20000)) { try { p.Kill(); } catch { } err = "切换超时"; }
+                        else if (p.ExitCode != 0) err = "内核没有接受切换，详见 logs\\scripts 里的 proxy-mode 记录";
+                    }
+                }
+                catch (Exception ex) { err = ex.Message; }
+
+                Post(delegate
+                {
+                    busy = false;
+                    busyText = null;
+                    if (err == null) { mode = m; Balloon("已切换为" + ModeName(m), "立即生效，重启后保持", ToolTipIcon.Info); }
+                    else Balloon("模式没有切换", err, ToolTipIcon.Warning);
+                    exitAt = DateTime.MinValue; // 出口可能跟着变
+                    UpdateUi();
+                    Poll();
+                });
+            });
+        }
+
+        // DNS 覆写要改配置并重启内核（需要管理员）：开一个窗口运行 dns-override.ps1，过程和结果都在窗口里
+        void ToggleDns()
+        {
+            if (busy) return;
+            if (!File.Exists(Config.DnsOverrideScript))
+            {
+                Balloon("找不到脚本", Config.DnsOverrideScript, ToolTipIcon.Warning);
+                return;
+            }
+            string target = dnsState == "on" ? "off" : dnsState == "off" ? "on" : "toggle";
+            Launch("powershell.exe",
+                "-NoProfile -ExecutionPolicy Bypass -File " + ProcessArgs.Quote(Config.DnsOverrideScript) + " -State " + target,
+                Config.RootDir);
         }
 
         void OpenPanel()
@@ -957,10 +1073,10 @@ namespace MihomoTray
         static DateTime matchAt = DateTime.MinValue;
 
         // 解析当前“默认出口”：MATCH 规则指向的组 → 沿 now 一路展开到具体节点
-        public static string ResolveExit()
+        public static string ResolveExit(out string mode)
         {
             ApiEndpoint ep = PanelLink.ReadApi();
-            string mode = Str(Get(ep, "/configs"), "mode").ToLowerInvariant();
+            mode = Str(Get(ep, "/configs"), "mode").ToLowerInvariant();
             if (mode == "direct") return "DIRECT";
 
             string start = Config.ExitGroup;
@@ -1026,6 +1142,104 @@ namespace MihomoTray
         {
             object v;
             return d != null && d.TryGetValue(key, out v) && v != null ? v.ToString() : "";
+        }
+    }
+
+    // ═══════════════════════════ DNS 覆写状态 ═══════════════════════════
+    // 与 scripts\common.ps1 的 Get-DnsOverrideInfoFromText 同一判断：dns: 段去掉注释和空行后
+    // 与 config\dns\on.yaml / off.yaml 比较，再看 tun.strict-route 是否配套（on = true，off = false）。
+    static class DnsOverride
+    {
+        public static string ReadState()
+        {
+            try
+            {
+                string cfg = File.ReadAllText(Config.ConfigFile, Encoding.UTF8);
+                string on = File.ReadAllText(Path.Combine(Config.DnsSchemeDir, "on.yaml"), Encoding.UTF8);
+                string off = File.ReadAllText(Path.Combine(Config.DnsSchemeDir, "off.yaml"), Encoding.UTF8);
+                return StateFromText(cfg, on, off);
+            }
+            catch { return null; }
+        }
+
+        public static string StateFromText(string config, string onYaml, string offYaml)
+        {
+            string sig = Signature(Block(config));
+            if (sig.Length == 0) return "missing";
+            bool strict = StrictRoute(config);
+            string on = Signature(Block(onYaml));
+            string off = Signature(Block(offYaml));
+            if (on.Length > 0 && sig == on && strict) return "on";
+            if (off.Length > 0 && sig == off && !strict) return "off";
+            return "custom";
+        }
+
+        static string[] Lines(string t)
+        {
+            return (t ?? "").Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+        }
+
+        static bool Indented(string l) { return l.Length > 0 && (l[0] == ' ' || l[0] == '\t'); }
+
+        // 顶层 dns: 段：到下一个顶格的行为止
+        static string Block(string text)
+        {
+            string[] lines = Lines(text);
+            StringBuilder sb = new StringBuilder();
+            bool inBlock = false;
+            foreach (string l in lines)
+            {
+                if (!inBlock)
+                {
+                    if (Regex.IsMatch(l, @"^dns:[ \t]*(#.*)?$")) { inBlock = true; sb.Append(l).Append('\n'); }
+                    continue;
+                }
+                if (l.Length == 0 || Indented(l)) { sb.Append(l).Append('\n'); continue; }
+                break;
+            }
+            return sb.ToString();
+        }
+
+        // 去掉注释（引号里的 # 不算）、行尾空白和空行
+        static string Signature(string block)
+        {
+            StringBuilder sb = new StringBuilder();
+            foreach (string raw in Lines(block))
+            {
+                string l = StripComment(raw).TrimEnd();
+                if (l.Length == 0) continue;
+                if (sb.Length > 0) sb.Append('\n');
+                sb.Append(l);
+            }
+            return sb.ToString();
+        }
+
+        static string StripComment(string l)
+        {
+            char q = '\0';
+            for (int i = 0; i < l.Length; i++)
+            {
+                char c = l[i];
+                if (q != '\0') { if (c == q) q = '\0'; }
+                else if (c == '"' || c == '\'') q = c;
+                else if (c == '#' && (i == 0 || char.IsWhiteSpace(l[i - 1]))) return l.Substring(0, i);
+            }
+            return l;
+        }
+
+        // tun 段里的 strict-route；没写按内核默认 false
+        static bool StrictRoute(string text)
+        {
+            bool inTun = false;
+            foreach (string l in Lines(text))
+            {
+                if (Regex.IsMatch(l, @"^tun:[ \t]*(#.*)?$")) { inTun = true; continue; }
+                if (inTun && l.Length > 0 && !Indented(l) && l[0] != '#') inTun = false;
+                if (!inTun) continue;
+                Match m = Regex.Match(l, @"^[ \t]+strict-route:[ \t]*(true|false)\b");
+                if (m.Success) return m.Groups[1].Value == "true";
+            }
+            return false;
         }
     }
 

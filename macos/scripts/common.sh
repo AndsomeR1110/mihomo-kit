@@ -551,6 +551,161 @@ print_test_output() {
     printf '%s\n' "$TEST_OUTPUT" | tail -n "${1:-8}" | while IFS= read -r l; do info "$l"; done
 }
 
+# ---------- DNS 覆写 / 代理模式 ----------
+# config.yaml 里整段 dns: 放在两个标记之间，由 dns-override 在 config/dns/off.yaml（出厂默认）与
+# on.yaml（防 DNS 泄露）之间整段替换；同一个开关还管 tun.strict-route（on = true，off = false）。
+# 老版本生成的 config.yaml 没有标记：第一次切换时找到顶层 dns: 段，连同标记一起换掉。与 common.ps1 对应。
+DNS_SCHEME_DIR="$CONF_DIR/dns"
+DNS_MARK_BEGIN='# >>> dns-override >>>'
+DNS_MARK_END='# <<< dns-override <<<'
+
+# 打印文件里顶层 dns: 段（到下一个顶格的行为止，去掉末尾空行）
+dns_block() {
+    awk '
+    { sub(/\r$/, "") }
+    !inb && /^dns:[ \t]*(#.*)?$/ { inb = 1; n = 1; buf[1] = $0; next }
+    inb { if ($0 ~ /^[ \t]/ || $0 == "") { buf[++n] = $0; next } exit }
+    END { while (n > 1 && buf[n] ~ /^[ \t]*$/) n--; for (i = 1; i <= n; i++) print buf[i] }
+    ' "$1"
+}
+
+# 去掉注释（引号里的 # 不算）、行尾空白和空行后的 dns: 段，用来比较两段是否实质相同
+dns_signature() {
+    dns_block "$1" | awk '
+    function strip(s,   i, c, q) {
+        q = ""
+        for (i = 1; i <= length(s); i++) {
+            c = substr(s, i, 1)
+            if (q != "") { if (c == q) q = "" }
+            else if (c == "\"" || c == "\047") q = c
+            else if (c == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t]/)) return substr(s, 1, i - 1)
+        }
+        return s
+    }
+    { s = strip($0); sub(/[ \t]+$/, "", s); if (s != "") print s }'
+}
+
+# tun 段里的 strict-route：true / false；没写按内核默认算 false；没有 tun 段什么都不打印
+strict_route() {
+    awk '
+    { sub(/\r$/, "") }
+    /^tun:[ \t]*(#.*)?$/ { tun = 1; seen = 1; next }
+    tun && /^[^ \t#]/ { tun = 0 }
+    tun && /^[ \t]+strict-route:[ \t]*(true|false)/ { v = $0; sub(/^[ \t]+strict-route:[ \t]*/, "", v); sub(/[^a-z].*$/, "", v); print v; found = 1; exit }
+    END { if (!found && seen) print "false" }
+    ' "$1"
+}
+
+# on / off / custom / missing
+dns_override_state() {
+    local f="${1:-$CONFIG_FILE}" sig sr
+    sig="$(dns_signature "$f")"
+    [ -n "$sig" ] || { echo missing; return; }
+    sr="$(strict_route "$f")"
+    if [ "$sig" = "$(dns_signature "$DNS_SCHEME_DIR/on.yaml")" ] && [ "$sr" = true ]; then echo on
+    elif [ "$sig" = "$(dns_signature "$DNS_SCHEME_DIR/off.yaml")" ] && [ "$sr" != true ]; then echo off
+    else echo custom; fi
+}
+
+dns_state_name() {
+    case "$1" in
+        on) echo '开启（防 DNS 泄露）' ;; off) echo '关闭（出厂默认）' ;;
+        custom) echo '自定义（与两份方案都不一致）' ;; *) echo '找不到 dns: 段' ;;
+    esac
+}
+
+# 把 $1 的 dns: 段换成方案 $2（on/off）的内容（带上标记），并设好 tun.strict-route，结果打印到标准输出
+render_dns_override() {
+    local f="$1" name="$2" sch sr marked=0
+    sch="$DNS_SCHEME_DIR/$name.yaml"
+    [ -f "$sch" ] || { echo "缺少 config/dns/$name.yaml，套件文件不完整，请重新下载" >&2; return 1; }
+    [ -n "$(dns_block "$sch")" ] || { echo "config/dns/$name.yaml 里找不到顶格的 dns: 段" >&2; return 1; }
+    [ -n "$(strict_route "$f")" ] || { echo 'config.yaml 里没有 tun: 段，DNS 覆写要配合 TUN 才能覆盖全机' >&2; return 1; }
+    if [ "$name" = on ]; then sr=true; else sr=false; fi
+    if grep -qxF "$DNS_MARK_BEGIN" "$f" && grep -qxF "$DNS_MARK_END" "$f"; then marked=1; fi
+    [ "$marked" = 1 ] || [ -n "$(dns_block "$f")" ] || { echo 'config.yaml 里找不到顶格的 dns: 段' >&2; return 1; }
+    dns_block "$sch" | awk -v marked="$marked" -v sr="$sr" -v mb="$DNS_MARK_BEGIN" -v me="$DNS_MARK_END" '
+    NR == FNR { sch[++m] = $0; next }
+    function emit_scheme(   i) { for (i = 1; i <= m; i++) print sch[i] }
+    function tun_line(line,   pre) {
+        if (line ~ /^[ \t]+strict-route:[ \t]*(true|false)/) {
+            pre = line; sub(/strict-route:.*$/, "", pre)
+            rest = line; sub(/^[ \t]+strict-route:[ \t]*(true|false)/, "", rest)
+            print pre "strict-route: " sr rest; done_sr = 1; return
+        }
+        print line
+    }
+    { sub(/\r$/, "") }
+    marked == 1 {
+        if ($0 == mb) { print; emit_scheme(); skip = 1; next }
+        if (skip && $0 == me) { skip = 0 }
+        else if (skip) next
+    }
+    marked == 0 && state == 0 && /^dns:[ \t]*(#.*)?$/ { state = 1; held = 0; next }
+    marked == 0 && state == 1 {
+        if ($0 ~ /^[ \t]/ || $0 == "") { if ($0 ~ /^[ \t]*$/) hold[++held] = $0; else held = 0; next }
+        print mb; emit_scheme(); print me
+        for (i = 1; i <= held; i++) print hold[i]
+        state = 2
+    }
+    /^tun:[ \t]*(#.*)?$/ { intun = 1; print; next }
+    intun && /^[^ \t#]/ { if (!done_sr) print "  strict-route: " sr; intun = 0; done_sr = 1 }
+    intun { tun_line($0); next }
+    { print }
+    END {
+        if (marked == 0 && state == 1) { print mb; emit_scheme(); print me; for (i = 1; i <= held; i++) print hold[i] }
+        if (intun && !done_sr) print "  strict-route: " sr
+    }
+    ' - "$f"
+}
+
+proxy_mode_from_file() {
+    local v
+    v="$(sed -n 's/^mode:[[:space:]]*"\{0,1\}\([A-Za-z]*\).*/\1/p' "$1" | head -n 1 | tr '[:upper:]' '[:lower:]')"
+    echo "${v:-rule}"
+}
+
+proxy_mode_name() {
+    case "$1" in rule) echo '规则模式' ;; global) echo '全局模式' ;; direct) echo '直连模式' ;; *) echo "$1" ;; esac
+}
+
+# 打印把 mode: 改成 $2 之后的 $1
+render_proxy_mode() {
+    if grep -q '^mode:' "$1"; then
+        sed -E "s/^mode:[[:space:]]*\"?[A-Za-z]*\"?/mode: $2/" "$1"
+    else
+        awk -v m="$2" '!done && /^log-level:/ { print "mode: " m; done = 1 } { print } END { if (!done) print "mode: " m }' "$1"
+    fi
+}
+
+# 用同目录临时文件整体替换 config.yaml（不留半份文件），保持原来的权限与所有者
+replace_config_file() {
+    local src="$1" tmp
+    tmp="$(mktemp "$CONF_DIR/.config.yaml.XXXXXX")" || return 1
+    cat "$src" > "$tmp" || { rm -f "$tmp"; return 1; }
+    if [ -f "$CONFIG_FILE" ]; then
+        chmod "$(stat -f %Lp "$CONFIG_FILE" 2>/dev/null || echo 600)" "$tmp" 2>/dev/null
+        is_root && chown "$(stat -f %u:%g "$CONFIG_FILE")" "$tmp" 2>/dev/null
+    fi
+    mv -f "$tmp" "$CONFIG_FILE" || { rm -f "$tmp"; return 1; }
+}
+
+# 内核运行时的值：mode / tun 是否开启 / strict-route（内核对 false 省略键，没有就按 false）。拿不到返回 1
+runtime_dns_state() {
+    local j r
+    j="$(api_get /configs)" || return 1
+    [ -n "$j" ] || return 1
+    r="$(jxa '(function (c) { var t = c.tun || {}; return String(c.mode || "").toLowerCase() + " " + (t.enable ? "true" : "false") + " " + (t["strict-route"] ? "true" : "false"); })(JSON.parse(argv[0]))' "$j")"
+    # shellcheck disable=SC2034  # 调用方读取 RT_TUN
+    read -r RT_MODE RT_TUN RT_STRICT <<< "$r"
+    [ -n "$RT_MODE" ]
+}
+
+api_patch() {
+    curl -s --fail --noproxy '*' -m "${3:-5}" -X PATCH -H "Authorization: Bearer $(api_secret)" \
+        -H 'Content-Type: application/json' --data "$2" "$(api_base)$1"
+}
+
 # ---------- 快照 ----------
 save_snapshot() {
     local rel

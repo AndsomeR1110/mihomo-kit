@@ -64,5 +64,22 @@ check '配置摘要包含白名单里的合法项' 'printf "%s\n" "$summary" | g
 check '配置摘要不含密钥、订阅、服务器地址' '! printf "%s\n" "$summary" | grep -qE "S3CRET|SUB-TOKEN|sub\.invalid|10\.9\.8\.7|secret|url"'
 check '配置摘要丢掉非法取值和重复键' '! printf "%s\n" "$summary" | grep -qE "verbose|1111|tcp-concurrent"'
 
+# DNS 覆写：出厂模板就是 off 方案；on/off 来回切换后与模板逐字节一致；老配置（没有标记）也能切换
+dns() { bash -c '. macos/scripts/common.sh; "$@"' _ "$@"; }
+cp config/config.template.yaml "$T/tpl.yaml"
+check '出厂模板的 DNS 覆写状态是 off'           '[ "$(dns dns_override_state "$T/tpl.yaml")" = off ]'
+dns render_dns_override "$T/tpl.yaml" on > "$T/on.yaml"
+check '切到 on 后状态为 on、strict-route 为 true' '[ "$(dns dns_override_state "$T/on.yaml")" = on ] && [ "$(dns strict_route "$T/on.yaml")" = true ]'
+check 'on 配置里的 dns 段来自 on.yaml'            'grep -qF "https://1.1.1.1/dns-query#美国组" "$T/on.yaml" && ! grep -qF "https://223.5.5.5/dns-query" "$T/on.yaml"'
+dns render_dns_override "$T/on.yaml" off > "$T/off.yaml"
+check '切回 off 后与模板逐字节一致'               'cmp -s "$T/off.yaml" "$T/tpl.yaml"'
+grep -vxF '# >>> dns-override >>>' "$T/tpl.yaml" | grep -vxF '# <<< dns-override <<<' > "$T/legacy.yaml"
+dns render_dns_override "$T/legacy.yaml" on > "$T/legacy-on.yaml"
+check '没有标记的老配置也能切到 on，并补上标记'      '[ "$(dns dns_override_state "$T/legacy-on.yaml")" = on ] && [ "$(grep -cxF "# >>> dns-override >>>" "$T/legacy-on.yaml")" = 1 ]'
+check '老配置切换后其余内容不变'                   'diff <(dns render_dns_override "$T/legacy-on.yaml" off) "$T/tpl.yaml" >/dev/null'
+sed 's/^  strict-route: false.*$/  strict-route: true/' "$T/tpl.yaml" > "$T/mixed.yaml"
+check 'dns 段与 strict-route 不配套时判为 custom' '[ "$(dns dns_override_state "$T/mixed.yaml")" = custom ]'
+check '代理模式改写只动 mode: 一行'                '[ "$(diff "$T/tpl.yaml" <(dns render_proxy_mode "$T/tpl.yaml" global) | grep -c "^[<>]")" = 2 ] && dns render_proxy_mode "$T/tpl.yaml" global | grep -qx "mode: global"'
+
 echo "== shell contracts: $pass passed, $failn failed"
 [ "$failn" -eq 0 ]
