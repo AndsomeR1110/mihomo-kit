@@ -54,7 +54,7 @@ get_file() {
 
 failed=0
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"; finish_run' EXIT
+trap 'rc=$?; rm -rf "$TMP"; (exit "$rc"); finish_run' EXIT
 
 title '1/6 创建目录'
 mkdir -p "$BIN_DIR" "$PRIV_DIR" "$CONF_DIR/ruleset" "$CONF_DIR/ui" "$LOG_DIR" "$BACKUP_DIR" || die "无法在 $ROOT 下创建目录"
