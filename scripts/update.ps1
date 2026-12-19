@@ -1,5 +1,6 @@
 ﻿# 一键升级：更新套件的脚本与文档（VERSION、CHANGELOG、scripts、*.cmd 等）。
 # 绝不覆盖：config\（你的密钥、节点、订阅）、bin\（内核）、logs\、backup\、tray\（托盘有单独升级包）。
+# 唯一例外：config\dns\ 里缺少的 DNS 覆写方案文件会补上，已有的不动。
 # 来源：GitHub 仓库 zip 包；GitHub 直连失败自动走 gh-proxy.com 镜像。
 # 一般升级后无需重启内核；若提示配置结构有变，再跑 test-config.cmd + apply-config.cmd。
 param([switch]$CheckOnly, [switch]$NoPause)
@@ -82,6 +83,18 @@ try {
             if (Test-Path $newScripts) {
                 foreach ($f in (Get-ChildItem -Path $newScripts -File -Filter '*.ps1')) {
                     Copy-Item $f.FullName (Join-Path $PSScriptRoot $f.Name) -Force
+                    $copied++
+                }
+            }
+            # DNS 覆写的两份方案：只补缺的，你改过的不覆盖
+            $newDns = Join-Path $src 'config\dns'
+            if (Test-Path $newDns) {
+                $dnsDir = Join-Path $Root 'config\dns'
+                New-Item -ItemType Directory -Path $dnsDir -Force | Out-Null
+                foreach ($f in (Get-ChildItem -Path $newDns -File -Filter '*.yaml')) {
+                    $dst = Join-Path $dnsDir $f.Name
+                    if (Test-Path -LiteralPath $dst) { continue }
+                    Copy-Item $f.FullName $dst
                     $copied++
                 }
             }

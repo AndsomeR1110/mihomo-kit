@@ -57,6 +57,20 @@ jobs:
           bash .github/ci/fill-dummy-private.sh
           bash macos/scripts/test-config.sh --no-pause
 
+      - name: DNS 覆写两种方案都能通过内核校验（BSD awk + 真实内核）
+        run: |
+          bash tests/shell-contracts.sh
+          bash macos/scripts/dns-override.sh on --no-restart --no-pause
+          test "$(bash macos/scripts/dns-override.sh get)" = on
+          bash macos/scripts/test-config.sh --no-pause
+          bash macos/scripts/dns-override.sh off --no-restart --no-pause
+          test "$(bash macos/scripts/dns-override.sh get)" = off
+          bash macos/scripts/test-config.sh --no-pause
+          bash macos/scripts/proxy-mode.sh global --no-pause
+          grep -qx 'mode: global' config/config.yaml
+          bash macos/scripts/proxy-mode.sh rule --no-pause
+          grep -qx 'mode: rule' config/config.yaml
+
       - name: install --dry-run
         run: sudo bash macos/scripts/install.sh --yes --dry-run --no-pause
 

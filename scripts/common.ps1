@@ -819,7 +819,7 @@ function Get-MixedPort { return [int](Get-ConfigValue 'mixed-port' '7897') }
 
 # ---------- API ----------
 function Invoke-Api {
-    param([string]$Path, [string]$Method = 'GET', [int]$TimeoutSec = 3)
+    param([string]$Path, [string]$Method = 'GET', [int]$TimeoutSec = 3, [string]$Body = $null)
     $uri = (Get-ApiBase) + $Path
     $req = [System.Net.HttpWebRequest]::Create($uri)
     $req.Method = $Method
@@ -830,6 +830,13 @@ function Invoke-Api {
     $secret = Get-ApiSecret
     if (-not [string]::IsNullOrEmpty($secret)) {
         $req.Headers.Add('Authorization', 'Bearer ' + $secret)
+    }
+    if (-not [string]::IsNullOrEmpty($Body)) {
+        $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes($Body)
+        $req.ContentType = 'application/json'
+        $req.ContentLength = $bytes.Length
+        $rs = $req.GetRequestStream()
+        try { $rs.Write($bytes, 0, $bytes.Length) } finally { $rs.Dispose() }
     }
     $text = ''
     $resp = $req.GetResponse()
@@ -1447,6 +1454,204 @@ function Test-MihomoConfig {
     $r = Invoke-Native $MihomoExe @('-t', '-d', $ConfDir)
     $ok = ($r.ExitCode -eq 0) -and (($r.Output -join "`n") -match 'test is successful')
     return [pscustomobject]@{ Ok = $ok; Lines = $r.Output }
+}
+
+# ---------- DNS 覆写 / 代理模式 ----------
+# config.yaml 里整段 dns: 放在两个标记之间，由 dns-override 在 config\dns\off.yaml（出厂默认）与
+# on.yaml（防 DNS 泄露）之间整段替换；同一个开关还管 tun.strict-route（on = true，off = false），两处一起改。
+# 老版本生成的 config.yaml 没有标记：第一次切换时找到顶层 dns: 段，连同标记一起换掉。
+$DnsSchemeDir   = Join-Path $ConfDir 'dns'
+$DnsMarkerBegin = '# >>> dns-override >>>'
+$DnsMarkerEnd   = '# <<< dns-override <<<'
+$ProxyModeNames = [ordered]@{ rule = '规则模式'; global = '全局模式'; direct = '直连模式' }
+$DnsStateNames  = @{ on = '开启（防 DNS 泄露）'; off = '关闭（出厂默认）'; custom = '自定义（与两份方案都不一致）'; missing = '找不到 dns: 段' }
+
+function Split-ConfigLines([string]$Text) {
+    return ,(($Text -replace "`r`n", "`n" -replace "`r", "`n") -split "`n")
+}
+
+function Join-ConfigLines([string[]]$Lines, [string]$Original) {
+    $nl = if ($Original -match "`r`n") { "`r`n" } else { "`n" }
+    return ($Lines -join $nl)
+}
+
+# 顶层 dns: 段在行数组里的位置：[Start, End)，不含段后的空行。找不到返回 $null。
+# 段内是缩进行、空行；遇到顶格的注释或键就结束。
+function Find-DnsBlock([string[]]$Lines) {
+    $start = -1
+    for ($i = 0; $i -lt $Lines.Count; $i++) {
+        if ($Lines[$i] -match '^dns:[ \t]*(#.*)?$') { $start = $i; break }
+    }
+    if ($start -lt 0) { return $null }
+    $end = $start + 1
+    while ($end -lt $Lines.Count -and ($Lines[$end] -match '^[ \t]' -or $Lines[$end] -eq '')) { $end++ }
+    while ($end -gt $start + 1 -and $Lines[$end - 1].Trim() -eq '') { $end-- }
+    return [pscustomobject]@{ Start = $start; End = $end }
+}
+
+# 方案文件里从「dns:」起的那一段（统一为 LF，去掉末尾空行）
+function Get-DnsSchemeBlockFromText([string]$Text) {
+    $lines = Split-ConfigLines $Text
+    $b = Find-DnsBlock $lines
+    if (-not $b) { return $null }
+    return ($lines[$b.Start..($b.End - 1)] -join "`n")
+}
+
+function Get-DnsSchemeBlock([ValidateSet('on', 'off')][string]$Name) {
+    $path = Join-Path $DnsSchemeDir "$Name.yaml"
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "缺少 config\dns\$Name.yaml，套件文件不完整，请运行 update.cmd 或重新下载" }
+    $block = Get-DnsSchemeBlockFromText ([IO.File]::ReadAllText($path, [Text.Encoding]::UTF8))
+    if (-not $block) { throw "config\dns\$Name.yaml 里找不到顶格的 dns: 段" }
+    return $block
+}
+
+# 去掉注释、行尾空白和空行后再比较：改方案文件里的注释不影响判断，改任何实际内容都会被认出来
+function ConvertTo-DnsSignature([string]$Block) {
+    if ([string]::IsNullOrEmpty($Block)) { return '' }
+    $out = foreach ($l in ((Remove-YamlComments $Block) -split "`n")) {
+        $t = $l.TrimEnd()
+        if ($t -ne '') { $t }
+    }
+    return (@($out) -join "`n")
+}
+
+# 当前 dns: 段（优先取标记之间的内容）
+function Get-DnsBlockFromConfigText([string]$Text) {
+    $lines = Split-ConfigLines $Text
+    $b = Find-DnsBlock $lines
+    if (-not $b) { return $null }
+    return ($lines[$b.Start..($b.End - 1)] -join "`n")
+}
+
+# tun 段里的 strict-route：'true' / 'false'；没有 tun 段返回 $null，没写这一项按内核默认算 'false'
+function Get-StrictRouteFromText([string]$Text) {
+    $lines = Split-ConfigLines $Text
+    $inTun = $false
+    $hasTun = $false
+    foreach ($l in $lines) {
+        if ($l -match '^tun:[ \t]*(#.*)?$') { $inTun = $true; $hasTun = $true; continue }
+        if ($inTun -and $l -match '^[^ \t#]') { $inTun = $false }
+        if ($inTun -and $l -match '^[ \t]+strict-route:[ \t]*(true|false)\b') { return $Matches[1] }
+    }
+    if ($hasTun) { return 'false' }
+    return $null
+}
+
+function Set-StrictRouteInText([string]$Text, [bool]$Value) {
+    $want = if ($Value) { 'true' } else { 'false' }
+    $lines = [System.Collections.Generic.List[string]](Split-ConfigLines $Text)
+    $tun = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match '^tun:[ \t]*(#.*)?$') { $tun = $i; break } }
+    if ($tun -lt 0) { throw 'config.yaml 里没有 tun: 段，DNS 覆写要配合 TUN 才能覆盖全机' }
+    $indent = '  '
+    for ($i = $tun + 1; $i -lt $lines.Count; $i++) {
+        $l = $lines[$i]
+        if ($l -match '^[^ \t#]') { break }
+        if ($l -match '^([ \t]+)strict-route:([ \t]*)(true|false)(.*)$') {
+            $lines[$i] = $Matches[1] + 'strict-route:' + $Matches[2] + $want + $Matches[4]
+            return (Join-ConfigLines $lines.ToArray() $Text)
+        }
+        if ($l -match '^([ \t]+)\S') { $indent = $Matches[1] }
+    }
+    $lines.Insert($tun + 1, $indent + 'strict-route: ' + $want)
+    return (Join-ConfigLines $lines.ToArray() $Text)
+}
+
+# 把 dns: 段整段换成方案内容（带上标记），并按方案设好 tun.strict-route
+function Set-DnsOverrideInText([string]$Text, [string]$SchemeBlock, [bool]$StrictRoute) {
+    $lines = Split-ConfigLines $Text
+    $scheme = Split-ConfigLines $SchemeBlock
+    $begin = [array]::IndexOf($lines, $DnsMarkerBegin)
+    $end = [array]::IndexOf($lines, $DnsMarkerEnd)
+    $new = New-Object System.Collections.Generic.List[string]
+    if ($begin -ge 0 -and $end -gt $begin) {
+        $new.AddRange([string[]]$lines[0..$begin])
+        $new.AddRange([string[]]$scheme)
+        $new.AddRange([string[]]$lines[$end..($lines.Count - 1)])
+    } else {
+        $b = Find-DnsBlock $lines
+        if (-not $b) { throw 'config.yaml 里找不到顶格的 dns: 段' }
+        if ($b.Start -gt 0) { $new.AddRange([string[]]$lines[0..($b.Start - 1)]) }
+        $new.Add($DnsMarkerBegin)
+        $new.AddRange([string[]]$scheme)
+        $new.Add($DnsMarkerEnd)
+        if ($b.End -lt $lines.Count) { $new.AddRange([string[]]$lines[$b.End..($lines.Count - 1)]) }
+    }
+    return (Set-StrictRouteInText (Join-ConfigLines $new.ToArray() $Text) $StrictRoute)
+}
+
+# 当前方案：on / off / custom（与两份方案都对不上，或 dns 段与 strict-route 不配套）/ missing
+function Get-DnsOverrideInfoFromText([string]$Text, [string]$OnBlock, [string]$OffBlock) {
+    $block = Get-DnsBlockFromConfigText $Text
+    $sr = Get-StrictRouteFromText $Text
+    $lines = Split-ConfigLines $Text
+    $marked = ([array]::IndexOf($lines, $DnsMarkerBegin) -ge 0) -and ([array]::IndexOf($lines, $DnsMarkerEnd) -ge 0)
+    $scheme = $null
+    if ($block) {
+        $sig = ConvertTo-DnsSignature $block
+        if ($sig -ceq (ConvertTo-DnsSignature $OnBlock)) { $scheme = 'on' }
+        elseif ($sig -ceq (ConvertTo-DnsSignature $OffBlock)) { $scheme = 'off' }
+    }
+    $state = 'custom'
+    if (-not $block) { $state = 'missing' }
+    elseif ($scheme -eq 'on' -and $sr -eq 'true') { $state = 'on' }
+    elseif ($scheme -eq 'off' -and $sr -ne 'true') { $state = 'off' }
+    return [pscustomobject]@{ State = $state; Scheme = $scheme; StrictRoute = $sr; Marked = $marked }
+}
+
+function Get-DnsOverrideInfo {
+    return (Get-DnsOverrideInfoFromText (Get-ConfigText) (Get-DnsSchemeBlock 'on') (Get-DnsSchemeBlock 'off'))
+}
+
+function Get-ProxyModeFromText([string]$Text) {
+    foreach ($l in (Split-ConfigLines $Text)) {
+        if ($l -match '^mode:[ \t]*"?([A-Za-z]+)"?') { return $Matches[1].ToLowerInvariant() }
+    }
+    return 'rule'
+}
+
+function Set-ProxyModeInText([string]$Text, [ValidateSet('rule', 'global', 'direct')][string]$Mode) {
+    $lines = [System.Collections.Generic.List[string]](Split-ConfigLines $Text)
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -match '^mode:([ \t]*)"?[A-Za-z]*"?(.*)$') {
+            $lines[$i] = 'mode:' + $(if ($Matches[1]) { $Matches[1] } else { ' ' }) + $Mode + $Matches[2]
+            return (Join-ConfigLines $lines.ToArray() $Text)
+        }
+    }
+    # 没写 mode 时插在 log-level 前（找不到就放最前面的空行之后）
+    $at = 0
+    for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match '^log-level:') { $at = $i; break } }
+    $lines.Insert($at, "mode: $Mode")
+    return (Join-ConfigLines $lines.ToArray() $Text)
+}
+
+# 先写同目录临时文件再整体替换：写到一半断电也不会留下半份 config.yaml，原文件的权限保持不变
+function Write-ConfigTextSafely([string]$Text) {
+    $enc = New-Object Text.UTF8Encoding($false)
+    if (-not (Test-Path -LiteralPath $ConfigFile -PathType Leaf)) {
+        [IO.File]::WriteAllText($ConfigFile, $Text, $enc)
+        return
+    }
+    $tmp = $ConfigFile + '.tmp-' + [guid]::NewGuid().ToString('N')
+    try {
+        [IO.File]::WriteAllText($tmp, $Text, $enc)
+        [IO.File]::Replace($tmp, $ConfigFile, [System.Management.Automation.Language.NullString]::Value)
+    } catch {
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+        [IO.File]::WriteAllText($ConfigFile, $Text, $enc)
+    }
+}
+
+# 内核运行时的模式与 tun.strict-route；内核 JSON 对 false 省略键（omitempty），段在键不在按 false 算
+function Get-RuntimeDnsState {
+    try { $c = Invoke-Api '/configs' } catch { return $null }
+    if ($null -eq $c) { return $null }
+    $sr = $false; $tunOn = $false
+    if ($null -ne $c.tun) {
+        if ($c.tun.PSObject.Properties.Name -contains 'strict-route') { $sr = [bool]$c.tun.'strict-route' }
+        if ($c.tun.PSObject.Properties.Name -contains 'enable') { $tunOn = [bool]$c.tun.enable }
+    }
+    return [pscustomobject]@{ Mode = ([string]$c.mode).ToLowerInvariant(); StrictRoute = $sr; TunEnabled = $tunOn }
 }
 
 # ---------- 快照 ----------

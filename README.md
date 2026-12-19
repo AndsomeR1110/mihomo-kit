@@ -56,6 +56,8 @@ git clone https://github.com/AndsomeR1110/mihomo-kit C:\mihomo
 | `update.cmd` | **一键升级**脚本与文档（你的配置/节点/日志都不动；也可加 `-CheckOnly` 只查不升） | 否 |
 | `logs.cmd` | 实时看内核日志（Ctrl+C 退出） | 否 |
 | `start.cmd` / `stop.cmd` / `restart.cmd` | 启动 / 停止 / 重启服务 | 是 |
+| `proxy-mode.cmd -Mode rule\|global\|direct` | **代理模式热切换**：规则分流 / 全部走默认出口 / 全部直连，立即生效，重启后保持（`-Mode get` 查看当前） | 否 |
+| `dns-override.cmd -State on\|off` | **DNS 覆写**（防 DNS 泄露）开关，见下面「DNS 覆写」；`-State get` 查看当前 | 是 |
 | `import-subscription.cmd` | **一键导入订阅**：粘贴订阅链接（或运行面板下载的导入文件），自动切换为在线订阅并生效 | 重启时是 |
 | `rescue.cmd` | **断网急救**：停服务、关残留系统代理、刷新 DNS、测直连 | 是 |
 
@@ -67,6 +69,25 @@ git clone https://github.com/AndsomeR1110/mihomo-kit C:\mihomo
 | `apply-config.cmd` | 检查 → 存档 → 重启 → 健康检查；起不来自动退回 | 是 |
 | `mark-good.cmd` | 把当前配置存为「已知可用」版本 | 否 |
 | `rollback.cmd` | 退回「已知可用」版本 | 是 |
+
+## DNS 覆写（防 DNS 泄露，可选）
+
+出厂时所有域名都用国内公共 DNS（阿里 / DNSPod）解析，最快，但你访问了哪些境外网站，国内 DNS 都看得到。
+`dns-override.cmd -State on` 打开后：
+
+- 所有域名（国内、境外、校园网）一律用境外 DoH（1.1.1.1 / 8.8.8.8）解析，查询经「美国组」的代理隧道发出，本地网络看不到你在查什么
+- 同时打开 `tun.strict-route`（严格路由），防止多网卡时系统从别的网卡直接发 DNS
+- 切换会重启一次内核，流程和 `apply-config.cmd` 一样：新方案检查不过就恢复原文件，内核起不来就自动退回
+
+开之前要知道的代价：
+
+- 只能由校园网内部 DNS 解析的域名会打不开，**包括校园网登录门户**——需要先登录校园网时，先 `-State off`
+- 国内网站可能被解析到较远的服务器而变慢
+- 美国组两个节点都不可用时，所有域名一起解析失败（按设计不回落到国内 DNS，否则就泄露了）
+- 浏览器自带的「使用安全 DNS」走 443 端口，内核拦不住，想彻底不泄露请在浏览器设置里关掉
+
+两种方案分别放在 `config\dns\off.yaml` 和 `config\dns\on.yaml`，想调整就改这两个文件，改完重新运行一次 `dns-override.cmd`。
+`status.cmd` 会显示当前是哪种方案，以及运行中的内核是否已经按它生效。
 
 ## 面板（zashboard）
 
@@ -96,6 +117,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File <套件目录>\tray\build.ps
 - 用 Windows 自带的 csc 现场编译，无需装任何东西；开机随当前用户自启，内存占用约 85 MB
 - 运行中=彩色环，停止=灰色环；详细说明见 `tray\README.md`
 - 高 DPI（125%/150%/175%）下文字锐利，暗色菜单
+- 右键菜单里可以直接切换代理模式（规则 / 全局 / 直连，当前模式前打勾，不弹 UAC），以及开关「DNS 覆写」（会弹 UAC 并重启内核）
 - 卸载：托盘右键「退出托盘」→ 删除 `tray\MihomoTray.exe`，再把启动文件夹里的 `mihomo 托盘管家.lnk` 删掉即可
 
 ## 卸载
@@ -112,6 +134,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File <套件目录>\tray\build.ps
 | --- | --- |
 | 完全断网 | 双击 `rescue.cmd` 恢复直连，再排查 |
 | 面板「后端连不上」 | 后端端口应为 **9097**（不是 9090）；确认 `status.cmd` 里服务在 Running |
+| 开了 DNS 覆写后校园网登录页打不开 | 登录门户只能用校园网自己的 DNS 解析：`dns-override.cmd -State off`，登录后再打开 |
 | AI 网站打不开 | `status.cmd` 看「AI 出口」是否 loc=US；美国组两个节点都挂时会按设计直接断（不回落） |
 | AI 网站反复弹人机验证 | 面板里看该分组是否为「自动测速」——自动组会换 IP，把组钉到固定节点即可 |
 | 下载失败（首次安装） | 重跑 `install.cmd`，已下载的不会重复；GitHub 不通会自动走 gh-proxy.com 镜像 |

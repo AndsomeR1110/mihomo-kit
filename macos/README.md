@@ -35,6 +35,8 @@ Windows 版的 Mac 移植：mihomo 独立内核以 **launchd 系统守护进程*
 | `panel.command` | 打开面板（自动带密钥，免登录） | 否 |
 | `logs.command` | 实时看内核日志（Ctrl+C 退出） | 否 |
 | `start.command` / `stop.command` / `restart.command` | 启动 / 停止 / 重启内核 | 是 |
+| `proxy-mode.command rule\|global\|direct` | **代理模式热切换**：规则分流 / 全部走默认出口 / 全部直连，立即生效，重启后保持（`get` 查看当前）；在终端里带参数运行 | 否 |
+| `dns-override.command on\|off` | **DNS 覆写**（防 DNS 泄露）开关，说明和代价见仓库根目录 README 的「DNS 覆写」；`get` 查看当前 | 是 |
 | `rescue.command` | **断网急救**：停内核并取消自启、关残留系统代理、刷新 DNS、测直连 | 是 |
 
 装了菜单栏图标后，启停直接在菜单栏点，不用输密码。

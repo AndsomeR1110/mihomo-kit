@@ -700,6 +700,72 @@ Invoke-Test 'Compare-KitVersion, Format-WindowsArgument, Resolve-TeredoRevertSta
     Assert-Equal (ConvertFrom-Utf8Bytes $bomBytes) $cjk
 }
 
+Invoke-Test 'DNS override: template is the off scheme, on/off round-trips byte-for-byte (LF and CRLF), legacy configs gain markers' {
+    $tpl = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.template.yaml'), [Text.Encoding]::UTF8)
+    $on = Get-DnsSchemeBlock 'on'
+    $off = Get-DnsSchemeBlock 'off'
+    Assert-True ($on -match '(?m)^dns:') 'on.yaml must contain a top-level dns: block'
+    Assert-Equal (Get-DnsOverrideInfoFromText $tpl $on $off).State 'off' 'Template must start in the off scheme'
+    Assert-Equal (Set-DnsOverrideInText $tpl $off $false) $tpl 'Applying off to the template must be a no-op'
+
+    $onText = Set-DnsOverrideInText $tpl $on $true
+    $i = Get-DnsOverrideInfoFromText $onText $on $off
+    Assert-Equal $i.State 'on'
+    Assert-Equal $i.StrictRoute 'true'
+    Assert-True ($onText.Contains('https://1.1.1.1/dns-query#美国组')) 'on text must carry the US-group DoH'
+    Assert-True (-not $onText.Contains('https://223.5.5.5/dns-query')) 'on text must not keep mainland DoH'
+    Assert-Equal (Set-DnsOverrideInText $onText $off $false) $tpl 'on -> off must restore the template exactly'
+
+    $crlf = $tpl -replace "`n", "`r`n"
+    $crlfOn = Set-DnsOverrideInText $crlf $on $true
+    Assert-True (-not ($crlfOn -replace "`r`n", '').Contains("`n")) 'CRLF config must stay CRLF'
+    Assert-Equal (Set-DnsOverrideInText $crlfOn $off $false) $crlf 'CRLF round trip must be exact'
+
+    $legacy = ((Split-ConfigLines $tpl) | Where-Object { $_ -ne $DnsMarkerBegin -and $_ -ne $DnsMarkerEnd }) -join "`n"
+    $legacyOn = Set-DnsOverrideInText $legacy $on $true
+    Assert-Equal (Get-DnsOverrideInfoFromText $legacyOn $on $off).State 'on' 'Legacy config must switch to on'
+    Assert-Equal @((Split-ConfigLines $legacyOn) | Where-Object { $_ -eq $DnsMarkerBegin }).Count 1 'Legacy config must gain exactly one begin marker'
+    Assert-Equal (Set-DnsOverrideInText $legacyOn $off $false) $tpl 'Legacy on -> off must equal the marked template'
+
+    $mixed = Set-StrictRouteInText $tpl $true
+    Assert-Equal (Get-DnsOverrideInfoFromText $mixed $on $off).State 'custom' 'off dns block with strict-route true is not a known scheme'
+    Assert-Equal (Get-DnsOverrideInfoFromText "mode: rule`n" $on $off).State 'missing'
+}
+
+Invoke-Test 'DNS override helpers: signature ignores comments but keeps #group inside quotes; strict-route read, replace and insert' {
+    $a = "dns:`n  # comment`n  nameserver:`n    - `"https://1.1.1.1/dns-query#美国组`"   # trailing`n`n"
+    $b = "dns:`n  nameserver:`n    - `"https://1.1.1.1/dns-query#美国组`""
+    Assert-Equal (ConvertTo-DnsSignature $a) (ConvertTo-DnsSignature $b)
+    Assert-True ((ConvertTo-DnsSignature $a).Contains('#美国组')) 'Quoted # must not be treated as a comment'
+    Assert-True ((ConvertTo-DnsSignature $b) -cne (ConvertTo-DnsSignature ($b -replace '1\.1\.1\.1', '9.9.9.9'))) 'Real changes must change the signature'
+
+    $t = "tun:`n  enable: true`n  strict-route: false   # note`n  stack: gvisor`ndns:`n  enable: true`n"
+    Assert-Equal (Get-StrictRouteFromText $t) 'false'
+    $t2 = Set-StrictRouteInText $t $true
+    Assert-True ($t2.Contains("  strict-route: true   # note")) 'Value replaced, trailing comment kept'
+    $noKey = "tun:`n  enable: true`nsniffer:`n  enable: true`n"
+    Assert-Equal (Get-StrictRouteFromText $noKey) 'false' 'Missing key means kernel default false'
+    $t3 = Set-StrictRouteInText $noKey $true
+    Assert-Equal (Get-StrictRouteFromText $t3) 'true'
+    Assert-True ($t3.StartsWith("tun:`n  strict-route: true`n")) 'Inserted right under tun:'
+    Assert-Equal (Get-StrictRouteFromText "mode: rule`n") $null 'No tun block'
+    Assert-Throws { Set-StrictRouteInText "mode: rule`n" $true } 'No tun block must refuse'
+}
+
+Invoke-Test 'Proxy mode text helpers only touch the top-level mode: line' {
+    $t = "mixed-port: 7897`nmode: rule              # 注释`nlog-level: info`nproxy-groups:`n  - name: x`n    mode: keep`n"
+    Assert-Equal (Get-ProxyModeFromText $t) 'rule'
+    $g = Set-ProxyModeInText $t 'global'
+    Assert-Equal (Get-ProxyModeFromText $g) 'global'
+    Assert-True ($g.Contains("mode: global              # 注释")) 'Comment kept'
+    Assert-True ($g.Contains("    mode: keep")) 'Nested keys untouched'
+    $none = "mixed-port: 7897`nlog-level: info`n"
+    $d = Set-ProxyModeInText $none 'direct'
+    Assert-Equal $d "mixed-port: 7897`nmode: direct`nlog-level: info`n"
+    Assert-Equal (Get-ProxyModeFromText $none) 'rule' 'Missing mode means rule'
+    Assert-Throws { Set-ProxyModeInText $t 'bogus' } 'Unknown mode must be refused'
+}
+
 # =====================================================================
 # 3. 隔离临时目录状态测试（订阅模式 / 快照回滚 / 快捷方式编码）
 # =====================================================================
@@ -1009,6 +1075,58 @@ Invoke-Test 'Invoke-Api decodes UTF-8 CJK cleanly with and without charset=utf-8
     }
 }
 
+Invoke-Test 'Invoke-Api sends a JSON body with PATCH (proxy-mode hot switch)' {
+    $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+    $listener.Start()
+    $port = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
+    $ps = [powershell]::Create()
+    [void]$ps.AddScript({
+        param($Listener)
+        $client = $Listener.AcceptTcpClient()
+        try {
+            $stream = $client.GetStream()
+            $stream.ReadTimeout = 5000
+            $all = New-Object System.Collections.Generic.List[byte]
+            $buf = New-Object byte[] 4096
+            $deadline = (Get-Date).AddSeconds(5)
+            while ((Get-Date) -lt $deadline) {
+                $n = $stream.Read($buf, 0, $buf.Length)
+                if ($n -le 0) { break }
+                for ($k = 0; $k -lt $n; $k++) { $all.Add($buf[$k]) }
+                $text = [Text.Encoding]::UTF8.GetString($all.ToArray())
+                $h = $text.IndexOf("`r`n`r`n")
+                if ($h -ge 0) {
+                    $m = [regex]::Match($text, '(?mi)^Content-Length:\s*(\d+)')
+                    if (-not $m.Success -or ($all.Count - ($h + 4)) -ge [int]$m.Groups[1].Value) { break }
+                }
+            }
+            $resp = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 204 No Content`r`nConnection: close`r`n`r`n")
+            $stream.Write($resp, 0, $resp.Length)
+            $stream.Flush()
+            return $text
+        } finally { $client.Close() }
+    }).AddArgument($listener)
+    $async = $ps.BeginInvoke()
+    $tmp = Join-Path $env:TEMP ('mihomo-test-patch-' + [guid]::NewGuid().ToString('N'))
+    $savedCfg = $ConfigFile
+    try {
+        New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+        $ConfigFile = Join-Path $tmp 'config.yaml'
+        [IO.File]::WriteAllText($ConfigFile, "external-controller: `":$port`"`nsecret: `"s`"`n", (New-Object Text.UTF8Encoding($false)))
+        $r = Invoke-Api '/configs' -Method 'PATCH' -Body '{"mode":"global"}' -TimeoutSec 5
+        Assert-Equal $r $null '204 has no body'
+        $req = [string](@($ps.EndInvoke($async))[0])
+        Assert-True ($req.StartsWith('PATCH /configs HTTP/1.1')) ("Request line: " + $req.Split("`n")[0])
+        Assert-True ($req -match '(?mi)^Content-Type:\s*application/json') 'JSON content type'
+        Assert-True ($req.EndsWith('{"mode":"global"}')) 'Body sent verbatim'
+    } finally {
+        $ConfigFile = $savedCfg
+        try { $listener.Stop() } catch { }
+        try { $ps.Dispose() } catch { }
+        Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 # =====================================================================
 # 5. tray/MihomoTray.cs 编译验证与安全助手反射测试
 # =====================================================================
@@ -1042,6 +1160,23 @@ Invoke-Test 'tray/MihomoTray.cs compiles cleanly with .NET Framework csc.exe (an
             $procArgs  = $asm.GetType('MihomoTray.ProcessArgs', $true)
             $svcOps    = $asm.GetType('MihomoTray.ServiceOps', $true)
             $svcAction = $asm.GetType('MihomoTray.ServiceAction', $true)
+
+            # 托盘的 DNS 覆写状态判断与 common.ps1 一致
+            $dnsType = $asm.GetType('MihomoTray.DnsOverride', $true)
+            $tplText = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.template.yaml'), [Text.Encoding]::UTF8)
+            $onYaml = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\dns\on.yaml'), [Text.Encoding]::UTF8)
+            $offYaml = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\dns\off.yaml'), [Text.Encoding]::UTF8)
+            $stateOf = {
+                param([string]$Cfg)
+                $a = New-Object object[] 3
+                $a[0] = $Cfg; $a[1] = $onYaml; $a[2] = $offYaml
+                return $dnsType.GetMethod('StateFromText').Invoke($null, $a)
+            }
+            Assert-Equal (& $stateOf $tplText) 'off' 'Tray: template is off'
+            Assert-Equal (& $stateOf (Set-DnsOverrideInText $tplText (Get-DnsSchemeBlock 'on') $true)) 'on' 'Tray: on config is on'
+            Assert-Equal (& $stateOf ((Set-DnsOverrideInText $tplText (Get-DnsSchemeBlock 'on') $true) -replace "`n", "`r`n")) 'on' 'Tray: CRLF on config is on'
+            Assert-Equal (& $stateOf (Set-StrictRouteInText $tplText $true)) 'custom' 'Tray: mismatched strict-route is custom'
+            Assert-Equal (& $stateOf "mode: rule`n") 'missing' 'Tray: no dns block'
 
             $invokeOne = {
                 param([type]$Type, [string]$MethodName, $Arg)

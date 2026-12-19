@@ -1,0 +1,69 @@
+# DNS 覆写 · 开启（防 DNS 泄露）
+#
+# 目标：本机所有域名都用境外 DoH（1.1.1.1 / 8.8.8.8）解析，而且查询本身经「美国组」的代理隧道发出。
+# 本地网络（运营商、校园网、路由器）只看得到发往节点的加密流量，看不到你在查哪些域名。
+#
+# 和关闭时相比，这里不留任何例外：
+#   · 国内域名也不再交给国内 DNS，否则国内域名的查询仍会被本地网络看到
+#   · 校园网门户、联网检测同样走境外 DNS
+# 代价（开之前请想清楚）：
+#   · 只能由校园网内部 DNS 解析的域名会解析失败，包括登录门户。需要先登录校园网时，先关掉本开关
+#   · 国内网站可能被解析到离美国更近的服务器，访问会变慢
+#   · 「美国组」两个节点都不可用时，所有域名一起解析失败（按设计不回落到国内 DNS，否则就泄露了）
+#
+# 为什么固定用「美国组」而不是「默认出口」：默认出口可以在面板里手动选成 DIRECT，
+# 那样 DNS 查询就变成直连，等于泄露。美国组只放 US- 节点，两个都不可用时直接失败，不会回落到直连。
+#
+# dns-override.cmd / dns-override.command 会把本文件从「dns:」那一行起的内容，
+# 原样写进 config.yaml 里「>>> dns-override >>>」两个标记之间，并把 tun.strict-route 设为 true
+# （严格路由：防止多网卡时系统把 DNS 请求从别的网卡直接发出去）。
+# 想改方案就改这里，改完重新运行一次 dns-override -State on。
+dns:
+  enable: true
+  ipv6: false
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  fake-ip-filter-mode: blacklist
+  fake-ip-filter:             # 这些域名返回真实 IP
+    - "rule-set:private-domain"
+    - "rule-set:infra-direct"
+    - "+.lan"
+    - "+.local"
+    - "+.xjtlu.edu.cn"
+    - "+.msftconnecttest.com"
+    - "+.msftncsi.com"
+    - "time.windows.com"
+    - "captive.apple.com"
+    - "time.apple.com"
+    - "time.*.apple.com"
+    - "+.ntp.org"
+    - "stun.*.*"
+    - "stun.*.*.*"
+    - "localhost.ptlogin2.qq.com"
+  use-system-hosts: false
+
+  # DNS 查询也按规则走（下面地址里的「#美国组」才会生效）。
+  # 这里没有 nameserver-policy：本方案不给任何域名留「用国内 DNS / 用系统 DNS」的例外。
+  respect-rules: true
+
+  # 只用来解析下面这些 DoH 服务器的主机名；这里全写成 IP，正常不会产生任何解析请求。
+  default-nameserver:
+    - https://1.1.1.1/dns-query
+    - https://8.8.8.8/dns-query
+
+  # 所有域名（国内、境外、未知）一律用境外 DoH，查询经「美国组」隧道发出。
+  nameserver:
+    - "https://1.1.1.1/dns-query#美国组"
+    - "https://8.8.8.8/dns-query#美国组"
+
+  # 即使连接本身最终直连，它的域名解析也走美国组，否则国内域名的查询仍会泄露。
+  direct-nameserver:
+    - "https://1.1.1.1/dns-query#美国组"
+    - "https://8.8.8.8/dns-query#美国组"
+
+  # 只用来解析「代理节点自己的服务器域名」。这里不能走美国组：订阅里的节点常用域名做服务器地址，
+  # 要连上美国组得先解析节点域名，而解析又要经过美国组，会互相卡死。
+  # 所以直接用加密的 DoH 发出：本地网络看不到查询内容，DNS 服务商也只看到节点域名，看不到你访问的网站。
+  proxy-server-nameserver:
+    - https://1.1.1.1/dns-query
+    - https://8.8.8.8/dns-query

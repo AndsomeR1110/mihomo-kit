@@ -175,6 +175,12 @@ rules:
   - MATCH,默认出口
 
 # ---------- DNS ----------
+# 下面整段 dns: 由「DNS 覆写」开关管理，同一个开关还管本文件底部的 tun.strict-route，两处要配套：
+#   off = 出厂默认（国内公共 DNS，最快）+ strict-route: false   → config/dns/off.yaml
+#   on  = 防 DNS 泄露（所有域名经「美国组」隧道用境外 DNS）+ strict-route: true → config/dns/on.yaml
+# 想调整两种方案就改那两个文件；标记之间的内容会在切换时被整段替换。
+# 切换：dns-override.cmd -State on|off（macOS：dns-override.command on|off）
+# >>> dns-override >>>
 dns:
   enable: true
   ipv6: false
@@ -213,6 +219,7 @@ dns:
     - https://223.5.5.5/dns-query
   direct-nameserver:          # 直连流量用当前网络自己的 DNS，换网后自动跟随
     - system
+# <<< dns-override <<<
 
 # ---------- 域名嗅探 ----------
 # 即使应用绕开了本地 DNS（如浏览器自带 DoH），也能从 TLS/HTTP 里识别出域名，
@@ -237,7 +244,7 @@ tun:
   device: Mihomo              # macOS 只允许 utun 开头的名字，内核会自动改用 utunN（日志里一条警告，可忽略）
   auto-route: true
   auto-detect-interface: true # 换网（学校/宿舍/热点）后自动跟随新网卡
-  strict-route: false         # 换网友好；IPv6 泄漏已由系统层关闭 IPv6 解决
+  strict-route: false         # 由「DNS 覆写」开关管理（开 = true，关 = false），不要单独手改
   dns-hijack:
     - any:53
     - tcp://any:53
