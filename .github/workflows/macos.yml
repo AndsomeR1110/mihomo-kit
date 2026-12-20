@@ -62,6 +62,9 @@ jobs:
       - name: 导入源：真实内核能加载各类分享链接、base64 订阅和 Clash 节点配置，地区组按名字归类
         run: bash .github/ci/imported-providers-smoke.sh
 
+      - name: 面板订阅：按面板设的间隔自动更新，内核读到流量和到期，能立即更新
+        run: bash .github/ci/panel-subscription-smoke.sh
+
       - name: 导入脚本（JXA）：粘贴的链接写进导入源、通过内核校验；认不出的内容不改任何文件；可列出、可清空
         run: |
           set -x

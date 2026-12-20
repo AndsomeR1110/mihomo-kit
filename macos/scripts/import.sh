@@ -88,7 +88,7 @@ case "$ACTION" in
     import)  set -- import "$ROOT" "$IN" "$OUT" ;;
     refresh) set -- sync "$ROOT" "$OUT" ;;
     clear)
-        rm -f "$PRIV_DIR/links.txt" "$PRIV_DIR/subscriptions.txt" "$PRIV_DIR"/import-[0-9a-f]*.yaml "$PRIV_DIR"/sub-*.cache
+        rm -f "$PRIV_DIR/links.txt" "$PRIV_DIR/subscriptions.txt" "$PRIV_DIR"/import-[0-9a-f]*.yaml "$PRIV_DIR"/sub-*.cache "$PRIV_DIR"/sub-*.meta.json
         ok '已删除导入的链接、订阅和 Clash 节点配置'
         set -- sync "$ROOT" "$OUT" ;;
 esac

@@ -2,6 +2,7 @@
 config/private/*.yaml
 config/private/subscription.txt
 config/private/*.txt
+config/private/*.json
 !config/private/*.example.yaml
 
 # 诊断报告（避免误提交）

@@ -11,6 +11,7 @@
 // v3.1：代理模式热切换（规则 / 全局 / 直连，调 scripts\proxy-mode.ps1）与「DNS 覆写」开关（scripts\dns-override.ps1）
 // v3.2：菜单里直接切节点（每个 select 分组一行，点开是节点列表 + 延迟，可测速）；子菜单 / 长列表滚动；
 //       「导入订阅 / 节点」（scripts\import-subscription.ps1）与「更新面板」（scripts\update-panel.ps1）入口
+// v3.3：「订阅」菜单——已用 / 总量 / 到期（内核读订阅响应头 subscription-userinfo）、立即更新订阅、打开面板成员页
 
 using System;
 using System.Collections.Generic;
@@ -65,6 +66,9 @@ namespace MihomoTray
         public static readonly string DnsSchemeDir = Path.Combine(RootDir, @"config\dns");
         public static readonly string ImportScript = Path.Combine(RootDir, @"scripts\import-subscription.ps1");
         public static readonly string UpdatePanelScript = Path.Combine(RootDir, @"scripts\update-panel.ps1");
+        public static readonly string SubscriptionFile = Path.Combine(RootDir, @"config\private\subscription.txt");
+        public static readonly string SubscriptionMetaFile = Path.Combine(RootDir, @"config\private\subscription-meta.json");
+        public const string SubscriptionProvider = "nodes"; // 主订阅所在的 proxy-provider
         public const string DelayTestUrl = "https://www.gstatic.com/generate_204";
 
         static string FindRoot()
@@ -123,8 +127,11 @@ namespace MihomoTray
         readonly PopupMenu menu = new PopupMenu();
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
         readonly Row header, startRow, stopRow, restartRow, panelRow, reportRow, quitRow;
-        readonly Row modeRow, dnsRow, importRow, updatePanelRow, moreRow, nodesLabel, testAllRow;
+        readonly Row modeRow, dnsRow, importRow, updatePanelRow, moreRow, nodesLabel, testAllRow, subRow;
         List<Row> groupRows = new List<Row>();
+        SubscriptionStatus sub;  // 主订阅的流量 / 到期（内核读订阅响应头得来）；内核没在运行时为 null
+        bool subMode;            // config\private\subscription.txt 里有订阅链接
+        bool refreshingSub;
 
         Icon iconOn, iconOff;
         ServiceState state = ServiceState.Unknown;
@@ -154,6 +161,8 @@ namespace MihomoTray
             modeRow.Submenu = ModeRows;
             dnsRow     = Row.Cmd("\uE72E", "◆", "DNS 覆写（防泄露）", null, ToggleDns);
             importRow  = Row.Cmd("\uE896", "＋", "导入订阅 / 节点", "链接、订阅都行", OpenImport);
+            subRow     = Row.Cmd("\uE753", "☁", "订阅", null, null);
+            subRow.Submenu = SubRows;
             panelRow   = Row.Cmd("\uE774", "◈", "打开面板", "双击图标", OpenPanel);
             updatePanelRow = Row.Cmd("\uE895", "⟳", "更新面板", "拉取 zashboard 最新版", UpdatePanel);
             reportRow  = Row.Cmd("\uE946", "☰", "详细状态报告", null, OpenReport);
@@ -161,6 +170,7 @@ namespace MihomoTray
             moreRow.Submenu = delegate { return new List<Row> { updatePanelRow, reportRow }; };
             quitRow    = Row.Cmd("\uE711", "✕", "退出托盘", "内核不受影响", ExitApp);
 
+            subMode = SubscriptionMeta.HasSubscription();
             RebuildRows();
             IntPtr handle = menu.Handle; // 预建窗口句柄：后台线程要靠它 BeginInvoke 回 UI 线程
             if (handle == IntPtr.Zero) Program.Log(new InvalidOperationException("menu handle"));
@@ -195,6 +205,7 @@ namespace MihomoTray
             rows.Add(modeRow);
             rows.Add(dnsRow);
             rows.Add(Row.Separator());
+            if (subMode) rows.Add(subRow);
             rows.Add(importRow);
             rows.Add(panelRow);
             rows.Add(Row.Separator());
@@ -227,7 +238,7 @@ namespace MihomoTray
                 if (stable != ServiceState.Unknown && stable != state) NotifyStable(state);
                 stable = state;
             }
-            if (state != ServiceState.Running) { exitName = null; mode = null; ApplySnapshot(null); }
+            if (state != ServiceState.Running) { exitName = null; mode = null; sub = null; ApplySnapshot(null); }
             exitAt = DateTime.MinValue; // 状态一变就尽快刷新出口
             UpdateUi();
         }
@@ -273,6 +284,8 @@ namespace MihomoTray
             dnsRow.Enabled = !busy;
             importRow.Enabled = !busy;
             updatePanelRow.Enabled = !busy;
+            subRow.Hint = sub != null && sub.HasUsage ? SubUsage.ShortHint(sub) : null;
+            subRow.Tone = sub != null && sub.HasUsage ? SubUsage.HintTone(sub, DateTime.Now) : Tone.Dim;
 
             bool canPick = !busy && running && proxies != null;
             foreach (Row r in groupRows)
@@ -346,15 +359,18 @@ namespace MihomoTray
         {
             if (Interlocked.CompareExchange(ref fetching, 1, 0) != 0) return;
             exitAt = DateTime.UtcNow;
+            bool wantSub = subMode;
             ThreadPool.QueueUserWorkItem(delegate
             {
                 string name = null;
                 string liveMode = null;
                 ProxySnapshot snap = null;
+                SubscriptionStatus subSnap = null;
                 bool ok = true;
                 try { name = MihomoApi.ResolveExit(out liveMode); }
                 catch { ok = false; }
                 if (ok) { try { snap = MihomoApi.Snapshot(); } catch { snap = null; } }
+                if (ok && wantSub) { try { subSnap = MihomoApi.Provider(Config.SubscriptionProvider); } catch { subSnap = null; } }
                 Post(delegate
                 {
                     Interlocked.Exchange(ref fetching, 0);
@@ -362,6 +378,7 @@ namespace MihomoTray
                     if (state != ServiceState.Running) return;
                     exitName = MihomoApi.Friendly(name);
                     mode = liveMode;
+                    sub = subSnap;
                     if (snap != null) ApplySnapshot(snap);
                     UpdateUi();
                     menu.RefreshChild();
@@ -446,6 +463,70 @@ namespace MihomoTray
             });
         }
 
+        // ── 订阅：流量 / 到期 / 立即更新 / 成员页 ──────────────────────
+        List<Row> SubRows()
+        {
+            List<Row> list = new List<Row>();
+            bool running = state == ServiceState.Running;
+            string title = SubscriptionMeta.Title();
+            if (title != null) list.Add(Row.Label(title));
+            if (sub != null && sub.HasUsage)
+            {
+                list.Add(Row.Cmd("\uE9D9", "▤", SubUsage.UsedLine(sub), SubUsage.LeftHint(sub), null));
+                string exp = SubUsage.ExpireLine(sub, DateTime.Now);
+                if (exp != null)
+                {
+                    Row er = Row.Cmd("\uE787", "▦", exp, SubUsage.DaysHint(sub, DateTime.Now), null);
+                    er.Tone = SubUsage.ExpireTone(sub, DateTime.Now);
+                    list.Add(er);
+                }
+            }
+            else
+            {
+                list.Add(Row.Cmd("\uE946", "ⓘ", running ? "订阅没有提供流量信息" : "代理没在运行，读不到流量", null, null));
+            }
+            if (sub != null && sub.UpdatedAt > DateTime.MinValue)
+                list.Add(Row.Cmd("\uE823", "◷", "上次更新", sub.UpdatedAt.ToString("MM-dd HH:mm"), null));
+            int iv = SubscriptionMeta.IntervalSec();
+            if (iv > 0) list.Add(Row.Cmd("\uE895", "⟳", "自动更新", "每 " + SubUsage.IntervalText(iv), null));
+            list.Add(Row.Separator());
+            Row upd = Row.Cmd("\uE72C", "↻", refreshingSub ? "更新中…" : "立即更新订阅", "重新拉节点和流量", RefreshSubscription);
+            upd.Enabled = running && !busy && !refreshingSub;
+            list.Add(upd);
+            string web = SubscriptionMeta.WebPage();
+            if (web != null)
+            {
+                Uri wu = new Uri(web);
+                list.Add(Row.Cmd("\uE774", "◈", "打开成员页", wu.Host, delegate { Launch(web, null, null); }));
+            }
+            return list;
+        }
+
+        // PUT /providers/proxies/nodes：内核马上重新拉订阅（节点、流量、到期都会更新）
+        void RefreshSubscription()
+        {
+            if (refreshingSub || busy || state != ServiceState.Running) return;
+            refreshingSub = true;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string err = null;
+                SubscriptionStatus st = null;
+                try { MihomoApi.UpdateProvider(Config.SubscriptionProvider); }
+                catch (Exception ex) { err = ex.Message; }
+                try { st = MihomoApi.Provider(Config.SubscriptionProvider); } catch { st = null; }
+                Post(delegate
+                {
+                    refreshingSub = false;
+                    if (st != null) sub = st;
+                    if (err != null) Balloon("订阅没有更新成功", err, ToolTipIcon.Warning);
+                    else Balloon("订阅已更新", st != null && st.HasUsage ? SubUsage.UsedLine(st) : "节点已重新拉取", ToolTipIcon.Info);
+                    exitAt = DateTime.MinValue;
+                    UpdateUi();
+                    Poll();
+                });
+            });
+        }
+
         void TestGroup(string group) { RunDelayTest(new List<string> { group }); }
 
         void TestAll()
@@ -483,6 +564,9 @@ namespace MihomoTray
         {
             if (e.Button != MouseButtons.Right) return;
             dnsState = DnsOverride.ReadState(); // 读的是本地小文件，很快
+            bool hadSub = subMode;
+            subMode = SubscriptionMeta.HasSubscription();
+            if (subMode && !hadSub) exitAt = DateTime.MinValue; // 刚导入订阅：马上读一次流量
             Poll(); // 打开前同步一次，所见即所得
             RebuildRows();
             UpdateUi();
@@ -1320,6 +1404,17 @@ namespace MihomoTray
             return ProxySnapshot.Parse(Get(PanelLink.ReadApi(), "/proxies"));
         }
 
+        public static SubscriptionStatus Provider(string name)
+        {
+            return SubscriptionStatus.Parse(Get(PanelLink.ReadApi(), "/providers/proxies/" + Uri.EscapeDataString(name)));
+        }
+
+        // 订阅服务器慢时拉取要一会儿，给足 30 秒
+        public static void UpdateProvider(string name)
+        {
+            Send(PanelLink.ReadApi(), "PUT", "/providers/proxies/" + Uri.EscapeDataString(name), null, 30000);
+        }
+
         static void Send(ApiEndpoint ep, string method, string path, string json, int timeoutMs)
         {
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(ep.Base + path);
@@ -1458,6 +1553,212 @@ namespace MihomoTray
         {
             object v;
             return d.TryGetValue(key, out v) && v != null ? v.ToString() : "";
+        }
+    }
+
+    // ═══════════════════════════ 订阅：流量 / 到期 / 成员页 ═══════════════════════════
+    // 流量和到期是内核每次更新订阅时从响应头 subscription-userinfo 读的（GET /providers/proxies/nodes 的 subscriptionInfo）。
+    // 成员页地址、订阅名称、更新间隔由导入脚本存在 config\private\subscription-meta.json（common.ps1 的 Save-SubscriptionMeta）。
+    sealed class SubscriptionStatus
+    {
+        public bool HasUsage;
+        public long Upload, Download, Total, Expire; // Expire：Unix 秒，0 = 不过期
+        public DateTime UpdatedAt = DateTime.MinValue; // 本地时间
+
+        public long Used { get { return Upload + Download; } }
+
+        public static SubscriptionStatus Parse(Dictionary<string, object> p)
+        {
+            SubscriptionStatus s = new SubscriptionStatus();
+            if (p == null) return s;
+            Dictionary<string, object> info = Field(p, "subscriptionInfo") as Dictionary<string, object>;
+            if (info != null)
+            {
+                s.Upload = Num(info, "Upload");
+                s.Download = Num(info, "Download");
+                s.Total = Num(info, "Total");
+                s.Expire = Num(info, "Expire");
+                s.HasUsage = true;
+            }
+            object ua = Field(p, "updatedAt");
+            DateTime t;
+            if (ua != null && DateTime.TryParse(ua.ToString(), System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out t) && t.Year > 2000)
+                s.UpdatedAt = t.ToLocalTime();
+            return s;
+        }
+
+        // 字段名大小写都认（内核输出 Upload / Download / Total / Expire）
+        static object Field(Dictionary<string, object> d, string key)
+        {
+            object v;
+            if (d.TryGetValue(key, out v)) return v;
+            foreach (KeyValuePair<string, object> kv in d)
+                if (string.Equals(kv.Key, key, StringComparison.OrdinalIgnoreCase)) return kv.Value;
+            return null;
+        }
+
+        static long Num(Dictionary<string, object> d, string key)
+        {
+            object v = Field(d, key);
+            if (v == null) return 0;
+            try { long n = Convert.ToInt64(v, System.Globalization.CultureInfo.InvariantCulture); return n < 0 ? 0 : n; }
+            catch { return 0; }
+        }
+    }
+
+    static class SubUsage
+    {
+        static readonly System.Globalization.CultureInfo Inv = System.Globalization.CultureInfo.InvariantCulture;
+
+        // 和面板一致：1 GB = 10^9 字节
+        public static string Bytes(double b)
+        {
+            if (b < 0) b = 0;
+            if (b >= 1e12) return (b / 1e12).ToString("0.00", Inv) + " TB";
+            if (b >= 1e9) return (b / 1e9).ToString("0.0", Inv) + " GB";
+            if (b >= 1e6) return (b / 1e6).ToString("0.0", Inv) + " MB";
+            if (b >= 1e3) return (b / 1e3).ToString("0", Inv) + " KB";
+            return b.ToString("0", Inv) + " B";
+        }
+
+        public static string UsedLine(SubscriptionStatus s)
+        {
+            if (s.Total > 0) return "已用 " + Bytes(s.Used) + " / 共 " + Bytes(s.Total);
+            return "已用 " + Bytes(s.Used);
+        }
+
+        public static string LeftHint(SubscriptionStatus s)
+        {
+            if (s.Total <= 0) return null;
+            if (s.Used >= s.Total) return "已用完";
+            return "剩 " + Bytes(s.Total - s.Used);
+        }
+
+        // 主菜单「订阅」右侧：有总量显示剩余，否则显示已用
+        public static string ShortHint(SubscriptionStatus s)
+        {
+            string left = LeftHint(s);
+            return left != null ? left : "已用 " + Bytes(s.Used);
+        }
+
+        public static int DaysLeft(SubscriptionStatus s, DateTime now)
+        {
+            DateTime at = ExpireAt(s);
+            return (int)Math.Floor((at.Date - now.Date).TotalDays);
+        }
+
+        static DateTime ExpireAt(SubscriptionStatus s)
+        {
+            return new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(s.Expire).ToLocalTime();
+        }
+
+        public static string ExpireLine(SubscriptionStatus s, DateTime now)
+        {
+            if (s.Expire <= 0) return null;
+            string day = ExpireAt(s).ToString("yyyy-MM-dd", Inv);
+            int d = DaysLeft(s, now);
+            if (d < 0) return day + " 已到期";
+            return day + " 到期";
+        }
+
+        public static string DaysHint(SubscriptionStatus s, DateTime now)
+        {
+            if (s.Expire <= 0) return null;
+            int d = DaysLeft(s, now);
+            if (d < 0) return null;
+            if (d == 0) return "今天";
+            return "还有 " + d + " 天";
+        }
+
+        public static Tone ExpireTone(SubscriptionStatus s, DateTime now)
+        {
+            if (s.Expire <= 0) return Tone.Dim;
+            int d = DaysLeft(s, now);
+            if (d < 0) return Tone.Bad;
+            if (d <= 3) return Tone.Warn;
+            return Tone.Dim;
+        }
+
+        // 主菜单提示的颜色：用完或过期红，剩不到 10% 或 3 天内到期黄
+        public static Tone HintTone(SubscriptionStatus s, DateTime now)
+        {
+            if (s.Total > 0 && s.Used >= s.Total) return Tone.Bad;
+            Tone t = ExpireTone(s, now);
+            if (t == Tone.Bad) return Tone.Bad;
+            if (s.Total > 0 && (s.Total - s.Used) * 10 < s.Total) return Tone.Warn;
+            return t;
+        }
+
+        public static string IntervalText(int sec)
+        {
+            if (sec % 86400 == 0) return (sec / 86400) + " 天";
+            if (sec % 3600 == 0) return (sec / 3600) + " 小时";
+            return Math.Max(1, sec / 60) + " 分钟";
+        }
+    }
+
+    static class SubscriptionMeta
+    {
+        // subscription.txt 里有一行 http(s) 链接 = 订阅模式（和 common.ps1 的 Test-SubscriptionMode 同口径，只看有没有）
+        public static bool HasSubscription()
+        {
+            try
+            {
+                if (!File.Exists(Config.SubscriptionFile)) return false;
+                foreach (string line in File.ReadAllLines(Config.SubscriptionFile, Encoding.UTF8))
+                {
+                    string t = line.Trim().TrimStart('\uFEFF');
+                    if (t.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || t.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        static Dictionary<string, object> Read()
+        {
+            try
+            {
+                if (!File.Exists(Config.SubscriptionMetaFile)) return null;
+                FileInfo fi = new FileInfo(Config.SubscriptionMetaFile);
+                if (fi.Length > 64 * 1024) return null;
+                return new JavaScriptSerializer().DeserializeObject(File.ReadAllText(Config.SubscriptionMetaFile, Encoding.UTF8)) as Dictionary<string, object>;
+            }
+            catch { return null; }
+        }
+
+        static string Str(Dictionary<string, object> d, string key)
+        {
+            object v;
+            return d != null && d.TryGetValue(key, out v) && v != null ? v.ToString() : "";
+        }
+
+        // 成员页：只认 https、通过 PanelLink 的安全检查
+        public static string WebPage()
+        {
+            return SafeWebPage(Str(Read(), "web_page_url"));
+        }
+
+        public static string SafeWebPage(string url)
+        {
+            if (string.IsNullOrEmpty(url) || url.Length > 512 || !url.StartsWith("https://", StringComparison.Ordinal)) return null;
+            string canonical;
+            if (!PanelLink.TryGetSafeHttpUrl(url, out canonical)) return null;
+            return canonical.StartsWith("https://", StringComparison.Ordinal) ? canonical : null;
+        }
+
+        public static string Title()
+        {
+            string t = Regex.Replace(Str(Read(), "title"), @"[\x00-\x1F\x7F]", "").Trim();
+            if (t.Length == 0) return null;
+            return t.Length > 40 ? t.Substring(0, 40) : t;
+        }
+
+        public static int IntervalSec()
+        {
+            int n;
+            return int.TryParse(Str(Read(), "interval_sec"), out n) && n > 0 ? n : 0;
         }
     }
 

@@ -102,6 +102,97 @@ function shortHash(s) {           // FNV-1a 32 位，只用来给导入源起个
     return ('0000000' + h.toString(16)).slice(-8);
 }
 
+// ---------- 订阅响应头：更新间隔 / 流量 / 到期 / 成员页（与 common.ps1 的 Get-SubscriptionHeaderInfo 同一套规则） ----------
+function parseHeaders(text) {         // curl -D 的输出；跟随跳转时有多段，只取最后一段
+    var h = {};
+    String(text || '').replace(/\r/g, '').split('\n').forEach(function (l) {
+        if (/^HTTP\/\S+\s+\d{3}/.test(l)) { h = {}; return; }
+        var i = l.indexOf(':');
+        if (i <= 0) return;
+        var k = l.substring(0, i).trim().toLowerCase();
+        if (k) h[k] = l.substring(i + 1).trim();
+    });
+    return h;
+}
+
+function parseUserinfo(v) {
+    if (!v) return null;
+    var r = {}, n = 0;
+    String(v).split(';').forEach(function (p) {
+        var m = /^\s*(upload|download|total|expire)\s*=\s*(\d{1,19})\s*$/i.exec(p);
+        if (m) { r[m[1].toLowerCase()] = Number(m[2]); n++; }
+    });
+    if (!n) return null;
+    return { upload: r.upload || 0, download: r.download || 0, total: r.total || 0, expire: r.expire || 0 };
+}
+
+function safeWebPage(u) {
+    u = String(u || '').trim();
+    if (!u || u.length > 512 || !/^https:\/\/[^\s\x00-\x1F\x7F"'<>`\\]+$/.test(u)) return '';
+    var m = /^https:\/\/([^/?#]*)/.exec(u);
+    if (!m || !m[1] || m[1].indexOf('@') >= 0) return '';
+    return u;
+}
+
+function profileTitle(v) {
+    var t = String(v || '').trim();
+    var m = /^base64:(.+)$/.exec(t);
+    if (m) { t = base64Loose(m[1]); if (t === null) return ''; }
+    t = t.replace(/[\x00-\x1F\x7F]/g, '').trim();
+    return t.length > 60 ? t.substring(0, 60) : t;
+}
+
+function headerInfo(h) {
+    h = h || {};
+    var hours = /^\s*\d+\s*$/.test(h['profile-update-interval'] || '') ? parseInt(h['profile-update-interval'], 10) : 0;
+    return {
+        interval: hours >= 1 && hours <= 168 ? hours * 3600 : 0,
+        webPage: safeWebPage(h['profile-web-page-url']),
+        title: profileTitle(h['profile-title']),
+        usage: parseUserinfo(h['subscription-userinfo'])
+    };
+}
+
+function formatBytes(b) {             // 和面板一致：1 GB = 10^9 字节
+    b = Math.max(0, Number(b) || 0);
+    if (b >= 1e12) return (b / 1e12).toFixed(2) + ' TB';
+    if (b >= 1e9) return (b / 1e9).toFixed(1) + ' GB';
+    if (b >= 1e6) return (b / 1e6).toFixed(1) + ' MB';
+    if (b >= 1e3) return Math.round(b / 1e3) + ' KB';
+    return Math.round(b) + ' B';
+}
+
+function pad2(n) { return (n < 10 ? '0' : '') + n; }
+function ymd(d) { return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
+
+// 一行流量 / 到期说明；u 的字段大小写都认（响应头是小写，内核 subscriptionInfo 是 Upload / Download / Total / Expire）
+function formatUsage(u, now) {
+    if (!u) return '';
+    var g = function (k) { return Number(u[k] !== undefined ? u[k] : u[k.charAt(0).toUpperCase() + k.slice(1)]) || 0; };
+    var used = g('upload') + g('download'), total = g('total'), exp = g('expire'), parts = [];
+    if (total > 0) {
+        var head = '已用 ' + formatBytes(used) + ' / 共 ' + formatBytes(total);
+        parts.push(used >= total ? head + '，已用完' : head + '，剩 ' + formatBytes(total - used));
+    } else {
+        parts.push('已用 ' + formatBytes(used));
+    }
+    if (exp > 0) {
+        now = now || new Date();
+        var at = new Date(exp * 1000);
+        var days = Math.round((new Date(at.getFullYear(), at.getMonth(), at.getDate()) - new Date(now.getFullYear(), now.getMonth(), now.getDate())) / 86400000);
+        if (days < 0) parts.push('已于 ' + ymd(at) + ' 到期');
+        else if (days === 0) parts.push('今天到期');
+        else parts.push(ymd(at) + ' 到期（还有 ' + days + ' 天）');
+    }
+    return parts.join('，');
+}
+
+function intervalText(sec) {
+    if (sec % 86400 === 0) return (sec / 86400) + ' 天';
+    if (sec % 3600 === 0) return (sec / 3600) + ' 小时';
+    return Math.max(1, Math.floor(sec / 60)) + ' 分钟';
+}
+
 function splitLines(text) {
     var out = [];
     String(text || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n').forEach(function (line) {
@@ -244,7 +335,7 @@ function renderProviders(entries) {
     var out = [];
     entries.forEach(function (e) {
         out.push('  ' + e.name + ':', '    type: ' + e.kind);
-        if (e.kind === 'http') out.push('    url: "' + e.url.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"', '    interval: 86400');
+        if (e.kind === 'http') out.push('    url: "' + e.url.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"', '    interval: ' + (e.interval > 0 ? e.interval : 86400));
         out.push('    path: ' + e.path, '    health-check: ' + HEALTH);
     });
     return out;
@@ -388,14 +479,47 @@ function entriesFor(priv) {
     return e;
 }
 
-function allNames(priv, entries) {
+// 拉一次订阅：内容 + 响应头。拉不到返回 null
+function fetchSub(url) {
+    var out;
+    try {
+        out = shell('T=$(mktemp -d) && trap \'rm -rf "$T"\' EXIT && curl -sSL --fail -A mihomo/1.19.32 --max-time 20 -D "$T/h" -o "$T/b" ' + sq(url) +
+                    ' && cat "$T/h" && printf "\\n@@BODY@@\\n" && cat "$T/b"');
+    } catch (x) { return null; }
+    out = String(out).replace(/\r\n?/g, '\n');   // do shell script 默认把换行换成 \r
+    var i = out.indexOf('\n@@BODY@@\n');
+    if (i < 0) return null;
+    return { headers: parseHeaders(out.substring(0, i)), body: out.substring(i + 10) };
+}
+
+// 每个订阅一份 <名字>.meta.json：成员页、名称、更新间隔（菜单栏「订阅」和 status 用；拉不到订阅时沿用上次的间隔）
+function metaPath(priv, name) { return priv + '/' + name + '.meta.json'; }
+function readMeta(priv, name) {
+    try { var m = JSON.parse(readFile(metaPath(priv, name)) || 'null'); return m && typeof m === 'object' ? m : null; } catch (x) { return null; }
+}
+
+function allNames(priv, entries, report) {
     var names = [];
     var nodes = readFile(priv + '/nodes.yaml');
     if (nodes) names = names.concat(yamlNodeNames(nodes));
     readLines(priv + '/links.txt').forEach(function (l) { var n = shareLinkName(l); if (n) names.push(n); });
     entries.forEach(function (e) {
         if (e.kind === 'http') {
-            try { names = names.concat(namesFromContent(shell('curl -sSL --fail -A mihomo/1.19.32 --max-time 20 ' + sq(e.url)))); } catch (x) { /* 拉不到就跳过 */ }
+            var f = fetchSub(e.url);
+            if (f) {
+                names = names.concat(namesFromContent(f.body));
+                var info = headerInfo(f.headers);
+                var host = (/^https?:\/\/(?:[^@/?#]*@)?([^/?#:]+)/.exec(e.url) || [])[1] || '';
+                writeFile(metaPath(priv, e.name), JSON.stringify({ host: host, title: info.title, web_page_url: info.webPage,
+                    interval_sec: info.interval, saved_at: new Date().toISOString() }, null, 2) + '\n');
+                if (report) {
+                    var label = info.title || host;
+                    if (info.usage) report.push('订阅 ' + label + '：' + formatUsage(info.usage));
+                    if (info.interval > 0) report.push('订阅 ' + label + '：按服务端设置每 ' + intervalText(info.interval) + '自动更新');
+                }
+            }
+            var m = readMeta(priv, e.name);
+            if (m && m.interval_sec > 0 && m.interval_sec <= 168 * 3600) e.interval = m.interval_sec;
         } else if (e.name !== 'links') {
             names = names.concat(yamlNodeNames(readFile(priv + '/' + e.path.replace('./private/', '')) || ''));
         }
@@ -424,8 +548,12 @@ function sync(root, outPath, report) {
     var lay = updateLayout(cfg);
     lay.changes.forEach(function (c) { report.push('分组升级：' + c); });
     lay.skipped.forEach(function (c) { report.push('分组升级跳过：' + c); });
+    var names = allNames(priv, entries, report);   // 先拉订阅：响应头里的更新间隔要写进 provider
+    listDir(priv).filter(function (f) { return /^sub-[0-9a-f]{8}\.meta\.json$/.test(f); }).forEach(function (f) {
+        if (!entries.some(function (e) { return e.name + '.meta.json' === f; })) shell('rm -f ' + sq(priv + '/' + f));
+    });
     var t = setImportedProviders(lay.text, entries);
-    var rf = updateRegionFilters(t, allNames(priv, entries));
+    var rf = updateRegionFilters(t, names);
     if (rf.removed.length) report.push('没有这些地区的节点，已取消分组过滤（组里是全部节点）：' + rf.removed.join('、'));
     if (rf.restored.length) report.push('已按节点名自动归类：' + rf.restored.join('、'));
     report.push('导入源：' + entries.length + ' 个');
@@ -470,5 +598,16 @@ function run(argv) {
     }
     if (cmd === 'sync') { sync(root, argv[2], report); return report.join('\n'); }
     if (cmd === 'names') return entriesFor(priv).map(function (e) { return e.name; }).join('\n');
+    // status.sh 用：每个订阅一行「名称<TAB>流量 / 到期<TAB>成员页」；argv[2] 是存着内核 GET /providers/proxies 回答的文件
+    if (cmd === 'usage') {
+        var provs = {};
+        try { provs = (JSON.parse(readFile(argv[2]) || '{}').providers) || {}; } catch (x) { provs = {}; }
+        return entriesFor(priv).filter(function (e) { return e.kind === 'http'; }).map(function (e) {
+            var m = readMeta(priv, e.name) || {}, p = provs[e.name] || {};
+            var name = profileTitle(m.title) || m.host || e.name;
+            var u = p.subscriptionInfo ? formatUsage(p.subscriptionInfo) : '没有提供用量信息（或内核还没拉到）';
+            return [name, u, safeWebPage(m.web_page_url)].join('\t');
+        }).join('\n');
+    }
     throw new Error('未知命令：' + cmd);
 }

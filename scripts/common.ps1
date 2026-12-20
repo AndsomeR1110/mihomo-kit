@@ -1246,17 +1246,189 @@ function Get-SubscriptionNodeNamesFromText([string]$Text) {
 }
 
 # 直连拉一次订阅，提取节点名列表（拉不到返回 $null）
+# ---------- 订阅响应头：更新间隔 / 流量 / 到期 / 成员页 ----------
+# 面板（node-console 等）在订阅的响应头里带：profile-update-interval（小时）、
+# subscription-userinfo（upload=…; download=…; total=…; expire=…）、profile-web-page-url（成员页）、profile-title。
+# 导入主订阅时读一次：内核按服务端设的间隔自动更新；成员页地址等存进 private\subscription-meta.json，
+# 托盘「订阅」菜单和 status 用。流量 / 到期由内核每次更新订阅时自己读，不靠这个文件。
+$SubscriptionMetaFile = Join-Path $PrivDir 'subscription-meta.json'
+$SubscriptionIntervalDefault = 86400
+
+# curl -D 写出的响应头 → 小写键的哈希表；跟随跳转时有多段，只取最后一段
+function ConvertFrom-HttpHeaderLines([string[]]$Lines) {
+    $h = @{}
+    foreach ($raw in @($Lines)) {
+        $l = ([string]$raw).TrimEnd("`r")
+        if ($l -match '^HTTP/\S+\s+\d{3}') { $h = @{}; continue }
+        $i = $l.IndexOf(':')
+        if ($i -le 0) { continue }
+        $k = $l.Substring(0, $i).Trim().ToLowerInvariant()
+        if ($k) { $h[$k] = $l.Substring($i + 1).Trim() }
+    }
+    return $h
+}
+
+function ConvertFrom-SubscriptionUserinfo([string]$Value) {
+    if ([string]::IsNullOrWhiteSpace($Value)) { return $null }
+    $r = @{}
+    foreach ($part in ($Value -split ';')) {
+        if ($part -match '^\s*(upload|download|total|expire)\s*=\s*(\d{1,19})\s*$') {
+            $n = [int64]0
+            if ([int64]::TryParse($Matches[2], [ref]$n)) { $r[$Matches[1].ToLowerInvariant()] = $n }
+        }
+    }
+    if ($r.Count -eq 0) { return $null }
+    foreach ($k in @('upload', 'download', 'total', 'expire')) { if (-not $r.ContainsKey($k)) { $r[$k] = [int64]0 } }
+    return [pscustomobject]@{ Upload = $r['upload']; Download = $r['download']; Total = $r['total']; Expire = $r['expire'] }
+}
+
+# 成员页地址只认 https、没有账号密码、没有空白和引号等字符，最长 512
+function ConvertTo-SafeWebPageUrl([string]$Url) {
+    if ([string]::IsNullOrWhiteSpace($Url)) { return '' }
+    $u = $Url.Trim()
+    if ($u.Length -gt 512 -or $u -notmatch '^https://[^\s\x00-\x1F\x7F"''<>`\\]+$') { return '' }
+    $parsed = $null
+    if (-not [Uri]::TryCreate($u, [UriKind]::Absolute, [ref]$parsed)) { return '' }
+    if ($parsed.Scheme -ne 'https' -or [string]::IsNullOrEmpty($parsed.Host) -or -not [string]::IsNullOrEmpty($parsed.UserInfo)) { return '' }
+    return $u
+}
+
+function ConvertFrom-ProfileTitle([string]$Value) {
+    if ([string]::IsNullOrWhiteSpace($Value)) { return '' }
+    $t = $Value.Trim()
+    if ($t -match '^base64:(.+)$') {
+        try { $t = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Matches[1].Trim())) } catch { return '' }
+    }
+    $t = ($t -replace '[\x00-\x1F\x7F]', '').Trim()
+    if ($t.Length -gt 60) { $t = $t.Substring(0, 60) }
+    return $t
+}
+
+# 响应头 → 更新间隔（秒，0 = 服务端没说）、成员页、标题、流量
+function Get-SubscriptionHeaderInfo([hashtable]$Headers) {
+    if ($null -eq $Headers) { $Headers = @{} }
+    $interval = 0
+    $hours = 0
+    if ($Headers.ContainsKey('profile-update-interval') -and [int]::TryParse(([string]$Headers['profile-update-interval']).Trim(), [ref]$hours)) {
+        if ($hours -ge 1 -and $hours -le 168) { $interval = $hours * 3600 }
+    }
+    return [pscustomobject]@{
+        IntervalSec = $interval
+        WebPage     = ConvertTo-SafeWebPageUrl ([string]$Headers['profile-web-page-url'])
+        Title       = ConvertFrom-ProfileTitle ([string]$Headers['profile-title'])
+        Usage       = ConvertFrom-SubscriptionUserinfo ([string]$Headers['subscription-userinfo'])
+    }
+}
+
+# 拉一次订阅：节点名（归类地区组用）+ 响应头信息。拉不到返回 $null
+function Get-SubscriptionFetch([string]$Url, [int]$TimeoutSec = 25) {
+    $hdr = [IO.Path]::GetTempFileName()
+    try {
+        $r = Invoke-Native 'curl.exe' @('-sSL', '--fail', '-A', 'mihomo/1.19.32', '--max-time', "$TimeoutSec", '-D', $hdr, $Url)
+        if ($r.ExitCode -ne 0) { return $null }
+        $lines = @()
+        if (Test-Path -LiteralPath $hdr) { $lines = [IO.File]::ReadAllLines($hdr) }
+        return [pscustomobject]@{
+            Names = (Get-NodeNamesFromSubscriptionContent ($r.Output -join "`n"))
+            Info  = Get-SubscriptionHeaderInfo (ConvertFrom-HttpHeaderLines $lines)
+        }
+    } finally {
+        Remove-Item -LiteralPath $hdr -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Get-SubscriptionNodeNames([string]$Url, [int]$TimeoutSec = 25) {
-    $r = Invoke-Native 'curl.exe' @('-sSL', '--fail', '-A', 'mihomo/1.19.32', '--max-time', "$TimeoutSec", $Url)
-    if ($r.ExitCode -ne 0) { return $null }
-    return (Get-NodeNamesFromSubscriptionContent ($r.Output -join "`n"))
+    $f = Get-SubscriptionFetch $Url $TimeoutSec
+    if ($null -eq $f) { return $null }
+    return $f.Names
+}
+
+function Save-SubscriptionMeta($Info, [string]$Url) {
+    $srcHost = ''
+    $parsed = $null
+    if ([Uri]::TryCreate($Url, [UriKind]::Absolute, [ref]$parsed)) { $srcHost = $parsed.Host }
+    $o = [ordered]@{
+        host         = $srcHost
+        title        = [string]$Info.Title
+        web_page_url = [string]$Info.WebPage
+        interval_sec = [int]$Info.IntervalSec
+        saved_at     = (Get-Date).ToString('yyyy-MM-ddTHH:mm:ss')
+    }
+    New-Item -ItemType Directory -Path $PrivDir -Force | Out-Null
+    [IO.File]::WriteAllText($SubscriptionMetaFile, ($o | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
+}
+
+function Read-SubscriptionMeta {
+    if (-not (Test-Path -LiteralPath $SubscriptionMetaFile)) { return $null }
+    try {
+        $m = [IO.File]::ReadAllText($SubscriptionMetaFile, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        if ($null -eq $m) { return $null }
+        return [pscustomobject]@{
+            Host    = [string]$m.host
+            Title   = ConvertFrom-ProfileTitle ([string]$m.title)
+            WebPage = ConvertTo-SafeWebPageUrl ([string]$m.web_page_url)
+            IntervalSec = [int]$m.interval_sec
+        }
+    } catch { return $null }
+}
+
+# 流量单位和面板一致：1 GB = 10^9 字节
+function Format-TrafficBytes([double]$Bytes) {
+    $ci = [Globalization.CultureInfo]::InvariantCulture
+    if ($Bytes -lt 0) { $Bytes = 0 }
+    if ($Bytes -ge 1e12) { return [string]::Format($ci, '{0:0.00} TB', $Bytes / 1e12) }
+    if ($Bytes -ge 1e9)  { return [string]::Format($ci, '{0:0.0} GB', $Bytes / 1e9) }
+    if ($Bytes -ge 1e6)  { return [string]::Format($ci, '{0:0.0} MB', $Bytes / 1e6) }
+    if ($Bytes -ge 1e3)  { return [string]::Format($ci, '{0:0} KB', $Bytes / 1e3) }
+    return [string]::Format($ci, '{0:0} B', $Bytes)
+}
+
+function Format-IntervalText([int]$Seconds) {
+    if ($Seconds -le 0) { return '' }
+    if ($Seconds % 86400 -eq 0) { return ('{0} 天' -f ($Seconds / 86400)) }
+    if ($Seconds % 3600 -eq 0) { return ('{0} 小时' -f ($Seconds / 3600)) }
+    return ('{0} 分钟' -f [Math]::Max(1, [int]($Seconds / 60)))
+}
+
+# 一行流量 / 到期说明。$Usage：Upload / Download / Total / Expire（内核 subscriptionInfo 或响应头）
+function Format-SubscriptionUsage($Usage, [datetime]$Now = (Get-Date)) {
+    if ($null -eq $Usage) { return '' }
+    $used = [double]$Usage.Upload + [double]$Usage.Download
+    $total = [double]$Usage.Total
+    $parts = @()
+    if ($total -gt 0) {
+        $head = '已用 {0} / 共 {1}' -f (Format-TrafficBytes $used), (Format-TrafficBytes $total)
+        if ($used -ge $total) { $parts += ($head + '，已用完') }
+        else { $parts += ('{0}，剩 {1}' -f $head, (Format-TrafficBytes ($total - $used))) }
+    } else {
+        $parts += ('已用 {0}' -f (Format-TrafficBytes $used))
+    }
+    $exp = [int64]$Usage.Expire
+    if ($exp -gt 0) {
+        $at = [DateTimeOffset]::FromUnixTimeSeconds($exp).ToLocalTime().DateTime
+        $days = [int][Math]::Floor(($at.Date - $Now.Date).TotalDays)
+        $day = $at.ToString('yyyy-MM-dd')
+        if ($days -lt 0) { $parts += "已于 $day 到期" }
+        elseif ($days -eq 0) { $parts += '今天到期' }
+        else { $parts += ('{0} 到期（还有 {1} 天）' -f $day, $days) }
+    }
+    return ($parts -join '，')
+}
+
+# 内核 /providers/proxies/{name} 的 subscriptionInfo（字段 Upload / Download / Total / Expire）
+function Get-ProviderUsage([string]$Name = 'nodes') {
+    try { $p = Invoke-Api ('/providers/proxies/' + [Uri]::EscapeDataString($Name)) } catch { return $null }
+    if ($null -eq $p -or $null -eq $p.subscriptionInfo) { return $null }
+    $s = $p.subscriptionInfo
+    return [pscustomobject]@{ Upload = [int64]$s.Upload; Download = [int64]$s.Download; Total = [int64]$s.Total; Expire = [int64]$s.Expire }
 }
 
 function Set-SubscriptionProviderInConfigText {
     param(
         [string]$ConfigText,
         [string]$Url,
-        [object]$NodeNames = $null
+        [object]$NodeNames = $null,
+        [int]$IntervalSec = 0      # >0：按订阅响应头 profile-update-interval 设置自动更新间隔
     )
     $cleanUrl = ConvertFrom-SubscriptionFileText $Url
     if (-not $cleanUrl) {
@@ -1315,14 +1487,17 @@ function Set-SubscriptionProviderInConfigText {
     $yamlUrl = $cleanUrl.Replace('\', '\\').Replace('"', '\"')
     $urlChanged = $false
 
+    $intervalChanged = $false
     if ($typeVal -eq 'file') {
         $newNodeLines = New-Object System.Collections.Generic.List[string]
         $newNodeLines.Add('    type: http')
         $newNodeLines.Add('    url: "' + $yamlUrl + '"')
-        if ($intervalIdx -lt 0) { $newNodeLines.Add('    interval: 86400') }
+        if ($IntervalSec -gt 0) { $newNodeLines.Add('    interval: ' + $IntervalSec) }
+        elseif ($intervalIdx -lt 0) { $newNodeLines.Add('    interval: ' + $SubscriptionIntervalDefault) }
         $newNodeLines.Add('    path: ./private/subscription-cache.yaml')
         for ($i = $nodesStart + 1; $i -lt $nodesEnd; $i++) {
             if ($i -eq $typeIdx -or $i -eq $pathIdx -or $i -eq $urlIdx) { continue }
+            if ($IntervalSec -gt 0 -and $i -eq $intervalIdx) { continue }
             $newNodeLines.Add($lines[$i])
         }
         $removeCount = $nodesEnd - ($nodesStart + 1)
@@ -1338,6 +1513,24 @@ function Set-SubscriptionProviderInConfigText {
         } else {
             $lines.Insert($typeIdx + 1, '    url: "' + $yamlUrl + '"')
             $urlChanged = $true
+        }
+        if ($IntervalSec -gt 0) {
+            # url 可能刚插入了一行，重新找 nodes 区块里的 interval / url
+            $iv = -1; $ul = -1; $end = $lines.Count
+            for ($i = $nodesStart + 1; $i -lt $lines.Count; $i++) {
+                $l = $lines[$i]
+                if ($l -match '^\s*(?:#.*)?$') { continue }
+                if ($l -match '^(?:\S|  \S)') { $end = $i; break }
+                if ($l -match '^    interval\s*:\s*(.+?)\s*(?:#.*)?$') { $iv = $i; $ivVal = ConvertFrom-YamlScalar $Matches[1] }
+                elseif ($l -match '^    url\s*:') { $ul = $i }
+            }
+            if ($iv -ge 0) {
+                if ([string]$ivVal -ne [string]$IntervalSec) { $lines[$iv] = '    interval: ' + $IntervalSec; $intervalChanged = $true }
+            } else {
+                $at = if ($ul -ge 0) { $ul + 1 } else { $typeIdx + 1 }
+                $lines.Insert($at, '    interval: ' + $IntervalSec)
+                $intervalChanged = $true
+            }
         }
     } else {
         throw 'config.yaml 的 proxy-providers.nodes 不是预期的 file/http 型，请手动检查后再试'
@@ -1358,11 +1551,12 @@ function Set-SubscriptionProviderInConfigText {
         $filterRestoredGroups = $rf.Restored
     }
 
-    $status = if ($urlChanged -or $filterChanged) { 'updated' } else { 'already' }
+    $status = if ($urlChanged -or $intervalChanged -or $filterChanged) { 'updated' } else { 'already' }
     return [pscustomobject]@{
         Status               = $status
         Text                 = $resultText
         UrlChanged           = $urlChanged
+        IntervalChanged      = $intervalChanged
         FilterChanged        = $filterChanged
         FilterRemovedGroups  = @($filterRemovedGroups)
         FilterRestoredGroups = @($filterRestoredGroups)
@@ -1381,14 +1575,26 @@ function Enable-SubscriptionProvider {
     }
 
     # 订阅里没有对应 HK-/US- 前缀时去掉该组 filter（否则组会是空的）；有前缀时自动恢复；保留 empty-fallback 防误直连
-    $names = Get-SubscriptionNodeNames $url
-    if ($null -eq $names) {
+    # 顺带读响应头：面板设的更新间隔、成员页、流量 / 到期
+    $fetch = Get-SubscriptionFetch $url
+    $names = $null
+    $interval = 0
+    if ($null -eq $fetch) {
         Write-Warn2 '订阅暂时拉不到（稍后内核会自己再拉），本次跳过节点前缀检测'
     } else {
+        $names = $fetch.Names
+        $interval = $fetch.Info.IntervalSec
         Write-Info ("订阅节点数：{0}" -f $names.Count)
+        $title = $fetch.Info.Title
+        if ($title) { Write-Info "订阅名称：$title" }
+        $usage = Format-SubscriptionUsage $fetch.Info.Usage
+        if ($usage) { Write-Info "订阅流量：$usage" }
+        if ($interval -gt 0) { Write-Ok ('按订阅服务端的设置，每 {0}自动更新一次订阅' -f (Format-IntervalText $interval)) }
+        if ($fetch.Info.WebPage) { Write-Ok '订阅带了成员页地址：托盘「订阅」菜单里能直接打开' }
+        try { Save-SubscriptionMeta $fetch.Info $url } catch { Write-Warn2 ('没能保存订阅信息：' + $_.Exception.Message) }
     }
 
-    $res = Set-SubscriptionProviderInConfigText -ConfigText $text -Url $url -NodeNames $names
+    $res = Set-SubscriptionProviderInConfigText -ConfigText $text -Url $url -NodeNames $names -IntervalSec $interval
     if ($res.FilterRemovedGroups.Count -gt 0) {
         Write-Warn2 ("订阅里没有这些地区的节点，已取消分组过滤（组里是全部节点）：{0}" -f ($res.FilterRemovedGroups -join '、'))
     }
