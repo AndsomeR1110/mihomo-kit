@@ -591,6 +591,20 @@ function Get-RemoteFile([string]$Url, [string]$OutFile, [string]$Pin = '', [stri
     return $false
 }
 
+# zashboard 上游最新版本号（GitHub 的 releases/latest 跳转到 .../tag/vX.Y.Z）；查不到返回 $null，不影响下载
+function Get-ZashboardLatestTag([string]$Proxy = '') {
+    $a = @('-sI', '--connect-timeout', '6', '--max-time', '12')
+    if ($Proxy) { $a += @('-x', $Proxy) }
+    $a += 'https://github.com/Zephyruso/zashboard/releases/latest'
+    try {
+        $r = Invoke-Native 'curl.exe' $a
+        foreach ($l in @($r.Output)) {
+            if ([string]$l -match '(?i)^location:\s*\S*/releases/tag/(v\d+\.\d+\.\d+)\s*$') { return $Matches[1] }
+        }
+    } catch { }
+    return $null
+}
+
 # zashboard 发布包解压后的目录里，真正放 index.html 的那一层（dist\ 或根目录）；找不到返回 $null
 function Find-PanelDistDir([string]$ExtractDir) {
     foreach ($c in @((Join-Path $ExtractDir 'dist'), $ExtractDir)) {
@@ -1968,3 +1982,5 @@ function Show-RecentLog([int]$Lines = 30) {
 . "$PSScriptRoot\import-lib.ps1"
 # 自建节点（自己的 IP / VPS / 家宽落地，可选前置）
 . "$PSScriptRoot\custom-nodes.ps1"
+# 面板（zashboard）的套件外观
+. "$PSScriptRoot\panel-branding.ps1"

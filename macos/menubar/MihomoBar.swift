@@ -6,7 +6,9 @@
 //   · 状态行：圆点 + 运行状态 + 当前出口节点（从 external-controller API 读取，密钥取自 config.yaml）
 //   · 启动 / 停止 / 重启代理：免密（build.sh 写入的 sudoers 白名单），未授权时退回系统密码框
 //   · 打开面板（⌥ 点击图标直达）、详细状态报告（终端里跑 status.command）、退出（内核不受影响）
-//   · 状态变化发系统通知；图标为模板图，自动适配深浅色菜单栏：运行中=完整图标，停止=淡色空环
+//   · 状态变化发系统通知；图标为模板图，自动适配深浅色菜单栏：运行中=完整图标，停止=淡色、中间断开
+//   · 节点：每个可手选的分组一行，点开是节点列表（当前打勾、右侧延迟），点一下就切；可测速（与 Windows 托盘 v3.2 一致）
+//   · 导入订阅 / 节点、自建节点（自己的 IP / 落地，可选前置）、更新面板：在终端里跑对应的 .command
 
 import AppKit
 import UserNotifications
@@ -35,6 +37,10 @@ enum Config {
     static var configFile: String { return kitRoot + "/config/config.yaml" }
     static var privDir: String { return kitRoot + "/config/private" }
     static var statusCommand: String { return kitRoot + "/macos/status.command" }
+    static var importCommand: String { return kitRoot + "/macos/import.command" }
+    static var customNodeCommand: String { return kitRoot + "/macos/custom-node.command" }
+    static var updatePanelCommand: String { return kitRoot + "/macos/update-panel.command" }
+    static let delayTestUrl = "https://www.gstatic.com/generate_204"
 }
 
 // 菜单尺寸（pt）：自定义状态行宽度决定菜单最小宽度；提示文字右对齐到这个制表位
@@ -355,6 +361,103 @@ enum MihomoApi {
         if let v = d[key] { return "\(v)" }
         return ""
     }
+
+    static func enc(_ name: String) -> String {
+        return name.addingPercentEncoding(withAllowedCharacters: pathAllowed) ?? name
+    }
+
+    // 测速要等节点回话，单独一个超时长的会话
+    static let slowSession: URLSession = {
+        let c = URLSessionConfiguration.ephemeral
+        c.connectionProxyDictionary = [:]
+        c.timeoutIntervalForRequest = 12
+        c.timeoutIntervalForResource = 12
+        return URLSession(configuration: c)
+    }()
+
+    // PUT / GET（不要回答内容）；内核回 2xx 返回 nil，否则返回给人看的原因。只在后台线程调用
+    static func send(_ method: String, _ path: String, json: [String: Any]? = nil, slow: Bool = false) -> String? {
+        let ep = endpoint()
+        guard let url = URL(string: ep.base + path) else { return "地址不对" }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        if !ep.secret.isEmpty { req.setValue("Bearer " + ep.secret, forHTTPHeaderField: "Authorization") }
+        if let j = json {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try? JSONSerialization.data(withJSONObject: j)
+        }
+        let sem = DispatchSemaphore(value: 0)
+        var failure: Error?
+        var code = 0
+        var body: Data?
+        (slow ? slowSession : session).dataTask(with: req) { d, r, e in
+            body = d
+            failure = e
+            code = (r as? HTTPURLResponse)?.statusCode ?? 0
+            sem.signal()
+        }.resume()
+        sem.wait()
+        if let e = failure { return e.localizedDescription }
+        if code >= 200 && code < 300 { return nil }
+        if let d = body, let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let m = o["message"] as? String { return m }
+        return "内核返回 \(code)"
+    }
+
+    static func snapshot() throws -> ProxySnapshot {
+        return ProxySnapshot.parse(try get(endpoint(), "/proxies"))
+    }
+
+    static func select(_ group: String, _ node: String) -> String? {
+        return send("PUT", "/proxies/" + enc(group), json: ["name": node])
+    }
+
+    static func testGroup(_ group: String) {
+        let u = Config.delayTestUrl.addingPercentEncoding(withAllowedCharacters: pathAllowed) ?? Config.delayTestUrl
+        _ = send("GET", "/group/" + enc(group) + "/delay?timeout=5000&url=" + u, slow: true)
+    }
+}
+
+// ═══════════════════════════ 分组与节点快照（GET /proxies） ═══════════════════════════
+struct ProxyGroupInfo {
+    let name: String
+    let type: String   // Selector / URLTest / Fallback / LoadBalance
+    let now: String
+    let all: [String]
+}
+
+struct ProxySnapshot {
+    var groups: [String: ProxyGroupInfo] = [:]
+    var delays: [String: Int] = [:]
+    var order: [String] = []   // GLOBAL.all = 配置里的分组顺序
+
+    static func parse(_ root: [String: Any]) -> ProxySnapshot {
+        var s = ProxySnapshot()
+        guard let map = root["proxies"] as? [String: Any] else { return s }
+        for (k, v) in map {
+            guard let p = v as? [String: Any] else { continue }
+            if let all = p["all"] as? [Any] {
+                s.groups[k] = ProxyGroupInfo(name: k, type: MihomoApi.str(p, "type"), now: MihomoApi.str(p, "now"),
+                                             all: all.map { "\($0)" })
+            }
+            var d = -1
+            if let h = p["history"] as? [[String: Any]], let last = h.last, let v = last["delay"] as? NSNumber { d = v.intValue }
+            s.delays[k] = d
+        }
+        if let g = s.groups["GLOBAL"] { s.order = g.all }
+        for k in s.groups.keys.sorted() where !s.order.contains(k) { s.order.append(k) }
+        return s
+    }
+
+    // 菜单里列出的分组：可以手选的 select 组，按配置顺序，不含 GLOBAL
+    func selectable() -> [String] {
+        return order.filter { n in
+            guard n != "GLOBAL", let g = groups[n] else { return false }
+            return g.type.lowercased() == "selector"
+        }
+    }
+
+    // 最近一次测速：>0 毫秒，0 = 超时 / 失败，-1 = 还没测过
+    func delay(_ name: String) -> Int { return delays[name] ?? -1 }
 }
 
 // ═══════════════════════════ 订阅：流量 / 到期 / 成员页 ═══════════════════════════
@@ -532,28 +635,30 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
 
 // ═══════════════════════════ 外观 ═══════════════════════════
 enum Icons {
-    // 按 panel-icon.svg（512 视口）缩放绘制的模板图：外环 + 中间的分流“Y”
+    // 菜单栏模板图：和 panel-icon.svg 同一个「M 形线路」（512 网格），运行中实心，停止时半透明且中间断开
     static func make(running: Bool) -> NSImage {
         let img = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { rect in
             let s = rect.width / 512.0
             func p(_ x: CGFloat, _ y: CGFloat) -> NSPoint { return NSPoint(x: x * s, y: y * s) }
-            NSColor.black.withAlphaComponent(running ? 1 : 0.5).set()
-
-            let ring = NSBezierPath(ovalIn: NSRect(x: 60 * s, y: 60 * s, width: 392 * s, height: 392 * s))
-            ring.lineWidth = 60 * s
-            ring.stroke()
-
+            NSColor.black.withAlphaComponent(running ? 1 : 0.55).set()
+            let m = NSBezierPath()
+            m.lineWidth = 64 * s
+            m.lineCapStyle = .round
+            m.lineJoinStyle = .round
+            m.move(to: p(96, 400))
+            m.line(to: p(160, 120))
+            m.line(to: p(256, 296))
             if running {
-                let flow = NSBezierPath()
-                flow.lineWidth = 44 * s
-                flow.lineCapStyle = .round
-                flow.lineJoinStyle = .round
-                flow.move(to: p(256, 336)); flow.line(to: p(256, 268))
-                flow.move(to: p(256, 268)); flow.line(to: p(174, 206))
-                flow.move(to: p(256, 268)); flow.line(to: p(338, 206))
-                flow.stroke()
-                NSBezierPath(ovalIn: NSRect(x: 228 * s, y: 240 * s, width: 56 * s, height: 56 * s)).fill()
+                m.line(to: p(352, 120))
+                m.line(to: p(416, 400))
+            } else {
+                m.move(to: p(352, 120))      // 停止：右半边和中间断开
+                m.line(to: p(416, 400))
             }
+            m.stroke()
+            let r: CGFloat = 46
+            NSBezierPath(ovalIn: NSRect(x: (96 - r) * s, y: (400 - r) * s, width: 2 * r * s, height: 2 * r * s)).fill()
+            NSBezierPath(ovalIn: NSRect(x: (416 - r) * s, y: (400 - r) * s, width: 2 * r * s, height: 2 * r * s)).fill()
             return true
         }
         img.isTemplate = true
@@ -623,6 +728,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var startItem = NSMenuItem(), stopItem = NSMenuItem(), restartItem = NSMenuItem()
     var panelItem = NSMenuItem(), reportItem = NSMenuItem(), quitItem = NSMenuItem()
     var subItem = NSMenuItem()
+    var nodesLabel = NSMenuItem(), testAllItem = NSMenuItem(), nodesSep = NSMenuItem.separator()
+    var importItem = NSMenuItem(), customItem = NSMenuItem(), updatePanelItem = NSMenuItem()
+    var groupItems: [NSMenuItem] = []
+    var groupKey = "\u{0}"
+    var proxies: ProxySnapshot?
+    var testing = false
     var subs: [SubInfo] = []
     var refreshingSub = false
     let iconOn = Icons.make(running: true)
@@ -671,13 +782,139 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         subItem = NSMenuItem(title: "订阅", action: nil, keyEquivalent: "")
         subItem.submenu = NSMenu()
         subItem.submenu?.autoenablesItems = false
+        nodesLabel = NSMenuItem(title: "节点", action: nil, keyEquivalent: "")
+        nodesLabel.isEnabled = false
+        testAllItem = item("全部测速", nil, #selector(testAll))
+        importItem = item("导入订阅 / 节点…", "链接、订阅都行", #selector(openImport))
+        customItem = item("自建节点…", "自己的 IP / 落地", #selector(openCustomNodes))
+        updatePanelItem = item("更新面板", "拉取 zashboard 最新版", #selector(openUpdatePanel))
 
         menu.autoenablesItems = false
         menu.delegate = self
-        let items: [NSMenuItem] = [headerItem, NSMenuItem.separator(), startItem, stopItem, restartItem,
-                                   NSMenuItem.separator(), subItem, panelItem, reportItem, NSMenuItem.separator(), quitItem]
+        let items: [NSMenuItem] = [headerItem, NSMenuItem.separator(), nodesLabel, testAllItem, nodesSep,
+                                   startItem, stopItem, restartItem,
+                                   NSMenuItem.separator(), subItem, importItem, customItem, panelItem, updatePanelItem, reportItem,
+                                   NSMenuItem.separator(), quitItem]
         for it in items { menu.addItem(it) }
+        rebuildGroupItems()
     }
+
+    // ── 节点：每个 select 分组一行，子菜单是节点列表 ─────────────────────
+    func rebuildGroupItems() {
+        let names = proxies?.selectable() ?? []
+        let key = names.joined(separator: "\n")
+        if key != groupKey {
+            groupKey = key
+            for it in groupItems { menu.removeItem(it) }
+            groupItems = []
+            var at = menu.index(of: nodesLabel) + 1
+            for n in names {
+                let it = NSMenuItem(title: n, action: nil, keyEquivalent: "")
+                it.submenu = NSMenu()
+                it.submenu?.autoenablesItems = false
+                it.representedObject = n
+                menu.insertItem(it, at: at)
+                at += 1
+                groupItems.append(it)
+            }
+        }
+        let show = !names.isEmpty
+        nodesLabel.isHidden = !show
+        testAllItem.isHidden = !show
+        nodesSep.isHidden = !show
+        let canPick = !busy && state == .running && proxies != nil
+        testAllItem.isEnabled = canPick && !testing
+        setHint(testAllItem, testing ? "测速中…" : "全部测速", nil)
+        for it in groupItems {
+            guard let g = it.representedObject as? String else { continue }
+            it.isEnabled = canPick
+            let now = proxies?.groups[g]?.now
+            setHint(it, g, MihomoApi.friendly(now))
+            fillNodeMenu(it.submenu, g)
+        }
+    }
+
+    func fillNodeMenu(_ m: NSMenu?, _ group: String) {
+        guard let m = m else { return }
+        m.removeAllItems()
+        guard let p = proxies, let g = p.groups[group] else {
+            m.addItem(item("读不到「" + group + "」，稍后再试", nil, nil))
+            return
+        }
+        let test = item(testing ? "测速中…" : "测速", group, #selector(testGroup(_:)))
+        test.representedObject = group
+        test.isEnabled = !testing && state == .running
+        m.addItem(test)
+        m.addItem(NSMenuItem.separator())
+        for n in g.all {
+            var hint: String?
+            let d = p.delay(n)
+            if d > 0 { hint = "\(d) ms" } else if d == 0 { hint = "超时" }
+            if let sub = p.groups[n] { hint = "分组 · " + (MihomoApi.friendly(sub.now) ?? "") }
+            let it = item(MihomoApi.friendly(n) ?? n, hint, #selector(selectNode(_:)))
+            it.representedObject = [group, n]
+            it.state = n == g.now ? .on : .off
+            it.isEnabled = !busy && state == .running
+            if d >= 0 && p.groups[n] == nil, let a = it.attributedTitle?.mutableCopy() as? NSMutableAttributedString {
+                let color: NSColor = d == 0 ? .systemRed : d < 300 ? .systemGreen : d < 800 ? .systemOrange : .systemRed
+                let r = (a.string as NSString).range(of: "\t")
+                if r.location != NSNotFound {
+                    a.addAttribute(.foregroundColor, value: color, range: NSRange(location: r.location, length: a.length - r.location))
+                    it.attributedTitle = a
+                }
+            }
+            m.addItem(it)
+        }
+    }
+
+    @objc func selectNode(_ sender: NSMenuItem) {
+        guard let pair = sender.representedObject as? [String], pair.count == 2, state == .running else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let err = MihomoApi.select(pair[0], pair[1])
+            DispatchQueue.main.async {
+                if let e = err { Notifier.shared.post("没有切换成功", e) }
+                self.exitAt = Date.distantPast
+                self.refreshExit()
+            }
+        }
+    }
+
+    @objc func testGroup(_ sender: NSMenuItem) {
+        guard let g = sender.representedObject as? String else { return }
+        runDelayTest([g])
+    }
+
+    @objc func testAll() { runDelayTest(proxies?.selectable() ?? []) }
+
+    // 测速：内核 /group/{name}/delay 并发测组里所有节点，测完刷新延迟
+    func runDelayTest(_ groups: [String]) {
+        if testing || state != .running || groups.isEmpty { return }
+        testing = true
+        rebuildGroupItems()
+        DispatchQueue.global(qos: .userInitiated).async {
+            for g in groups { MihomoApi.testGroup(g) }
+            DispatchQueue.main.async {
+                self.testing = false
+                self.exitAt = Date.distantPast
+                self.refreshExit()
+            }
+        }
+    }
+
+    func runInTerminal(_ path: String) {
+        guard FileManager.default.fileExists(atPath: path) else {
+            Notifier.shared.post("找不到脚本", path + "（用 update.command 升级套件）")
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = Shell.run("/usr/bin/open", ["-a", "Terminal", path])
+            if r.status != 0 { Log.write("打开 " + path + " 失败：" + r.err) }
+        }
+    }
+
+    @objc func openImport() { runInTerminal(Config.importCommand) }
+    @objc func openCustomNodes() { runInTerminal(Config.customNodeCommand) }
+    @objc func openUpdatePanel() { runInTerminal(Config.updatePanelCommand) }
 
     func item(_ title: String, _ hint: String?, _ action: Selector?) -> NSMenuItem {
         let it = NSMenuItem(title: title, action: action, keyEquivalent: "")
@@ -792,7 +1029,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if stable != .unknown && stable != state { notifyStable(state) }
             stable = state
         }
-        if state != .running { exitName = nil; subs = [] }
+        if state != .running { exitName = nil; subs = []; proxies = nil }
         exitAt = Date.distantPast   // 状态一变就尽快刷新出口
         updateUi()
     }
@@ -830,6 +1067,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         subItem.isHidden = !Subs.hasAny()
         rebuildSubMenu()
+        importItem.isEnabled = !busy
+        customItem.isEnabled = !busy
+        rebuildGroupItems()
 
         statusItem.button?.image = running ? iconOn : iconOff
         var tip = "mihomo · " + title
@@ -847,6 +1087,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             var name: String?
             var ok = true
             do { name = try MihomoApi.resolveExit() } catch { ok = false }
+            let snap = ok ? (try? MihomoApi.snapshot()) : nil
             let fresh = ok && wantSubs ? Subs.fetch() : []
             DispatchQueue.main.async {
                 self.fetching = false
@@ -856,7 +1097,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 if self.state != .running { return }
                 self.subs = fresh
-                self.exitName = MihomoApi.friendly(name)
+                if let sn = snap { self.proxies = sn }
+                var hint = MihomoApi.friendly(name)
+                if let n = name, let d = self.proxies?.delay(n), d > 0, let h = hint { hint = h + " · \(d) ms" }
+                self.exitName = hint
                 self.updateUi()
             }
         }
@@ -912,7 +1156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     Log.write(e)
                     Notifier.shared.post("操作未完成", e)
                 }
-                if now != .running { self.exitName = nil }
+                if now != .running { self.exitName = nil; self.proxies = nil }
                 self.exitAt = Date.distantPast
                 self.updateUi()
                 self.poll()

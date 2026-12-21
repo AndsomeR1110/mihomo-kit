@@ -1056,6 +1056,19 @@ Invoke-Test 'Custom nodes: YAML is one JSON line per node, names readable, provi
     }
 }
 
+Invoke-Test 'Panel branding: preset script and title are injected once, before the app scripts' {
+    $html = "<!doctype html>`n<html>`n  <head>`n    <meta charset=`"UTF-8`" />`n    <title>zashboard</title>`n    <script type=`"module`" src=`"./assets/index-x.js`"></script>`n  </head>`n</html>`n"
+    $once = Set-PanelIndexBranding $html
+    Assert-Equal (Set-PanelIndexBranding $once) $once 'idempotent'
+    Assert-Equal ([regex]::Matches($once, 'kit-preset\.js')).Count 1
+    Assert-True ($once.IndexOf('kit-preset.js') -lt $once.IndexOf('assets/index-x.js')) 'preset runs before the app'
+    Assert-True ($once.Contains('<title>mihomo 面板</title>'))
+    Assert-True ($PanelPresetJs.Contains("'config/custom-themes'")) 'uses zashboard settings keys'
+    # 没有 meta charset 的页面：插在 <head> 后面；连 <head> 都没有就原样返回
+    Assert-True ((Set-PanelIndexBranding '<html><head><title>x</title></head></html>').Contains('<head>' + "`n    " + '<script src="./kit-preset.js">'))
+    Assert-Equal (Set-PanelIndexBranding '<p>no head</p>') '<p>no head</p>'
+}
+
 Invoke-Test 'Custom nodes: proxy-group names for the chain picker' {
     $t = "proxies: []`nproxy-groups:`n  - name: 默认出口`n    type: select`n  - name: '香港组'   # c`n  - {name: 自定, type: select, proxies: [DIRECT]}`nrules:`n  - MATCH,默认出口`n"
     Assert-Equal ((Get-ProxyGroupNamesFromText $t) -join ',') '默认出口,香港组,自定'

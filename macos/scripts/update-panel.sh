@@ -35,6 +35,7 @@ if [ "$ROLLBACK" = 1 ]; then
     title '面板退回上一版'
     [ -f "$PREV_DIR/index.html" ] || die '没有可退回的旧版面板（backup/ui-previous 不存在）'
     cp -R "$PREV_DIR" "$CONF_DIR/.ui.rollback.$$" || die '复制旧版面板失败'
+    brand_panel "$CONF_DIR/.ui.rollback.$$" || true
     swap_in "$CONF_DIR/.ui.rollback.$$" || die '替换面板目录失败，面板没有改动'
     [ -n "$OLD_UI" ] && rm -rf "$OLD_UI"
     ok '已退回上一版面板，刷新浏览器即可'
@@ -60,6 +61,8 @@ src="$TMP/x"; [ -f "$TMP/x/dist/index.html" ] && src="$TMP/x/dist"
 
 stage="$CONF_DIR/.ui.new.$$"
 rm -rf "$stage"; cp -R "$src" "$stage" || die '复制新面板失败，面板没有改动'
+if brand_panel "$stage"; then ok '已套上套件外观（主题、中文界面、页签图标；面板设置里随时可换）'
+else warn '套件外观没套上，不影响使用'; fi
 OLD_UI=''
 swap_in "$stage" || { rm -rf "$stage"; die '替换面板目录失败，面板没有改动'; }
 if [ -n "$OLD_UI" ]; then

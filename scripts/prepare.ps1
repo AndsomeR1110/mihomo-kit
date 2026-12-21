@@ -108,6 +108,9 @@ try {
         }
     }
 
+    try { if (Set-PanelBranding $uiDir) { Write-Ok '面板已套上套件外观（主题、中文界面、页签图标）' } }
+    catch { Write-Warn2 ('面板外观没套上，不影响使用：' + $_.Exception.Message) }
+
     Write-Title '5/6 预下载规则集'
     $rsDir = Join-Path $ConfDir 'ruleset'
     foreach ($name in $RuleSets.Keys) {

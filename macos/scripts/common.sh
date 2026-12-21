@@ -732,6 +732,21 @@ api_patch() {
         -H 'Content-Type: application/json' --data "$2" "$(api_base)$1"
 }
 
+# ---------- 面板（zashboard）的套件外观 ----------
+# 与 Windows 同一段脚本：从 scripts/panel-branding.ps1 的 kit-preset.js 标记之间取出来（只维护一份）。
+# 预置 zashboard 官方「自定义主题」两套 + 中文界面（只在浏览器第一次打开时写），页签图标换成套件图标，标题改成「mihomo 面板」。
+brand_panel() {
+    local ui="$1" src="$ROOT/scripts/panel-branding.ps1"
+    [ -f "$ui/index.html" ] && [ -f "$src" ] || return 1
+    awk '/^# >>> kit-preset\.js >>>/{f=1; next} /^# <<< kit-preset\.js <<</{f=0} f' "$src" \
+        | sed -e '1d' -e '$d' | tr -d '\r' > "$ui/kit-preset.js" || return 1
+    [ -s "$ui/kit-preset.js" ] || return 1
+    perl -0pi -e 'unless (/kit-preset\.js/) { s{(<meta\s+charset="?utf-8"?\s*/?>)}{$1\n    <script src="./kit-preset.js"></script>}i or s{(<head[^>]*>)}{$1\n    <script src="./kit-preset.js"></script>}i } s{<title>[^<]*</title>}{<title>mihomo 面板</title>}i' "$ui/index.html" || return 1
+    if [ -f "$ROOT/panel-icon.svg" ]; then cp -f "$ROOT/panel-icon.svg" "$ui/favicon.svg"; cp -f "$ROOT/panel-icon.svg" "$ui/favicon-dark.svg"; fi
+    [ -f "$ROOT/panel-icon.ico" ] && cp -f "$ROOT/panel-icon.ico" "$ui/favicon.ico"
+    return 0
+}
+
 # ---------- 快照 ----------
 save_snapshot() {
     local rel

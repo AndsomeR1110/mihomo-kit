@@ -51,7 +51,7 @@ namespace MihomoTray
         // 出口显示从哪个策略组开始解析；留空 = 自动（rule 模式取 MATCH 规则指向的组，global 模式取 GLOBAL）
         public const string ExitGroup = "";
         // dark | light | auto（auto 跟随任务栏深浅色）
-        public const string Theme = "dark";
+        public const string Theme = "auto";
 
         public const int PollMs = 3000;          // 服务状态轮询间隔
         public const int ExitRefreshSec = 15;    // 出口节点刷新间隔
@@ -142,6 +142,7 @@ namespace MihomoTray
         bool busy;
         string busyText;
         string exitName;
+        string exitRaw;  // 出口节点在内核里的原名（查延迟用）
         string mode;     // 运行中的代理模式：rule / global / direct；内核没在运行时为 null
         string dnsState; // DNS 覆写：on / off / custom / missing；读不到为 null
         ProxySnapshot proxies; // 最近一次读到的分组与节点；内核没在运行时为 null
@@ -277,7 +278,7 @@ namespace MihomoTray
 
             header.Text = title;
             header.DotKind = dot;
-            header.Hint = running && !busy ? exitName : null;
+            header.Hint = running && !busy ? ExitHint() : null;
 
             startRow.Enabled   = !busy && !running && !starting;
             stopRow.Enabled    = !busy && (running || starting);
@@ -327,6 +328,14 @@ namespace MihomoTray
                 list.Add(r);
             }
             return list;
+        }
+
+        // 顶部状态行右侧：出口节点 + 最近一次测速的延迟
+        string ExitHint()
+        {
+            if (string.IsNullOrEmpty(exitName)) return null;
+            int d = proxies != null && exitRaw != null ? proxies.Delay(exitRaw) : -1;
+            return d > 0 ? exitName + " · " + d + " ms" : exitName;
         }
 
         static string DnsHint(string s)
@@ -383,6 +392,7 @@ namespace MihomoTray
                     if (!ok) { exitAt = DateTime.UtcNow.AddSeconds(3 - Config.ExitRefreshSec); return; } // 3 秒后重试
                     if (state != ServiceState.Running) return;
                     exitName = MihomoApi.Friendly(name);
+                    exitRaw = name;
                     mode = liveMode;
                     sub = subSnap;
                     if (snap != null) ApplySnapshot(snap);
@@ -1898,25 +1908,30 @@ namespace MihomoTray
             return Color.FromArgb(255, (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
         }
 
+        // 配色跟新图标走：青绿（#2DD4BF / #0D9488）为主色，靛蓝（#6366F1）为辅，底色带一点蓝
+        public Color Brand1, Brand2;
+
         public static Palette Dark()
         {
             Palette p = new Palette();
-            p.Back = C(0x2A2A2E);         p.Hover = C(0x3F3F46);
-            p.Text = C(0xF0F0F0);         p.TextDim = C(0x9C9CA4);      p.TextDisabled = C(0x66666D);
-            p.Separator = C(0x3A3A40);    p.Border = C(0x46464D);
-            p.Accent = C(0x3ECFA0);       p.Muted = C(0x85858D);        p.Pending = C(0xE8B04B);
-            p.Bad = C(0xEF6F66);
+            p.Back = C(0x161C28);         p.Hover = C(0x232C3D);
+            p.Text = C(0xEEF2F7);         p.TextDim = C(0x92A0B5);      p.TextDisabled = C(0x586274);
+            p.Separator = C(0x262F40);    p.Border = C(0x323D52);
+            p.Accent = C(0x2DD4BF);       p.Muted = C(0x7D889B);        p.Pending = C(0xF5B54A);
+            p.Bad = C(0xF27474);
+            p.Brand1 = C(0x2DD4BF);       p.Brand2 = C(0x6366F1);
             return p;
         }
 
         public static Palette Light()
         {
             Palette p = new Palette();
-            p.Back = C(0xF9F9FB);         p.Hover = C(0xE9E9EE);
-            p.Text = C(0x1B1B1F);         p.TextDim = C(0x6B6B73);      p.TextDisabled = C(0xA8A8AF);
-            p.Separator = C(0xE2E2E7);    p.Border = C(0xD3D3D9);
-            p.Accent = C(0x1FA37A);       p.Muted = C(0x9A9AA2);        p.Pending = C(0xC98A1C);
+            p.Back = C(0xFBFCFE);         p.Hover = C(0xEAF0F7);
+            p.Text = C(0x18202E);         p.TextDim = C(0x5E6B7E);      p.TextDisabled = C(0xA9B3C1);
+            p.Separator = C(0xE4E9F0);    p.Border = C(0xD3DBE6);
+            p.Accent = C(0x0D9488);       p.Muted = C(0x94A0B2);        p.Pending = C(0xC2810F);
             p.Bad = C(0xD0453B);
+            p.Brand1 = C(0x14B8A6);       p.Brand2 = C(0x6366F1);
             return p;
         }
 
@@ -1981,9 +1996,9 @@ namespace MihomoTray
         const int WM_DPICHANGED = 0x02E0;
 
         // 96dpi 基准尺寸
-        const float PadOuter = 4f, RowH = 24f, SepH = 9f, LabelH = 22f, Radius = 4f;
+        const float PadOuter = 5f, RowH = 28f, HeaderH = 42f, SepH = 11f, LabelH = 24f, Radius = 6f;
         const float GlyphX = 6f, GlyphW = 24f, TextX = 34f, PadRight = 12f, HintGap = 20f, ChevronW = 14f;
-        const float MinInnerW = 196f;
+        const float MinInnerW = 220f;
         const float TextPt = 9f, LabelPt = 8f, GlyphPx = 12f;
 
         const TextFormatFlags TF = TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix |
@@ -2005,7 +2020,7 @@ namespace MihomoTray
         Palette pal = Palette.Dark();
         float scale = 1f;
         int dpiNow = 96;
-        Font textFont, labelFont, glyphFont;
+        Font textFont, labelFont, glyphFont, headerFont;
         int hot = -1;
         int scrollY, contentH;
         bool pressed, dwmRounded;
@@ -2204,7 +2219,9 @@ namespace MihomoTray
             if (textFont != null) textFont.Dispose();
             if (labelFont != null) labelFont.Dispose();
             if (glyphFont != null) glyphFont.Dispose();
+            if (headerFont != null) headerFont.Dispose();
             textFont = new Font(TextFontName, TextPt * dpi / 72f, FontStyle.Regular, GraphicsUnit.Pixel);
+            headerFont = new Font(TextFontName, (TextPt + 0.5f) * dpi / 72f, FontStyle.Bold, GraphicsUnit.Pixel);
             labelFont = new Font(TextFontName, LabelPt * dpi / 72f, FontStyle.Bold, GraphicsUnit.Pixel);
             glyphFont = IconFontName != null
                 ? new Font(IconFontName, GlyphPx * scale, FontStyle.Regular, GraphicsUnit.Pixel)
@@ -2214,7 +2231,7 @@ namespace MihomoTray
             foreach (Row r in rows)
             {
                 if (r.Kind == RowKind.Separator) continue;
-                int w = S(TextX) + Measure(r.Text) + S(PadRight);
+                int w = S(TextX) + Measure(r.Text, r.Kind == RowKind.Header ? headerFont : textFont) + S(PadRight);
                 if (!string.IsNullOrEmpty(r.Hint)) w += S(HintGap) + Measure(r.Hint);
                 if (r.Submenu != null) w += S(ChevronW);
                 inner = Math.Max(inner, w);
@@ -2226,7 +2243,7 @@ namespace MihomoTray
             for (int i = 0; i < rows.Count; i++)
             {
                 RowKind k = rows[i].Kind;
-                int h = k == RowKind.Separator ? S(SepH) : k == RowKind.Label ? S(LabelH) : S(RowH);
+                int h = k == RowKind.Separator ? S(SepH) : k == RowKind.Label ? S(LabelH) : k == RowKind.Header ? S(HeaderH) : S(RowH);
                 rects[i] = new Rectangle(pad, y, inner, h);
                 y += h;
             }
@@ -2234,10 +2251,12 @@ namespace MihomoTray
             return new Size(inner + pad * 2, contentH);
         }
 
-        int Measure(string s)
+        int Measure(string s) { return Measure(s, textFont); }
+
+        int Measure(string s, Font f)
         {
             if (string.IsNullOrEmpty(s)) return 0;
-            return TextRenderer.MeasureText(s, textFont, new Size(int.MaxValue, int.MaxValue),
+            return TextRenderer.MeasureText(s, f, new Size(int.MaxValue, int.MaxValue),
                 TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Width;
         }
 
@@ -2282,10 +2301,16 @@ namespace MihomoTray
                 Color fg = disabled ? pal.TextDisabled : pal.Text;
                 Color dim = disabled ? pal.TextDisabled : pal.TextDim;
 
-                if ((i == hot || i == childOf) && Actionable(i)) FillRound(g, rc, S(Radius), pal.Hover);
+                if ((i == hot || i == childOf) && Actionable(i))
+                {
+                    FillRound(g, rc, S(Radius), pal.Hover);
+                    // 左侧一小条主色，和 Win11 菜单的选中指示一样
+                    int barH = Math.Max(S(10), rc.Height - S(14));
+                    FillRound(g, new Rectangle(rc.Left + S(1), rc.Top + (rc.Height - barH) / 2, S(3), barH), S(1.5f), pal.Accent);
+                }
 
                 Rectangle glyphRc = new Rectangle(rc.Left + S(GlyphX), rc.Top, S(GlyphW), rc.Height);
-                if (r.Kind == RowKind.Header) DrawDot(g, glyphRc, r.DotKind);
+                if (r.Kind == RowKind.Header) DrawBadge(g, glyphRc, r.DotKind);
                 else
                 {
                     string glyph = IconFontName != null ? r.Glyph : r.AltGlyph;
@@ -2303,9 +2328,12 @@ namespace MihomoTray
 
                 Rectangle textRc = Rectangle.FromLTRB(rc.Left + S(TextX), rc.Top, right, rc.Bottom);
                 int hintW = string.IsNullOrEmpty(r.Hint) ? 0 : Math.Min(Measure(r.Hint), textRc.Width / 2);
-                int labelW = Math.Min(Measure(r.Text), textRc.Width - (hintW > 0 ? hintW + S(HintGap) : 0));
+                bool isHeader = r.Kind == RowKind.Header;
+                Font tf = isHeader ? headerFont : textFont;
+                int labelW = Math.Min(Measure(r.Text, tf), textRc.Width - (hintW > 0 ? hintW + S(HintGap) : 0));
                 Rectangle labelRc = new Rectangle(textRc.Left, textRc.Top, Math.Max(0, labelW), textRc.Height);
-                TextRenderer.DrawText(g, r.Text, textFont, labelRc, fg, TF | TextFormatFlags.Left);
+                TextRenderer.DrawText(g, r.Text, tf, labelRc, fg, TF | TextFormatFlags.Left);
+                if (isHeader && hintW > 0 && r.DotKind == Dot.Accent) r.Tone = Tone.Good; // 运行中：出口节点用主色
 
                 if (hintW > 0)
                 {
@@ -2332,22 +2360,49 @@ namespace MihomoTray
             FillRound(g, bar, S(1.5f), pal.Separator);
         }
 
-        void DrawDot(Graphics g, Rectangle box, Dot kind)
+        // 菜单顶部的小徽标：和托盘图标同一个「M 形线路」，运行中是品牌渐变，停止是灰色，处理中是琥珀色
+        void DrawBadge(Graphics g, Rectangle box, Dot kind)
         {
-            Color c = kind == Dot.Accent ? pal.Accent : kind == Dot.Pending ? pal.Pending : pal.Muted;
-            float cx = box.Left + box.Width / 2f, cy = box.Top + box.Height / 2f;
+            int size = S(24);
+            Rectangle b = new Rectangle(box.Left + (box.Width - size) / 2, box.Top + (box.Height - size) / 2, size, size);
             SmoothingMode old = g.SmoothingMode;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            if (kind == Dot.Accent) // 运行中：一圈很淡的柔光
+            Color c1, c2;
+            if (kind == Dot.Accent) { c1 = pal.Brand1; c2 = pal.Brand2; }
+            else if (kind == Dot.Pending) { c1 = pal.Pending; c2 = Color.FromArgb(255, 0xE0, 0x7B, 0x39); }
+            else { c1 = Color.FromArgb(255, 0x9C, 0xA3, 0xAF); c2 = Color.FromArgb(255, 0x5B, 0x64, 0x74); }
+            using (GraphicsPath path = RoundPath(b, S(7)))
+            using (LinearGradientBrush lg = new LinearGradientBrush(b, c1, c2, 45f))
+                g.FillPath(lg, path);
+            // M 形线路（512 网格里的 132,352 → 180,168 → 256,292 → 332,168 → 380,352），缩到徽标里
+            float k = size / 512f;
+            Func<float, float, PointF> P = delegate(float x, float y) { return new PointF(b.Left + x * k, b.Top + y * k); };
+            using (Pen pen = new Pen(Color.White, 50f * k))
             {
-                float rg = 6.5f * scale;
-                using (SolidBrush halo = new SolidBrush(Color.FromArgb(56, c)))
-                    g.FillEllipse(halo, cx - rg, cy - rg, rg * 2, rg * 2);
+                pen.LineJoin = LineJoin.Round;
+                pen.StartCap = LineCap.Round;
+                pen.EndCap = LineCap.Round;
+                g.DrawLines(pen, new PointF[] { P(132, 352), P(180, 168), P(256, 292), P(332, 168), P(380, 352) });
             }
-            float rd = 3.5f * scale;
-            using (SolidBrush b = new SolidBrush(c))
-                g.FillEllipse(b, cx - rd, cy - rd, rd * 2, rd * 2);
+            using (SolidBrush w = new SolidBrush(Color.White))
+            {
+                float r = 40f * k;
+                g.FillEllipse(w, b.Left + 132 * k - r, b.Top + 352 * k - r, r * 2, r * 2);
+                g.FillEllipse(w, b.Left + 380 * k - r, b.Top + 352 * k - r, r * 2, r * 2);
+            }
             g.SmoothingMode = old;
+        }
+
+        static GraphicsPath RoundPath(Rectangle r, int radius)
+        {
+            int d = Math.Max(2, radius * 2);
+            GraphicsPath path = new GraphicsPath();
+            path.AddArc(r.Left, r.Top, d, d, 180, 90);
+            path.AddArc(r.Right - d, r.Top, d, d, 270, 90);
+            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            path.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
         }
 
         static void FillRound(Graphics g, Rectangle r, int radius, Color c)
@@ -2485,6 +2540,7 @@ namespace MihomoTray
                 if (textFont != null) textFont.Dispose();
                 if (labelFont != null) labelFont.Dispose();
                 if (glyphFont != null) glyphFont.Dispose();
+                if (headerFont != null) headerFont.Dispose();
             }
             base.Dispose(disposing);
         }

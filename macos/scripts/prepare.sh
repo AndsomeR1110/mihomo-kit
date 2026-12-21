@@ -101,6 +101,8 @@ else
     fail "下载失败：$UI_URL"; failed=$((failed + 1))
 fi
 
+brand_panel "$UI_DIR" && ok '面板已套上套件外观（主题、中文界面、页签图标）'
+
 title '4/6 预下载规则集'
 while IFS='|' read -r name url; do
     out="$CONF_DIR/ruleset/$name"
