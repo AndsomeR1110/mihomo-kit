@@ -5,6 +5,13 @@
 
 ## 未发布
 
+- 新增：**自建节点**（`custom-node.cmd`、托盘「自建节点…」；macOS：`custom-node.command`、菜单栏「自建节点…」）——把自己的服务器 / 家宽 IP / 落地 IP 填进表单，10 种类型，可选「前置」（链式落地，内核的 `dialer-proxy`），保存后检查、校验、热加载并测延迟，「设为当前出口」一键切过去。存在 `config/private/custom-nodes.json`，生成导入源 `custom`（「全部节点」里排最前）。和 node-console 面板的「新增线路 / 中转落地」对应
+- 改进：**导入和自建节点不再重启内核**——内核在运行时直接热加载新配置（`PUT /configs`），Windows 不弹管理员窗口、macOS 不要开机密码，已选的节点保持不变；内核不接受时才改为重启
+- 新增：**新图标**（圆角方块里的「M 形线路」，运行彩色、停止灰色，16–32 像素单独绘制），`panel-icon.ico` / `panel-icon-off.ico` / `panel-icon.svg` 随 `update.cmd` 更新，源文件在 `assets/icon/`
+- 新增：托盘 v3.4——新配色，默认跟随 Windows 深浅色；顶部彩色徽标、运行状态、当前出口和延迟；悬停行左侧主色指示条、行距加大；「自建节点…」入口。需要重跑一次 `tray\build.ps1`
+- 新增（macOS）：菜单栏**切节点**（每个分组一行，展开是节点列表，当前打勾、延迟着色，点一下就切）、单组 / 全部测速；「导入订阅 / 节点…」「自建节点…」「更新面板」入口；新模板图标。需要重跑一次 `macos/menubar/build.sh`
+- 新增：**面板套件外观**——prepare / 更新面板时用 zashboard 官方「自定义主题」预置浅 / 深两套同色系主题、中文系统默认中文界面、页签图标换成套件图标、标题改成「mihomo 面板」；只在浏览器第一次打开时写，之后在面板里改的都保留。不改 zashboard 的程序文件
+- 改进：`update-panel.cmd` 记下 zashboard 版本号并显示上游最新版，已是最新就不重复下载（`-Force` 强制）；两个平台退回旧版时同样套上外观
 - 新增：**和 node-console 面板对接**——导入主订阅时读面板的响应头：按面板设的更新间隔自动更新（`profile-update-interval`，原来固定每天一次）；托盘 / 菜单栏新增「订阅」菜单，显示已用 / 总量 / 剩余 / 到期（`subscription-userinfo`，快用完或快到期时变色），「立即更新订阅」让内核马上重新拉，「打开成员页」直达面板的个人页（`profile-web-page-url`，只认 https）；`status` 显示订阅流量、到期、上次更新和自动更新间隔。成员页地址等存在 `config\private\subscription-meta.json`（macOS 每个订阅一份 `sub-xxxxxxxx.meta.json`），备份 / 回滚一起带上。托盘需要重跑一次 `tray\build.ps1`，菜单栏需要重跑一次 `macos/menubar/build.sh`
 - 新增：**导入节点**——`import-subscription.cmd` 改为弹窗粘贴，认得 `https://` 订阅、`clash://install-config?url=…` 等各家客户端的一键导入链接、`vless/vmess/trojan/ss/ssr/hysteria/hysteria2/tuic/anytls/socks5` 分享链接、base64 订阅内容和 Clash 节点配置，多条可以混在一起。分享链接交给内核自己解析（不再维护一份转换器），存在 `config\private\links.txt`；额外订阅在 `subscriptions.txt`；Clash 节点配置存成 `import-*.yaml`。都在 `config.yaml` 的 `proxy-providers` 下一对标记之间自动生成，备份 / 回滚一起带上；重启后报告每个来源加载了多少节点。只粘一条订阅时行为和以前一样（面板的一键导入文件不受影响）
 - 新增：分组「**全部节点**」（任意节点手选）与「**自动选择**」（按延迟自动挑），都加进「默认出口」；香港组 / 美国组改为包含所有节点来源，并按名字自动归类（`HK-` 前缀，或名字里有港 / Hong Kong / 🇭🇰，美国同理）。老的 `config.yaml` 第一次导入时自动升级（只改出厂写法）
