@@ -601,7 +601,7 @@ function Show-CustomNodeWindow {
         try { Start-Process -FilePath $cmd -WorkingDirectory $Root | Out-Null } catch { Set-Status ('打不开导入窗口：' + $_.Exception.Message) 'bad' }
     })
     $btnClose.Add_Click({ $form.Close() })
-    $form.Add_FormClosing({ param($s, $e) if ($S.Busy) { $e.Cancel = $true } })
+    $form.Add_FormClosing({ param($sender2, $closing) if ($S.Busy) { $closing.Cancel = $true } })
 
     Update-NodeList
     if ($S.Nodes.Count -gt 0) { $listView.Items[0].Selected = $true } else { Show-NodeInForm -1 }
