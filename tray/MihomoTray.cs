@@ -12,6 +12,8 @@
 // v3.2：菜单里直接切节点（每个 select 分组一行，点开是节点列表 + 延迟，可测速）；子菜单 / 长列表滚动；
 //       「导入订阅 / 节点」（scripts\import-subscription.ps1）与「更新面板」（scripts\update-panel.ps1）入口
 // v3.3：「订阅」菜单——已用 / 总量 / 到期（内核读订阅响应头 subscription-userinfo）、立即更新订阅、打开面板成员页
+// v3.4：「自建节点…」（自己的 IP / 家宽落地，可选前置；scripts\custom-node.ps1 的窗口）；新配色与图标；
+//       菜单顶部显示当前出口的延迟；导入 / 自建节点改为热加载（不弹管理员）
 
 using System;
 using System.Collections.Generic;
@@ -33,8 +35,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("mihomo 托盘管家")]
 [assembly: AssemblyProduct("mihomo 托盘管家")]
-[assembly: AssemblyVersion("3.2.0.0")]
-[assembly: AssemblyFileVersion("3.2.0.0")]
+[assembly: AssemblyVersion("3.4.0.0")]
+[assembly: AssemblyFileVersion("3.4.0.0")]
 
 namespace MihomoTray
 {
@@ -66,6 +68,7 @@ namespace MihomoTray
         public static readonly string DnsSchemeDir = Path.Combine(RootDir, @"config\dns");
         public static readonly string ImportScript = Path.Combine(RootDir, @"scripts\import-subscription.ps1");
         public static readonly string UpdatePanelScript = Path.Combine(RootDir, @"scripts\update-panel.ps1");
+        public static readonly string CustomNodeScript = Path.Combine(RootDir, @"scripts\custom-node.ps1");
         public static readonly string SubscriptionFile = Path.Combine(RootDir, @"config\private\subscription.txt");
         public static readonly string SubscriptionMetaFile = Path.Combine(RootDir, @"config\private\subscription-meta.json");
         public const string SubscriptionProvider = "nodes"; // 主订阅所在的 proxy-provider
@@ -127,7 +130,7 @@ namespace MihomoTray
         readonly PopupMenu menu = new PopupMenu();
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
         readonly Row header, startRow, stopRow, restartRow, panelRow, reportRow, quitRow;
-        readonly Row modeRow, dnsRow, importRow, updatePanelRow, moreRow, nodesLabel, testAllRow, subRow;
+        readonly Row modeRow, dnsRow, importRow, customRow, updatePanelRow, moreRow, nodesLabel, testAllRow, subRow;
         List<Row> groupRows = new List<Row>();
         SubscriptionStatus sub;  // 主订阅的流量 / 到期（内核读订阅响应头得来）；内核没在运行时为 null
         bool subMode;            // config\private\subscription.txt 里有订阅链接
@@ -161,6 +164,7 @@ namespace MihomoTray
             modeRow.Submenu = ModeRows;
             dnsRow     = Row.Cmd("\uE72E", "◆", "DNS 覆写（防泄露）", null, ToggleDns);
             importRow  = Row.Cmd("\uE896", "＋", "导入订阅 / 节点", "链接、订阅都行", OpenImport);
+            customRow  = Row.Cmd("\uE968", "⌂", "自建节点…", "自己的 IP / 落地", OpenCustomNodes);
             subRow     = Row.Cmd("\uE753", "☁", "订阅", null, null);
             subRow.Submenu = SubRows;
             panelRow   = Row.Cmd("\uE774", "◈", "打开面板", "双击图标", OpenPanel);
@@ -207,6 +211,7 @@ namespace MihomoTray
             rows.Add(Row.Separator());
             if (subMode) rows.Add(subRow);
             rows.Add(importRow);
+            rows.Add(customRow);
             rows.Add(panelRow);
             rows.Add(Row.Separator());
             rows.Add(startRow);
@@ -283,6 +288,7 @@ namespace MihomoTray
             dnsRow.Hint = DnsHint(dnsState);
             dnsRow.Enabled = !busy;
             importRow.Enabled = !busy;
+            customRow.Enabled = !busy;
             updatePanelRow.Enabled = !busy;
             subRow.Hint = sub != null && sub.HasUsage ? SubUsage.ShortHint(sub) : null;
             subRow.Tone = sub != null && sub.HasUsage ? SubUsage.HintTone(sub, DateTime.Now) : Tone.Dim;
@@ -679,6 +685,28 @@ namespace MihomoTray
         void OpenImport() { RunScriptWindow(Config.ImportScript, null); }
 
         void UpdatePanel() { RunScriptWindow(Config.UpdatePanelScript, null); }
+
+        // 自建节点：只要窗口，不要黑色控制台（脚本自己就是一个 WinForms 窗口，保存后热加载，不需要管理员）
+        void OpenCustomNodes()
+        {
+            if (busy) return;
+            if (!File.Exists(Config.CustomNodeScript))
+            {
+                Balloon("找不到脚本", Config.CustomNodeScript + "（运行 update.cmd 升级套件）", ToolTipIcon.Warning);
+                return;
+            }
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo("powershell.exe",
+                    "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File " + ProcessArgs.Quote(Config.CustomNodeScript));
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.WorkingDirectory = Config.RootDir;
+                using (Process.Start(psi)) { }
+                exitAt = DateTime.UtcNow.AddSeconds(5 - Config.ExitRefreshSec); // 窗口里保存后，几秒内刷新节点列表
+            }
+            catch (Exception ex) { Balloon("打不开自建节点窗口", ex.Message, ToolTipIcon.Warning); }
+        }
 
         void RunScriptWindow(string script, string args)
         {
