@@ -1036,6 +1036,8 @@ Invoke-Test 'Custom nodes: YAML is one JSON line per node, names readable, provi
         Save-CustomNodes $nodes
         $yaml = [IO.File]::ReadAllText((Get-CustomYamlPath), [Text.Encoding]::UTF8)
         Assert-Equal ((Get-SubscriptionNodeNamesFromText $yaml) -join '|') ('家宽 "落地" #1|' + "it's me")
+        Assert-True ($yaml.Contains('"name":"it''s me"')) 'apostrophe written as-is (PS 5.1 would escape it)'
+        Assert-Equal (ConvertTo-CompactJson ([ordered]@{ a = "x'<>&\u0027" })) ('{"a":"x''<>&\\u0027"}') 'escaped backslash kept'
         $back = @(Read-CustomNodes)
         Assert-Equal $back.Count 2
         Assert-True ($null -eq $back[0].PSObject.Properties['uuid']) 'fields of other types are dropped'
@@ -1207,7 +1209,7 @@ Invoke-Test 'make-panel-shortcut.ps1 writes ANSI .url with escaped secret and re
         $destTmp = Join-Path $tmp 'desktop'
         New-Item -ItemType Directory -Path $scriptsTmp, $confTmp, $destTmp -Force | Out-Null
         Copy-Item (Join-Path $RepoRoot 'scripts\common.ps1') $scriptsTmp
-        Copy-Item (Join-Path $RepoRoot 'scripts\import-lib.ps1') $scriptsTmp
+        foreach ($lib in 'import-lib.ps1', 'custom-nodes.ps1', 'panel-branding.ps1') { Copy-Item (Join-Path $RepoRoot "scripts\$lib") $scriptsTmp }
         Copy-Item (Join-Path $RepoRoot 'scripts\make-panel-shortcut.ps1') $scriptsTmp
         Copy-Item (Join-Path $RepoRoot 'panel-icon.ico') $kitTmp
 
@@ -1247,7 +1249,7 @@ Invoke-Test 'import-subscription.ps1 guards missing mihomo.exe and atomically ro
         Copy-Item (Join-Path $RepoRoot 'panel.cmd') $tmp
         Copy-Item (Join-Path $RepoRoot 'scripts\common.ps1') $scriptsTmp
         Copy-Item (Join-Path $RepoRoot 'scripts\import-subscription.ps1') $scriptsTmp
-        Copy-Item (Join-Path $RepoRoot 'scripts\import-lib.ps1') $scriptsTmp
+        foreach ($lib in 'import-lib.ps1', 'custom-nodes.ps1', 'panel-branding.ps1') { Copy-Item (Join-Path $RepoRoot "scripts\$lib") $scriptsTmp }
         Copy-Item (Join-Path $RepoRoot 'config\config.template.yaml') (Join-Path $confTmp 'config.yaml')
         Copy-Item (Join-Path $RepoRoot 'config\private\infra-direct.example.yaml') (Join-Path $privTmp 'infra-direct.yaml')
 
@@ -1285,7 +1287,7 @@ Invoke-Test 'import-subscription.ps1 sanitizes transcript logs in logs\scripts\*
         Copy-Item (Join-Path $RepoRoot 'panel.cmd') $tmp
         Copy-Item (Join-Path $RepoRoot 'scripts\common.ps1') $scriptsTmp
         Copy-Item (Join-Path $RepoRoot 'scripts\import-subscription.ps1') $scriptsTmp
-        Copy-Item (Join-Path $RepoRoot 'scripts\import-lib.ps1') $scriptsTmp
+        foreach ($lib in 'import-lib.ps1', 'custom-nodes.ps1', 'panel-branding.ps1') { Copy-Item (Join-Path $RepoRoot "scripts\$lib") $scriptsTmp }
         Copy-Item (Join-Path $RepoRoot 'config\config.template.yaml') (Join-Path $confTmp 'config.yaml')
         Copy-Item (Join-Path $RepoRoot 'config\private\infra-direct.example.yaml') (Join-Path $privTmp 'infra-direct.yaml')
 
@@ -1379,7 +1381,7 @@ Invoke-Test 'import-subscription.ps1 -Text with share links rolls back every fil
         $binTmp     = Join-Path $tmp 'bin'
         New-Item -ItemType Directory -Path $scriptsTmp, $privTmp, $binTmp -Force | Out-Null
         Copy-Item (Join-Path $RepoRoot 'panel.cmd') $tmp
-        foreach ($n in 'common.ps1', 'import-lib.ps1', 'import-subscription.ps1') { Copy-Item (Join-Path $RepoRoot "scripts\$n") $scriptsTmp }
+        foreach ($n in 'common.ps1', 'import-lib.ps1', 'custom-nodes.ps1', 'panel-branding.ps1', 'import-subscription.ps1') { Copy-Item (Join-Path $RepoRoot "scripts\$n") $scriptsTmp }
         Copy-Item (Join-Path $RepoRoot 'config\config.template.yaml') (Join-Path $confTmp 'config.yaml')
         Copy-Item (Join-Path $RepoRoot 'config\private\nodes.example.yaml') (Join-Path $privTmp 'nodes.yaml')
         Copy-Item (Join-Path $RepoRoot 'config\private\infra-direct.example.yaml') (Join-Path $privTmp 'infra-direct.yaml')

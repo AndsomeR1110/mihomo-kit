@@ -296,13 +296,25 @@ function Read-CustomNodes {
     return @($nodes)
 }
 
+# Windows PowerShell 5.1 的 ConvertTo-Json 会把 ' < > & 写成 \u0027 这类转义：合法，但人看着别扭，
+# 套件自己读节点名的简易解析也不认。这里换回原字符（前面是转义过的反斜杠 \\ 时不动）
+function ConvertTo-CompactJson($Value) {
+    $json = ConvertTo-Json -InputObject $Value -Compress -Depth 6
+    return [regex]::Replace($json, '(\\+)u00(27|3[cCeE]|26)', {
+        param($m)
+        $bs = $m.Groups[1].Value
+        if ($bs.Length % 2 -eq 0) { return $m.Value }
+        return $bs.Substring(1) + [string][char][Convert]::ToInt32($m.Groups[2].Value, 16)
+    })
+}
+
 # JSON 当 YAML 写：每台一行 `  - {...}`，转义交给 JSON，内核照样认
 function ConvertTo-CustomYamlText($Nodes) {
     $lines = New-Object System.Collections.Generic.List[string]
     $lines.Add('# 自建节点：由托盘「自建节点」/ custom-node.cmd 根据 custom-nodes.json 生成，不要手改（改了会被覆盖）')
     $lines.Add('proxies:')
     foreach ($n in @($Nodes)) {
-        $lines.Add('  - ' + (ConvertTo-Json -InputObject (ConvertTo-CustomProxy $n) -Compress -Depth 6))
+        $lines.Add('  - ' + (ConvertTo-CompactJson (ConvertTo-CustomProxy $n)))
     }
     return (($lines.ToArray()) -join "`n") + "`n"
 }
