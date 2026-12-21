@@ -1,0 +1,63 @@
+{
+  "_comment": "自建节点：表单字段 → 内核节点字段。Windows（Run-Tests.ps1）和 macOS（custom-nodes.test.js）用同一份用例，保证两边生成的一样。",
+  "render": [
+    {
+      "in": {"name": "家宽 SS", "type": "ss", "server": " 203.0.113.7 ", "port": "28443", "password": "c2VjcmV0c2VjcmV0MTIzNA==", "dialer": "香港组"},
+      "out": {"name": "家宽 SS", "type": "ss", "server": "203.0.113.7", "port": 28443, "cipher": "2022-blake3-aes-128-gcm", "password": "c2VjcmV0c2VjcmV0MTIzNA==", "udp": true, "dialer-proxy": "香港组"}
+    },
+    {
+      "in": {"name": "R", "type": "vless", "server": "example.com", "port": 443, "uuid": "b831381d-6324-4d53-ad4f-8cda48b30811", "sni": "www.apple.com", "realityKey": "jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0", "realityShortId": "0123abcd", "flow": "xtls-rprx-vision"},
+      "out": {"name": "R", "type": "vless", "server": "example.com", "port": 443, "uuid": "b831381d-6324-4d53-ad4f-8cda48b30811", "tls": true, "servername": "www.apple.com", "flow": "xtls-rprx-vision", "client-fingerprint": "chrome", "reality-opts": {"public-key": "jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0", "short-id": "0123abcd"}, "udp": true}
+    },
+    {
+      "in": {"name": "WS", "type": "vless", "server": "[2001:db8::1]", "port": "8080", "uuid": "u", "network": "ws", "path": "/ray", "hostHeader": "cdn.example.com"},
+      "out": {"name": "WS", "type": "vless", "server": "2001:db8::1", "port": 8080, "uuid": "u", "tls": false, "network": "ws", "ws-opts": {"path": "/ray", "headers": {"Host": "cdn.example.com"}}, "udp": true}
+    },
+    {
+      "in": {"name": "T", "type": "trojan", "server": "t.example.com", "port": 443, "password": "p", "insecure": true, "network": "grpc", "path": "svc"},
+      "out": {"name": "T", "type": "trojan", "server": "t.example.com", "port": 443, "password": "p", "skip-cert-verify": true, "network": "grpc", "grpc-opts": {"grpc-service-name": "svc"}, "udp": true}
+    },
+    {
+      "in": {"name": "H", "type": "hysteria2", "server": "h.example.com", "port": 443, "password": "p", "sni": "h.example.com", "obfsPassword": "o"},
+      "out": {"name": "H", "type": "hysteria2", "server": "h.example.com", "port": 443, "password": "p", "sni": "h.example.com", "obfs": "salamander", "obfs-password": "o"}
+    },
+    {
+      "in": {"name": "TU", "type": "tuic", "server": "1.2.3.4", "port": 443, "uuid": "u", "password": "p"},
+      "out": {"name": "TU", "type": "tuic", "server": "1.2.3.4", "port": 443, "uuid": "u", "password": "p", "alpn": ["h3"], "congestion-controller": "bbr"}
+    },
+    {
+      "in": {"name": "A", "type": "anytls", "server": "a.example.com", "port": 443, "password": "p", "uuid": "ignored"},
+      "out": {"name": "A", "type": "anytls", "server": "a.example.com", "port": 443, "password": "p", "client-fingerprint": "chrome", "udp": true}
+    },
+    {
+      "in": {"name": "VM", "type": "vmess", "server": "v.example.com", "port": 443, "uuid": "u", "tls": "true", "sni": "v.example.com"},
+      "out": {"name": "VM", "type": "vmess", "server": "v.example.com", "port": 443, "uuid": "u", "alterId": 0, "cipher": "auto", "tls": true, "servername": "v.example.com", "udp": true}
+    },
+    {
+      "in": {"name": "家宽 S5", "type": "socks5", "server": "198.51.100.9", "port": 1080, "username": "me", "password": "pw", "dialer": "美国组"},
+      "out": {"name": "家宽 S5", "type": "socks5", "server": "198.51.100.9", "port": 1080, "username": "me", "password": "pw", "udp": true, "dialer-proxy": "美国组"}
+    },
+    {
+      "in": {"name": "HP", "type": "http", "server": "p.example.com", "port": 443, "tls": true, "sni": "p.example.com"},
+      "out": {"name": "HP", "type": "http", "server": "p.example.com", "port": 443, "tls": true, "sni": "p.example.com"}
+    },
+    {
+      "in": {"name": "WG", "type": "wireguard", "server": "w.example.com", "port": 51820, "wgPrivateKey": "k1", "wgPublicKey": "k2", "wgIp": "10.0.0.2/32", "mtu": "1280"},
+      "out": {"name": "WG", "type": "wireguard", "server": "w.example.com", "port": 51820, "ip": "10.0.0.2", "private-key": "k1", "public-key": "k2", "mtu": 1280, "udp": true}
+    }
+  ],
+  "invalid": [
+    {"in": {"name": "", "type": "ss", "server": "1.2.3.4", "port": 1, "password": "p"}, "error": "名称不能为空"},
+    {"in": {"name": "香港组", "type": "ss", "server": "1.2.3.4", "port": 1, "password": "p"}, "error": "内置分组"},
+    {"in": {"name": "x", "type": "ss", "server": "1.2.3.4", "port": 1, "password": "p"}, "others": ["x"], "error": "已经有一台叫"},
+    {"in": {"name": "x", "type": "nope", "server": "1.2.3.4", "port": 1}, "error": "请选择类型"},
+    {"in": {"name": "x", "type": "ss", "server": "bad host!", "port": 1, "password": "p"}, "error": "不像 IP 或域名"},
+    {"in": {"name": "x", "type": "ss", "server": "1.2.3.4", "port": 70000, "password": "p"}, "error": "端口"},
+    {"in": {"name": "x", "type": "ss", "server": "1.2.3.4", "port": 1}, "error": "密码 不能为空"},
+    {"in": {"name": "x", "type": "ss", "server": "1.2.3.4", "port": 1, "password": "p", "cipher": "rc4"}, "error": "加密方式"},
+    {"in": {"name": "x", "type": "vless", "server": "1.2.3.4", "port": 1, "uuid": "u", "realityKey": "short"}, "error": "SNI"},
+    {"in": {"name": "x", "type": "socks5", "server": "1.2.3.4", "port": 1, "username": "u"}, "error": "填了用户名就要填密码"},
+    {"in": {"name": "x", "type": "wireguard", "server": "1.2.3.4", "port": 1, "wgPrivateKey": "a", "wgPublicKey": "b", "wgIp": "fe80::1"}, "error": "应是 IPv4"},
+    {"in": {"name": "x", "type": "socks5", "server": "1.2.3.4", "port": 1, "dialer": "x"}, "error": "前置不能是它自己"}
+  ]
+}

@@ -229,7 +229,8 @@ function Get-ImportedYamlFiles {
 }
 
 function Test-ImportedFileName([string]$Name) {
-    return ($Name -ceq 'links.txt' -or $Name -ceq 'subscriptions.txt' -or $Name -cmatch '^import-[0-9a-f]{8}\.yaml$')
+    return ($Name -ceq 'links.txt' -or $Name -ceq 'subscriptions.txt' -or $Name -cmatch '^import-[0-9a-f]{8}\.yaml$' -or
+            $Name -ceq 'custom-nodes.json' -or $Name -ceq 'custom.yaml')
 }
 
 # 导入源相关的私有文件（相对 config 目录），备份 / 回滚时一起带上
@@ -238,12 +239,20 @@ function Get-ImportedRelPaths {
     if (Test-Path -LiteralPath (Get-LinksFilePath)) { $rel += 'private\links.txt' }
     if (Test-Path -LiteralPath (Get-ExtraSubsFilePath)) { $rel += 'private\subscriptions.txt' }
     foreach ($f in (Get-ImportedYamlFiles)) { $rel += ('private\' + $f.Name) }
+    if (Test-Path -LiteralPath (Join-Path $PrivDir 'custom-nodes.json')) { $rel += 'private\custom-nodes.json' }
+    if (Test-Path -LiteralPath (Join-Path $PrivDir 'custom.yaml')) { $rel += 'private\custom.yaml' }
     return $rel
 }
 
 # 当前导入源列表（由私有文件推出来）
 function Get-ImportedProviderEntries {
     $entries = New-Object System.Collections.Generic.List[object]
+    # 自建节点放最前面：「全部节点」里排在最上
+    $customYaml = Join-Path $PrivDir 'custom.yaml'
+    if (Test-Path -LiteralPath $customYaml -PathType Leaf) {
+        $cn = @(Get-SubscriptionNodeNamesFromText ([IO.File]::ReadAllText($customYaml, [Text.Encoding]::UTF8))).Count
+        if ($cn -gt 0) { $entries.Add([pscustomobject]@{ Name = 'custom'; Kind = 'file'; Path = './private/custom.yaml'; Url = $null; Count = $cn }) }
+    }
     $links = @(Read-LinesFile (Get-LinksFilePath) | Where-Object { $ShareLinkSchemes -contains (Get-UrlScheme $_) })
     if ($links.Count -gt 0) {
         $entries.Add([pscustomobject]@{ Name = 'links'; Kind = 'file'; Path = './private/links.txt'; Url = $null; Count = $links.Count })
@@ -497,7 +506,8 @@ function Add-ImportedSources($Parsed, [string]$MainUrl = '') {
 }
 
 function Clear-ImportedSources {
-    foreach ($rel in (Get-ImportedRelPaths)) {
+    # 自建节点不算「导入」，单独在「自建节点」里管理
+    foreach ($rel in @(Get-ImportedRelPaths | Where-Object { $_ -notlike 'private\custom*' })) {
         Remove-Item -LiteralPath (Join-Path $ConfDir $rel) -Force -ErrorAction SilentlyContinue
     }
     Get-ChildItem -LiteralPath $PrivDir -File -Filter 'sub-*.cache' -ErrorAction SilentlyContinue |
@@ -566,6 +576,8 @@ function Get-AllNodeNames([int]$TimeoutSec = 20) {
     }
     $p = [pscustomobject]@{ Links = (Read-LinesFile (Get-LinksFilePath)); Yaml = @() }
     foreach ($f in (Get-ImportedYamlFiles)) { $p.Yaml += [IO.File]::ReadAllText($f.FullName, [Text.Encoding]::UTF8) }
+    $customYaml = Join-Path $PrivDir 'custom.yaml'
+    if (Test-Path -LiteralPath $customYaml) { $p.Yaml += [IO.File]::ReadAllText($customYaml, [Text.Encoding]::UTF8) }
     foreach ($n in (Get-ImportNodeNames $p)) { $names.Add($n) }
     return @($names)
 }
@@ -579,6 +591,7 @@ function Get-ImportedSummary {
             'http' { $out += ('额外订阅 {0}：{1}' -f $e.Name, (Protect-SecretUrl $e.Url -Strict)) }
             default {
                 if ($e.Name -eq 'links') { $out += ('分享链接：{0} 条（config\private\links.txt）' -f $e.Count) }
+                elseif ($e.Name -eq 'custom') { $out += ('自建节点：{0} 台（托盘「自建节点」或 custom-node.cmd 管理）' -f $e.Count) }
                 else { $out += ('Clash 节点配置：config\private\{0}.yaml' -f $e.Name) }
             }
         }
@@ -594,7 +607,7 @@ function Show-ImportedLoadResult {
             try { $p = Invoke-Api ('/providers/proxies/' + [Uri]::EscapeDataString($e.Name)); $n = @($p.proxies).Count } catch { $n = -1 }
             if ($n -le 0) { Start-Sleep -Milliseconds 500 }
         }
-        $label = if ($e.Name -eq 'links') { '分享链接' } elseif ($e.Kind -eq 'http') { "额外订阅 $($e.Name)" } else { "Clash 节点配置 $($e.Name)" }
+        $label = if ($e.Name -eq 'links') { '分享链接' } elseif ($e.Name -eq 'custom') { '自建节点' } elseif ($e.Kind -eq 'http') { "额外订阅 $($e.Name)" } else { "Clash 节点配置 $($e.Name)" }
         if ($n -gt 0) {
             if ($null -ne $e.Count -and $n -lt $e.Count) { Write-Warn2 ("{0}：加载了 {1} / {2} 个节点，其余的内核没认出来" -f $label, $n, $e.Count) }
             else { Write-Ok ("{0}：已加载 {1} 个节点" -f $label, $n) }

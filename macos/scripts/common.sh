@@ -38,7 +38,8 @@ MANAGED_FILES='config.yaml private/nodes.yaml private/infra-direct.yaml'
 IMPORTED_BEGIN='  # >>> imported-providers >>>'
 imported_files() {
     local f
-    for f in "$PRIV_DIR/links.txt" "$PRIV_DIR/subscriptions.txt" "$PRIV_DIR"/import-[0-9a-f]*.yaml; do
+    for f in "$PRIV_DIR/links.txt" "$PRIV_DIR/subscriptions.txt" "$PRIV_DIR"/import-[0-9a-f]*.yaml \
+             "$PRIV_DIR/custom-nodes.json" "$PRIV_DIR/custom.yaml"; do
         [ -f "$f" ] && printf 'private/%s\n' "${f##*/}"
     done
     return 0
@@ -710,6 +711,22 @@ runtime_dns_state() {
     [ -n "$RT_MODE" ]
 }
 
+# 热加载：让运行中的内核重新读 config.yaml（PUT /configs，path 留空 = 它启动时用的那份）。
+# 节点、订阅、分组的改动这样就能生效，不用重启守护进程，也不用输开机密码；已选的节点内核会记住。
+# 返回 0 = 已加载；1 = 内核没在运行；2 = 内核拒绝（原因写进 RELOAD_ERROR）
+reload_config() {
+    local out code
+    RELOAD_ERROR=''
+    api_get /version 2 >/dev/null || return 1
+    out="$(curl -s --noproxy '*' -m 30 -X PUT -H "Authorization: Bearer $(api_secret)" \
+        -H 'Content-Type: application/json' --data '{"path":"","payload":""}' -w '\n%{http_code}' "$(api_base)/configs")" || return 1
+    code="${out##*$'\n'}"
+    case "$code" in
+        2*) return 0 ;;
+        *) RELOAD_ERROR="$(jxa '(function () { try { return JSON.parse(argv[0]).message || argv[0]; } catch (e) { return argv[0]; } })()' "${out%$'\n'*}")"; return 2 ;;
+    esac
+}
+
 api_patch() {
     curl -s --fail --noproxy '*' -m "${3:-5}" -X PATCH -H "Authorization: Bearer $(api_secret)" \
         -H 'Content-Type: application/json' --data "$2" "$(api_base)$1"
@@ -719,7 +736,8 @@ api_patch() {
 save_snapshot() {
     local rel
     # 导入文件每次整套保存，删掉的不留在快照里
-    rm -f "$1/private/links.txt" "$1/private/subscriptions.txt" "$1"/private/import-[0-9a-f]*.yaml 2>/dev/null
+    rm -f "$1/private/links.txt" "$1/private/subscriptions.txt" "$1"/private/import-[0-9a-f]*.yaml \
+          "$1/private/custom-nodes.json" "$1/private/custom.yaml" 2>/dev/null
     for rel in $(managed_files); do
         if [ -f "$CONF_DIR/$rel" ]; then
             mkdir -p "$(dirname "$1/$rel")"
@@ -739,7 +757,8 @@ restore_snapshot() {
     # 快照里的 config.yaml 带导入源标记时，导入文件和快照保持一致（快照里没有的删掉）
     if [ -f "$1/config.yaml" ] && grep -qxF "$IMPORTED_BEGIN" "$1/config.yaml"; then
         for rel in $(imported_files); do [ -f "$1/$rel" ] || rm -f "$CONF_DIR/$rel"; done
-        for f in "$1/private/links.txt" "$1/private/subscriptions.txt" "$1"/private/import-[0-9a-f]*.yaml; do
+        for f in "$1/private/links.txt" "$1/private/subscriptions.txt" "$1"/private/import-[0-9a-f]*.yaml \
+                 "$1/private/custom-nodes.json" "$1/private/custom.yaml"; do
             [ -f "$f" ] && cp -f "$f" "$PRIV_DIR/${f##*/}"
         done
     fi

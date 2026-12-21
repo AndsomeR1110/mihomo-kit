@@ -1008,6 +1008,59 @@ Invoke-Test 'Update-RegionFiltersInText keeps, upgrades, removes and restores on
     Assert-True ((Update-RegionFiltersInText $custom @('US-1')).Text.Contains('    filter: "(?i)mine"')) 'custom filter kept'
 }
 
+Invoke-Test 'Custom nodes: shared cases render the same kernel fields as macOS' {
+    $cases = [IO.File]::ReadAllText((Join-Path $RepoRoot 'tests\custom-nodes-cases.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json
+    foreach ($c in $cases.render) {
+        Assert-Equal (@(Test-CustomNode $c.in) -join '; ') '' ("valid case " + $c.in.name)
+        $got = ConvertTo-Json -InputObject (ConvertTo-CustomProxy $c.in) -Compress -Depth 6
+        $want = ConvertTo-Json -InputObject $c.out -Compress -Depth 6
+        Assert-Equal $got $want ("render " + $c.in.name)
+    }
+    foreach ($c in $cases.invalid) {
+        $others = @(); if ($c.others) { $others = @($c.others) }
+        $errs = (@(Test-CustomNode $c.in $others) -join '; ')
+        Assert-True ($errs.Contains($c.error)) ("expected error '" + $c.error + "', got '" + $errs + "'")
+    }
+}
+
+Invoke-Test 'Custom nodes: YAML is one JSON line per node, names readable, provider listed first' {
+    $savedPriv = $PrivDir
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ('mk-custom-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+    try {
+        $PrivDir = $tmp
+        $nodes = @(
+            [pscustomobject]@{ name = '家宽 "落地" #1'; type = 'socks5'; server = '198.51.100.9'; port = '1080'; dialer = '香港组'; uuid = 'dropped' },
+            [pscustomobject]@{ name = "it's me"; type = 'ss'; server = 'a.example.com'; port = 8388; password = 'p:w'; cipher = 'aes-128-gcm' }
+        )
+        Save-CustomNodes $nodes
+        $yaml = [IO.File]::ReadAllText((Get-CustomYamlPath), [Text.Encoding]::UTF8)
+        Assert-Equal ((Get-SubscriptionNodeNamesFromText $yaml) -join '|') ('家宽 "落地" #1|' + "it's me")
+        $back = @(Read-CustomNodes)
+        Assert-Equal $back.Count 2
+        Assert-True ($null -eq $back[0].PSObject.Properties['uuid']) 'fields of other types are dropped'
+        Assert-Equal $back[0].dialer '香港组'
+        $e = @(Get-ImportedProviderEntries)
+        Assert-Equal $e[0].Name 'custom'
+        Assert-Equal $e[0].Count 2
+        Assert-True ((Get-ImportedRelPaths) -contains 'private\custom-nodes.json') 'json is backed up with imports'
+        Assert-True (Test-ImportedFileName 'custom.yaml')
+        Clear-ImportedSources
+        Assert-True (Test-Path (Get-CustomYamlPath)) 'clearing imports keeps custom nodes'
+        Save-CustomNodes @()
+        Assert-True (-not (Test-Path (Get-CustomYamlPath))) 'no nodes → yaml removed'
+        Assert-True (-not (Test-Path (Get-CustomNodesJsonPath))) 'no nodes → json removed'
+    } finally {
+        $PrivDir = $savedPriv
+        Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Invoke-Test 'Custom nodes: proxy-group names for the chain picker' {
+    $t = "proxies: []`nproxy-groups:`n  - name: 默认出口`n    type: select`n  - name: '香港组'   # c`n  - {name: 自定, type: select, proxies: [DIRECT]}`nrules:`n  - MATCH,默认出口`n"
+    Assert-Equal ((Get-ProxyGroupNamesFromText $t) -join ',') '默认出口,香港组,自定'
+}
+
 # =====================================================================
 # 3. 隔离临时目录状态测试（订阅模式 / 快照回滚 / 快捷方式编码）
 # =====================================================================

@@ -268,9 +268,25 @@ try {
     }
 
     # ---------- 4. 生效 ----------
-    $svc = Get-MihomoService
+    # 内核在跑（服务或手动启动的都算）就先热加载：不重启、不弹管理员窗口，已选的节点也保留；内核不收再走重启
     $restartFailed = $false
-    if ($svc -and $svc.Status -eq 'Running') {
+    $reloaded = $false
+    if (-not $NoRestart) {
+        try {
+            if ((Invoke-ConfigReload) -eq 'reloaded') {
+                $reloaded = $true
+                Save-Snapshot $AppliedDir
+                Write-Ok '内核已热加载新配置（没有重启，不需要管理员），已更新最近应用快照'
+                Show-ImportedLoadResult
+            }
+        } catch {
+            Write-Warn2 ((Protect-LogLine $_.Exception.Message) + '，改为重启内核')
+        }
+    }
+    $svc = $null
+    if (-not $reloaded) { $svc = Get-MihomoService }
+    if ($reloaded) { }
+    elseif ($svc -and $svc.Status -eq 'Running') {
         if ($NoRestart) {
             Write-Warn2 '-NoRestart：本次不重启，稍后双击 restart.cmd 生效'
         }

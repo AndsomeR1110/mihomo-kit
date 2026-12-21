@@ -115,25 +115,38 @@ ok '配置校验通过'
 protect_private_runtime || warn '没能收紧私有文件的权限，不影响使用'
 
 # ---------- 3. 生效 ----------
+report_loaded() {
+    local p j n
+    for p in $(osascript -l JavaScript "$JS" names "$ROOT" 2>/dev/null); do
+        j="$(api_get "/providers/proxies/$p" 2>/dev/null)" || j='{}'
+        [ -n "$j" ] || j='{}'
+        n="$(jxa '(JSON.parse(argv[0]).proxies || []).length' "$j")"
+        if [ "${n:-0}" -gt 0 ] 2>/dev/null; then ok "导入源 ${p}：已加载 $n 个节点"
+        else warn "导入源 ${p}：内核没有加载到节点（订阅打不开，或有一条链接格式不对，详见 logs.command）"; fi
+    done
+}
 if [ "$(service_state)" != running ]; then
     info '守护进程当前没在运行：下次启动（start.command 或开机自启）时自动使用新节点'
 elif [ "$NO_APPLY" = 1 ]; then
-    warn '--no-apply：本次不重启，稍后运行 apply-config.command 生效'
+    warn '--no-apply：本次不让内核加载，稍后运行 apply-config.command 生效'
 else
-    go=1
-    if [ "$YES" != 1 ]; then printf '  现在重启内核加载新节点？（会要求输入开机密码）[Y/n] '; read -r ans; case "$ans" in [nN]*) go=0 ;; esac; fi
-    if [ "$go" = 1 ]; then
-        if is_root; then bash "$(dirname "$0")/apply-config.sh" --no-pause
-        else sudo /bin/bash "$(dirname "$0")/apply-config.sh" --no-pause; fi
-        for p in $(osascript -l JavaScript "$JS" names "$ROOT" 2>/dev/null); do
-            j="$(api_get "/providers/proxies/$p" 2>/dev/null)" || j='{}'
-            [ -n "$j" ] || j='{}'
-            n="$(jxa '(JSON.parse(argv[0]).proxies || []).length' "$j")"
-            if [ "${n:-0}" -gt 0 ] 2>/dev/null; then ok "导入源 ${p}：已加载 $n 个节点"
-            else warn "导入源 ${p}：内核没有加载到节点（订阅打不开，或有一条链接格式不对，详见 logs.command）"; fi
-        done
+    # 先热加载：不重启、不要开机密码，已选的节点也保留；内核不收再走重启
+    rc=0; reload_config || rc=$?
+    if [ "$rc" = 0 ]; then
+        save_snapshot "$APPLIED_DIR" 2>/dev/null || true
+        ok '内核已热加载新配置（没有重启，不需要密码）'
+        report_loaded
     else
-        info '好的，稍后运行 apply-config.command 生效'
+        [ "$rc" = 2 ] && warn "内核没有接受热加载：${RELOAD_ERROR}，改为重启内核"
+        go=1
+        if [ "$YES" != 1 ]; then printf '  现在重启内核加载新节点？（会要求输入开机密码）[Y/n] '; read -r ans; case "$ans" in [nN]*) go=0 ;; esac; fi
+        if [ "$go" = 1 ]; then
+            if is_root; then bash "$(dirname "$0")/apply-config.sh" --no-pause
+            else sudo /bin/bash "$(dirname "$0")/apply-config.sh" --no-pause; fi
+            report_loaded
+        else
+            info '好的，稍后运行 apply-config.command 生效'
+        fi
     fi
 fi
 echo ''
