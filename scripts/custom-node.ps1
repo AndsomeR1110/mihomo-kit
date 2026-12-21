@@ -78,6 +78,10 @@ function Invoke-CustomNodesApply($Nodes, [switch]$SkipReload) {
     if (-not (Test-Path $MihomoExe)) { $lines.Add('找不到 bin\mihomo.exe，无法校验配置。请先运行 install.cmd 或 prepare.cmd'); return $result }
     if (Initialize-RuntimeConfig) { $lines.Add('已从 config.template.yaml 生成 config.yaml') }
 
+    # 前置会绕圈的（比如前置选了默认出口）先拦下，什么都不改
+    $guard = Set-RelayGuardInText (Update-ConfigLayoutInText (Get-ConfigText)).Text $list
+    if ($guard.Errors.Count -gt 0) { foreach ($e in $guard.Errors) { $lines.Add($e) }; return $result }
+
     $histDir = Join-Path $HistoryDir ('custom\' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
     $state = Backup-CustomState $histDir
     try {

@@ -423,6 +423,7 @@ struct ProxyGroupInfo {
     let type: String   // Selector / URLTest / Fallback / LoadBalance
     let now: String
     let all: [String]
+    var hidden = false   // 配置里 hidden: true（比如自建节点的前置分组），菜单不列
 }
 
 struct ProxySnapshot {
@@ -437,7 +438,7 @@ struct ProxySnapshot {
             guard let p = v as? [String: Any] else { continue }
             if let all = p["all"] as? [Any] {
                 s.groups[k] = ProxyGroupInfo(name: k, type: MihomoApi.str(p, "type"), now: MihomoApi.str(p, "now"),
-                                             all: all.map { "\($0)" })
+                                             all: all.map { "\($0)" }, hidden: (p["hidden"] as? Bool) ?? false)
             }
             var d = -1
             if let h = p["history"] as? [[String: Any]], let last = h.last, let v = last["delay"] as? NSNumber { d = v.intValue }
@@ -452,7 +453,7 @@ struct ProxySnapshot {
     func selectable() -> [String] {
         return order.filter { n in
             guard n != "GLOBAL", let g = groups[n] else { return false }
-            return g.type.lowercased() == "selector"
+            return !g.hidden && g.type.lowercased() == "selector"
         }
     }
 

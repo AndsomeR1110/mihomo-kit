@@ -1023,6 +1023,28 @@ Invoke-Test 'Custom nodes: shared cases render the same kernel fields as macOS' 
     }
 }
 
+Invoke-Test 'Custom nodes: relay nodes are kept out of the groups they dial through (shared cases)' {
+    $cases = [IO.File]::ReadAllText((Join-Path $RepoRoot 'tests\custom-nodes-cases.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json
+    $cfg = $cases.guard.config
+    foreach ($c in $cases.guard.cases) {
+        $r = Set-RelayGuardInText $cfg @($c.nodes)
+        $errs = @($r.Errors) -join '; '
+        if ($c.error) { Assert-True ($errs.Contains($c.error)) ("guard: expected '" + $c.error + "', got '" + $errs + "'"); continue }
+        Assert-Equal $errs '' ('guard errors for ' + $c.nodes[0].name)
+        $got = @(); $cur = $null
+        foreach ($l in ($r.Text -split "`n")) {
+            if ($l -match '^  -\s+name\s*:\s*(.+)$') { $cur = $Matches[1].Trim() } elseif ($l.Contains($RelayGuardMark)) { $got += $cur }
+        }
+        Assert-Equal ($got -join ',') (@($c.excluded) -join ',') ('guard groups for ' + $c.nodes[0].name)
+        if ($c.line) { Assert-True (@($r.Text -split "`n") -ccontains $c.line) ('guard line: ' + $r.Text) }
+        $fr = @(@($r.Text -split "`n") | Where-Object { $_.Contains($RelayFrontMark) } | ForEach-Object { if ($_ -match "^  - name: '(.*)'") { $Matches[1] } })
+        Assert-Equal ($fr -join ',') (@($c.fronts) -join ',') ('front groups for ' + $c.nodes[0].name)
+        if ($c.fronts) { Assert-True ($r.Text.Contains("    hidden: true`n`n# ---------- 规则 ----------")) ('front group stays inside proxy-groups: ' + $r.Text) }
+        Assert-Equal (Set-RelayGuardInText $r.Text @($c.nodes)).Text $r.Text 'guard is idempotent'
+        Assert-Equal (Set-RelayGuardInText $r.Text @()).Text $cfg 'guard line removed when no relays'
+    }
+}
+
 Invoke-Test 'Custom nodes: YAML is one JSON line per node, names readable, provider listed first' {
     $savedPriv = $PrivDir
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ('mk-custom-' + [guid]::NewGuid().ToString('N'))

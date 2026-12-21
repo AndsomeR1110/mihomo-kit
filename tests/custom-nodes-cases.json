@@ -59,5 +59,21 @@
     {"in": {"name": "x", "type": "socks5", "server": "1.2.3.4", "port": 1, "username": "u"}, "error": "填了用户名就要填密码"},
     {"in": {"name": "x", "type": "wireguard", "server": "1.2.3.4", "port": 1, "wgPrivateKey": "a", "wgPublicKey": "b", "wgIp": "fe80::1"}, "error": "应是 IPv4"},
     {"in": {"name": "x", "type": "socks5", "server": "1.2.3.4", "port": 1, "dialer": "x"}, "error": "前置不能是它自己"}
-  ]
+  ],
+  "guard": {
+    "_comment": "带前置的自建节点不能进它绕得回去的分组：config 是 proxy-groups，excluded 是加了套件 exclude-filter 的分组（按出现顺序），error 是应出现的错误片段；fronts 是为「前置选了自建节点」生成的隐藏分组",
+    "config": "proxies: []\nproxy-groups:\n  - name: 默认出口\n    type: select\n    proxies: [香港组, 全部节点, 自写, DIRECT]\n\n  - name: 香港组\n    type: select\n    include-all-providers: true\n    filter: '港'\n\n  - name: 全部节点\n    type: select\n    include-all-providers: true\n    empty-fallback: REJECT\n\n  - name: 前置组\n    type: select\n    proxies:\n      - 香港组\n      - DIRECT\n\n  - name: 自写\n    type: select\n    use: [custom]\n    exclude-filter: 'x'\n\n# ---------- 规则 ----------\nrules:\n  - MATCH,默认出口\n",
+    "cases": [
+      {"nodes": [{"name": "落地", "type": "socks5", "server": "192.0.2.9", "port": 1080, "dialer": "香港组"}, {"name": "直连机", "type": "socks5", "server": "192.0.2.9", "port": 1080}], "excluded": ["香港组"]},
+      {"nodes": [{"name": "落地", "type": "socks5", "server": "192.0.2.9", "port": 1080, "dialer": "前置组"}], "excluded": ["香港组"]},
+      {"nodes": [{"name": "a.b (1)", "type": "socks5", "server": "192.0.2.9", "port": 1080, "dialer": "全部节点"}], "excluded": ["全部节点"], "line": "    exclude-filter: '^(?:a\\.b \\(1\\))$'    # 自建节点：带前置的不放这组，防止绕圈"},
+      {"nodes": [{"name": "落地", "type": "socks5", "server": "192.0.2.9", "port": 1080, "dialer": "直连机"}, {"name": "直连机", "type": "socks5", "server": "192.0.2.9", "port": 1080}, {"name": "落地2", "type": "socks5", "server": "192.0.2.9", "port": 1080, "dialer": "直连机"}], "excluded": [], "fronts": ["直连机"]},
+      {"nodes": [{"name": "落地", "type": "socks5", "server": "192.0.2.9", "port": 1080, "dialer": "香港组"}, {"name": "it's", "type": "socks5", "server": "192.0.2.9", "port": 1080, "dialer": "香港组"}, {"name": "B", "type": "socks5", "server": "192.0.2.9", "port": 1080, "dialer": "自己的 VPS"}, {"name": "自己的 VPS", "type": "socks5", "server": "192.0.2.9", "port": 1080}], "excluded": ["香港组"], "fronts": ["自己的 VPS"]},
+      {"nodes": [{"name": "落地", "type": "socks5", "server": "192.0.2.9", "port": 1080, "dialer": "默认出口"}], "error": "包含了所有分组"},
+      {"nodes": [{"name": "甲", "type": "socks5", "server": "192.0.2.9", "port": 1080, "dialer": "乙"}, {"name": "乙", "type": "socks5", "server": "192.0.2.9", "port": 1080, "dialer": "香港组"}], "error": "自己也带前置"},
+      {"nodes": [{"name": "落地", "type": "socks5", "server": "192.0.2.9", "port": 1080, "dialer": "自写"}], "error": "自己写的 exclude-filter"},
+      {"nodes": [{"name": "直连机", "type": "socks5", "server": "192.0.2.9", "port": 1080}], "excluded": []},
+      {"nodes": [{"name": "落地", "type": "socks5", "server": "192.0.2.9", "port": 1080, "dialer": "没这个"}], "error": "既不是分组"}
+    ]
+  }
 }

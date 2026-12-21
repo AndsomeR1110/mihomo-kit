@@ -42,6 +42,7 @@ try {
     if ((@($p.proxies | ForEach-Object { $_.name }) -join '|') -ne '家宽落地|自己的 VPS|WG') { Fail ('custom provider: ' + (@($p.proxies | ForEach-Object { $_.name }) -join '|')) }
     $yaml = [IO.File]::ReadAllText((Join-Path $PrivDir 'custom.yaml'), [Text.Encoding]::UTF8)
     if (-not $yaml.Contains('"dialer-proxy":"香港组"')) { Fail 'dialer-proxy missing' }
+    if ((Get-ConfigText) -notmatch "(?m)^    exclude-filter: '\^\(\?:家宽落地\)\$'.*防止绕圈") { Fail 'relay guard missing' }
     $all = Invoke-Api ('/proxies/' + [Uri]::EscapeDataString('全部节点'))
     if (@($all.all) -notcontains '家宽落地') { Fail '全部节点 lacks custom node' }
 

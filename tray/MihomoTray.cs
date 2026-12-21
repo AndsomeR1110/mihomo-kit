@@ -1514,6 +1514,7 @@ namespace MihomoTray
         public string Name;
         public string Type;   // Selector / URLTest / Fallback / LoadBalance
         public string Now;
+        public bool Hidden;   // 配置里 hidden: true（比如自建节点的前置分组），托盘不列
         public List<string> All = new List<string>();
     }
 
@@ -1540,6 +1541,8 @@ namespace MihomoTray
                     g.Name = kv.Key;
                     g.Type = Str(p, "type");
                     g.Now = Str(p, "now");
+                    object hid;
+                    g.Hidden = p.TryGetValue("hidden", out hid) && hid is bool && (bool)hid;
                     foreach (object o in (object[])all) if (o != null) g.All.Add(o.ToString());
                     s.groups[kv.Key] = g;
                 }
@@ -1564,7 +1567,7 @@ namespace MihomoTray
             foreach (string n in order)
             {
                 ProxyGroupInfo g = Group(n);
-                if (g != null && n != "GLOBAL" && string.Equals(g.Type, "Selector", StringComparison.OrdinalIgnoreCase)) list.Add(n);
+                if (g != null && n != "GLOBAL" && !g.Hidden && string.Equals(g.Type, "Selector", StringComparison.OrdinalIgnoreCase)) list.Add(n);
             }
             return list;
         }

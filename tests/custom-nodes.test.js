@@ -37,3 +37,25 @@ for (const [type] of L.CUSTOM_TYPES) {
     assert.deepStrictEqual(psFields, L.CUSTOM_FIELDS[type], 'field list for ' + type);
 }
 console.log('custom-nodes tests passed: ' + cases.render.length + ' render, ' + cases.invalid.length + ' invalid');
+
+// 带前置的节点：被当作前置（及点得进去）的分组加 exclude-filter，绕圈的前置报错
+const G = new Function(src + '; return {relayGuard};')();
+const MARK = '# 自建节点：带前置的不放这组，防止绕圈';
+function excludedGroups(text) {
+    const out = []; let cur = null;
+    text.split('\n').forEach(l => { const m = /^  -\s+name\s*:\s*(.+)$/.exec(l); if (m) cur = m[1].trim(); else if (l.includes(MARK)) out.push(cur); });
+    return out;
+}
+for (const c of cases.guard.cases) {
+    const r = G.relayGuard(cases.guard.config, c.nodes);
+    if (c.error) { assert.ok(r.errors.join('; ').includes(c.error), `guard: expected "${c.error}", got "${r.errors.join('; ')}"`); continue; }
+    assert.deepStrictEqual(r.errors, [], 'guard no errors for ' + c.nodes[0].name);
+    assert.deepStrictEqual(excludedGroups(r.text), c.excluded, 'guard groups for ' + c.nodes[0].name);
+    if (c.line) assert.ok(r.text.split('\n').includes(c.line), 'guard line ' + r.text);
+    const fronts = r.text.split('\n').filter(l => l.includes('# 自建节点：前置用')).map(l => /^  - name: '(.*)'/.exec(l)[1]);
+    assert.deepStrictEqual(fronts, c.fronts || [], 'front groups for ' + c.nodes[0].name);
+    if (c.fronts) assert.ok(r.text.includes("    hidden: true\n\n# ---------- 规则 ----------"), 'front group stays inside proxy-groups: ' + r.text);
+    // 再跑一遍结果不变（旧的那行先删再加）；节点清空后那行也删掉
+    assert.strictEqual(G.relayGuard(r.text, c.nodes).text, r.text, 'guard idempotent');
+    assert.strictEqual(G.relayGuard(r.text, []).text, cases.guard.config, 'guard removed when no relays');
+}

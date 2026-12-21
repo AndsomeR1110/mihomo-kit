@@ -359,3 +359,124 @@ function Get-ProxyGroupNamesFromText([string]$Text) {
     }
     return @($names)
 }
+
+# ---------- 带前置的节点：防止绕圈 ----------
+# 「家宽落地」经「香港组」出去，而香港组（include-all-providers）里又有家宽落地：组里选中它时，
+# 内核会无限递归直到栈溢出崩掉（mihomo 1.19.x 实测，重载时就会触发，因为自建节点排在组的第一个）。
+# 办法：凡是被当作前置的分组，以及从它能点进去的分组，都加一行 exclude-filter，把所有带前置的节点排除掉。
+# 这行由套件维护（行尾有标记），节点或前置变了就重写；没有带前置的节点时整行删掉。
+$RelayGuardMark = '# 自建节点：带前置的不放这组，防止绕圈'
+
+function ConvertTo-GoRegexLiteral([string]$Text) {
+    return [regex]::Replace($Text, '[\\.+*?()|\[\]{}^$]', { param($m) '\' + $m.Value })
+}
+
+# 顶层 proxy-groups 里每个组：名字、行范围 [Start, End)、proxies 列表、是否从节点来源取节点、自写的 exclude-filter
+function Get-ProxyGroupInfos($Lines) {
+    $out = @()
+    $pg = -1
+    for ($i = 0; $i -lt $Lines.Count; $i++) { if ($Lines[$i] -match '^proxy-groups\s*:\s*(?:#.*)?$') { $pg = $i; break } }
+    if ($pg -lt 0) { return @() }
+    $pgEnd = $Lines.Count
+    for ($i = $pg + 1; $i -lt $Lines.Count; $i++) { if ($Lines[$i] -match '^\S' -and -not $Lines[$i].StartsWith('#')) { $pgEnd = $i; break } }
+    $cur = $null
+    for ($i = $pg + 1; $i -le $pgEnd; $i++) {
+        $l = if ($i -lt $pgEnd) { $Lines[$i] } else { '' }
+        if ($i -eq $pgEnd -or $l -match '^  -\s+') {
+            if ($cur) {
+                $e = $i
+                # 段末顶格的注释（下一段的标题）和空行不算这个组的
+                while ($e -gt $cur.Start + 1 -and ($Lines[$e - 1].Trim() -eq '' -or $Lines[$e - 1].StartsWith('#'))) { $e-- }
+                $cur.End = $e
+                $out += $cur
+                $cur = $null
+            }
+            if ($i -lt $pgEnd -and $l -match '^  -\s+name\s*:\s*(.+)$') {
+                $cur = [pscustomobject]@{ Name = (ConvertFrom-YamlScalar $Matches[1]); Start = $i; End = -1
+                    Proxies = (New-Object System.Collections.Generic.List[string]); FromProviders = $false; OwnExclude = $false }
+            }
+            continue
+        }
+        if (-not $cur) { continue }
+        if ($l -match '^    (?:use|include-all|include-all-providers)\s*:\s*(.*)$') {
+            if ($l -notmatch '^    include-all(?:-providers)?\s*:\s*false') { $cur.FromProviders = $true }
+        } elseif ($l -match '^    exclude-filter\s*:' -and -not $l.Contains($RelayGuardMark)) {
+            $cur.OwnExclude = $true
+        } elseif ($l -match '^    proxies\s*:\s*\[(.*)\]') {
+            foreach ($p in $Matches[1].Split(',')) { $v = ConvertFrom-YamlScalar $p.Trim(); if ($v) { $cur.Proxies.Add($v) } }
+        } elseif ($l -match '^\s{4,}-\s+(.+)$' -and $i -gt $cur.Start) {
+            $v = ConvertFrom-YamlScalar $Matches[1]; if ($v) { $cur.Proxies.Add($v) }
+        }
+    }
+    return $out
+}
+
+# 前置选的是一台自建节点时：节点在 provider 里，内核的 dialer-proxy 按名字找不到它（实测报 proxyName not found），
+# 所以给它配一个同名的隐藏分组（只含这一台），dialer-proxy 就能找到。这些分组由套件生成和删除。
+$RelayFrontMark = '# 自建节点：前置用（自动生成，别手改）'
+
+# 返回 Text（改好的配置）和 Errors（前置选得会绕圈或找不到时的说明，非空就不应保存）
+function Set-RelayGuardInText([string]$Text, $Nodes) {
+    $lines = New-Object System.Collections.Generic.List[string]
+    foreach ($l in (Split-ConfigLines $Text)) { if (-not ($l -match '^    exclude-filter\s*:' -and $l.Contains($RelayGuardMark))) { $lines.Add($l) } }
+    # 先删掉上次生成的前置分组（连同它前面那个空行）
+    foreach ($g in @(@(Get-ProxyGroupInfos $lines) | Where-Object { $lines[$_.Start].Contains($RelayFrontMark) } | Sort-Object Start -Descending)) {
+        $from = [int]$g.Start
+        if ($from -gt 0 -and $lines[$from - 1].Trim() -eq '') { $from-- }
+        $lines.RemoveRange($from, [int]$g.End - $from)
+    }
+    $errors = New-Object System.Collections.Generic.List[string]
+    $all = @($Nodes)
+    $relays = @($all | Where-Object { Get-CustomNodeString $_ 'dialer' })
+    if ($relays.Count -gt 0) {
+        $groups = @(Get-ProxyGroupInfos $lines)
+        $byName = @{}
+        foreach ($g in $groups) { $byName[$g.Name] = $g }
+        $relayNames = @($relays | ForEach-Object { Get-CustomNodeString $_ 'name' })
+        $nodeNames = @($all | ForEach-Object { Get-CustomNodeString $_ 'name' })
+        $nodeFronts = New-Object System.Collections.Generic.List[string]
+        $reach = New-Object System.Collections.Generic.List[string]
+        $queue = New-Object System.Collections.Generic.Queue[string]
+        foreach ($r in $relays) {
+            $d = Get-CustomNodeString $r 'dialer'
+            if ($relayNames -ccontains $d) { $errors.Add("「$(Get-CustomNodeString $r 'name')」的前置「$d」自己也带前置，换成一个分组或不带前置的节点") }
+            elseif ($byName.ContainsKey($d)) { if (-not $reach.Contains($d)) { $reach.Add($d); $queue.Enqueue($d) } }
+            elseif ($nodeNames -ccontains $d) { if (-not $nodeFronts.Contains($d)) { $nodeFronts.Add($d) } }
+            elseif (@('DIRECT', 'REJECT') -notcontains $d) { $errors.Add("「$(Get-CustomNodeString $r 'name')」的前置「$d」既不是分组，也不是自建节点") }
+        }
+        while ($queue.Count -gt 0) {
+            foreach ($p in $byName[$queue.Dequeue()].Proxies) {
+                if ($byName.ContainsKey($p) -and -not $reach.Contains($p)) { $reach.Add($p); $queue.Enqueue($p) }
+            }
+        }
+        $pool = @($groups | Where-Object { $_.FromProviders })
+        if ($pool.Count -gt 0 -and @($pool | Where-Object { -not $reach.Contains($_.Name) }).Count -eq 0) {
+            $fronts = @($relays | ForEach-Object { Get-CustomNodeString $_ 'dialer' } | Where-Object { $byName.ContainsKey($_) } | Select-Object -Unique) -join '」「'
+            $errors.Add("前置「$fronts」包含了所有分组，带前置的节点就没有分组能选它了；前置请选具体的分组（如香港组、全部节点）")
+        }
+        $regex = '^(?:' + (($relayNames | ForEach-Object { ConvertTo-GoRegexLiteral $_ }) -join '|') + ')$'
+        $line = '    exclude-filter: ' + (Format-YamlSingleQuoted $regex) + '    ' + $RelayGuardMark
+        foreach ($g in @($groups | Sort-Object Start -Descending)) {
+            if (-not $reach.Contains($g.Name)) { continue }
+            $hit = @($g.Proxies | Where-Object { $relayNames -ccontains $_ })
+            if ($hit.Count -gt 0) { $errors.Add("分组「$($g.Name)」直接列了「$($hit -join '、')」，它又被当作前置，会绕圈") }
+            if (-not $g.FromProviders) { continue }
+            if ($g.OwnExclude) { $errors.Add("分组「$($g.Name)」有自己写的 exclude-filter，没法自动排除带前置的节点；前置换一个分组") ; continue }
+            $lines.Insert([int]$g.End, [string]$line)
+        }
+        if ($nodeFronts.Count -gt 0) {
+            $last = @(Get-ProxyGroupInfos $lines)
+            if ($last.Count -eq 0) { $errors.Add('config.yaml 里没有 proxy-groups，前置选节点用不了') }
+            else {
+                $at = [int]$last[$last.Count - 1].End
+                foreach ($f in $nodeFronts) {
+                    foreach ($b in @('', ('  - name: ' + (Format-YamlSingleQuoted $f) + '    ' + $RelayFrontMark), '    type: select', '    use: [custom]',
+                                     ('    filter: ' + (Format-YamlSingleQuoted ('^(?:' + (ConvertTo-GoRegexLiteral $f) + ')$'))), '    hidden: true')) {
+                        $lines.Insert($at, [string]$b); $at++
+                    }
+                }
+            }
+        }
+    }
+    return [pscustomobject]@{ Text = (Join-ConfigLines $lines.ToArray() $Text); Errors = @($errors) }
+}

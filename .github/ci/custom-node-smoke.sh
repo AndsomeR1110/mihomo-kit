@@ -20,6 +20,7 @@ grep -q '已生效（内核热加载' "$RUNNER_TEMP/custom.out"
 test "$(pgrep -x mihomo | head -1)" = "$pid_before"          # 没有重启
 api /providers/proxies/custom | jq -e '[.proxies[].name] == ["家宽落地","自己的 VPS","WG"]'
 grep -q '"dialer-proxy":"香港组"' config/private/custom.yaml
+grep -F "exclude-filter: '^(?:家宽落地)\$'" config/config.yaml | grep -q '防止绕圈'   # 前置分组里排除带前置的节点，否则内核绕圈崩溃
 api "/proxies/$(printf '全部节点' | jq -sRr @uri)" | jq -e '.all | index("家宽落地") != null'
 bash macos/scripts/custom-node.sh --list --no-pause | grep -q '家宽落地 · socks5 · 192.0.2.50:1080 · 经「香港组」'
 ! grep -q '"password":"p"' logs/scripts/custom-node-*.log || exit 1

@@ -659,6 +659,94 @@ function groupNames(text) {
     return names;
 }
 
+// ---------- 带前置的自建节点：防止绕圈（和 Windows 的 Set-RelayGuardInText 一致） ----------
+// 前置分组里如果又有这台带前置的节点，组里选中它时内核无限递归、栈溢出崩溃。被当作前置的分组和
+// 从它点得进去的分组都加一行套件维护的 exclude-filter，把带前置的节点排除掉。
+var RELAY_MARK = '# 自建节点：带前置的不放这组，防止绕圈';
+function goRegexLiteral(s) { return String(s).replace(/[\\.+*?()|\[\]{}^$]/g, '\\$&'); }
+function groupInfos(lines) {
+    var out = [], pg = -1, pgEnd = lines.length, i, cur = null;
+    for (i = 0; i < lines.length; i++) if (/^proxy-groups\s*:\s*(?:#.*)?$/.test(lines[i])) { pg = i; break; }
+    if (pg < 0) return out;
+    for (i = pg + 1; i < lines.length; i++) if (/^\S/.test(lines[i]) && lines[i][0] !== '#') { pgEnd = i; break; }
+    for (i = pg + 1; i <= pgEnd; i++) {
+        var l = i < pgEnd ? lines[i] : '', m;
+        if (i === pgEnd || /^  -\s+/.test(l)) {
+            if (cur) {
+                var e = i; while (e > cur.start + 1 && (lines[e - 1].trim() === '' || lines[e - 1][0] === '#')) e--;
+                cur.end = e; out.push(cur); cur = null;
+            }
+            m = i < pgEnd ? /^  -\s+name\s*:\s*(.+)$/.exec(l) : null;
+            if (m) cur = { name: yamlScalar(m[1]), start: i, end: -1, proxies: [], fromProviders: false, ownExclude: false };
+            continue;
+        }
+        if (!cur) continue;
+        if (/^    (?:use|include-all|include-all-providers)\s*:/.test(l)) {
+            if (!/^    include-all(?:-providers)?\s*:\s*false/.test(l)) cur.fromProviders = true;
+        } else if (/^    exclude-filter\s*:/.test(l) && l.indexOf(RELAY_MARK) < 0) cur.ownExclude = true;
+        else if ((m = /^    proxies\s*:\s*\[(.*)\]/.exec(l))) m[1].split(',').forEach(function (p) { var v = yamlScalar(p.trim()); if (v) cur.proxies.push(v); });
+        else if ((m = /^\s{4,}-\s+(.+)$/.exec(l))) { var v = yamlScalar(m[1]); if (v) cur.proxies.push(v); }
+    }
+    return out;
+}
+// 前置选的是一台自建节点时：provider 里的节点 dialer-proxy 按名字找不到，给它配一个同名、只含它的隐藏分组
+var FRONT_MARK = '# 自建节点：前置用（自动生成，别手改）';
+function relayGuard(text, nodes) {
+    var lines = splitCfg(text).filter(function (l) { return !(/^    exclude-filter\s*:/.test(l) && l.indexOf(RELAY_MARK) >= 0); });
+    groupInfos(lines).filter(function (g) { return lines[g.start].indexOf(FRONT_MARK) >= 0; })
+        .sort(function (a, b) { return b.start - a.start; }).forEach(function (g) {
+            var from = g.start; if (from > 0 && lines[from - 1].trim() === '') from--;
+            lines.splice(from, g.end - from);
+        });
+    var all = nodes || [], errors = [], relays = all.filter(function (n) { return cstr(n, 'dialer'); });
+    if (relays.length) {
+        var groups = groupInfos(lines), byName = {}, reach = [], queue = [], nodeFronts = [];
+        groups.forEach(function (g) { byName[g.name] = g; });
+        var relayNames = relays.map(function (n) { return cstr(n, 'name'); });
+        var nodeNames = all.map(function (n) { return cstr(n, 'name'); });
+        relays.forEach(function (r) {
+            var d = cstr(r, 'dialer');
+            if (relayNames.indexOf(d) >= 0) errors.push('「' + cstr(r, 'name') + '」的前置「' + d + '」自己也带前置，换成一个分组或不带前置的节点');
+            else if (byName.hasOwnProperty(d)) { if (reach.indexOf(d) < 0) { reach.push(d); queue.push(d); } }
+            else if (nodeNames.indexOf(d) >= 0) { if (nodeFronts.indexOf(d) < 0) nodeFronts.push(d); }
+            else if (d !== 'DIRECT' && d !== 'REJECT') errors.push('「' + cstr(r, 'name') + '」的前置「' + d + '」既不是分组，也不是自建节点');
+        });
+        while (queue.length) byName[queue.shift()].proxies.forEach(function (p) { if (byName.hasOwnProperty(p) && reach.indexOf(p) < 0) { reach.push(p); queue.push(p); } });
+        var pool = groups.filter(function (g) { return g.fromProviders; });
+        if (pool.length && pool.every(function (g) { return reach.indexOf(g.name) >= 0; })) {
+            var fronts = relays.map(function (n) { return cstr(n, 'dialer'); }).filter(function (d, i, a) { return byName.hasOwnProperty(d) && a.indexOf(d) === i; });
+            errors.push('前置「' + fronts.join('」「') + '」包含了所有分组，带前置的节点就没有分组能选它了；前置请选具体的分组（如香港组、全部节点）');
+        }
+        var line = '    exclude-filter: ' + quoteSingle('^(?:' + relayNames.map(goRegexLiteral).join('|') + ')$') + '    ' + RELAY_MARK;
+        groups.slice().sort(function (a, b) { return b.start - a.start; }).forEach(function (g) {
+            if (reach.indexOf(g.name) < 0) return;
+            var hit = g.proxies.filter(function (p) { return relayNames.indexOf(p) >= 0; });
+            if (hit.length) errors.push('分组「' + g.name + '」直接列了「' + hit.join('、') + '」，它又被当作前置，会绕圈');
+            if (!g.fromProviders) return;
+            if (g.ownExclude) { errors.push('分组「' + g.name + '」有自己写的 exclude-filter，没法自动排除带前置的节点；前置换一个分组'); return; }
+            lines.splice(g.end, 0, line);
+        });
+        if (nodeFronts.length) {
+            var last = groupInfos(lines);
+            if (!last.length) errors.push('config.yaml 里没有 proxy-groups，前置选节点用不了');
+            else {
+                var at = last[last.length - 1].end, block = [];
+                nodeFronts.forEach(function (f) {
+                    block.push('', '  - name: ' + quoteSingle(f) + '    ' + FRONT_MARK, '    type: select', '    use: [custom]',
+                               '    filter: ' + quoteSingle('^(?:' + goRegexLiteral(f) + ')$'), '    hidden: true');
+                });
+                lines.splice.apply(lines, [at, 0].concat(block));
+            }
+        }
+    }
+    return { text: joinCfg(lines, text), errors: errors };
+}
+function guardOrThrow(text, nodes) {
+    var g = relayGuard(text, nodes);
+    if (g.errors.length) throw new Error('自建节点的前置会绕圈：' + g.errors.join('；') + '。请在「自建节点」里改前置');
+    return g.text;
+}
+
 // ---------- 读写文件（JXA） ----------
 function readFile(p) {
     var s = $.NSString.stringWithContentsOfFileEncodingError(p, $.NSUTF8StringEncoding, null);
@@ -781,7 +869,7 @@ function sync(root, outPath, report) {
     listDir(priv).filter(function (f) { return /^sub-[0-9a-f]{8}\.meta\.json$/.test(f); }).forEach(function (f) {
         if (!entries.some(function (e) { return e.name + '.meta.json' === f; })) shell('rm -f ' + sq(priv + '/' + f));
     });
-    var t = setImportedProviders(lay.text, entries);
+    var t = guardOrThrow(setImportedProviders(lay.text, entries), readCustomNodes(priv));
     var rf = updateRegionFilters(t, names);
     if (rf.removed.length) report.push('没有这些地区的节点，已取消分组过滤（组里是全部节点）：' + rf.removed.join('、'));
     if (rf.restored.length) report.push('已按节点名自动归类：' + rf.restored.join('、'));
@@ -842,6 +930,9 @@ function run(argv) {
         var bad = validateCustomList(list);
         if (bad.length) throw new Error(bad.map(function (b) { return '「' + b.name + '」：' + b.errors.join('；'); }).join('\n'));
         list = list.map(cleanCustomNode);
+        // 前置会绕圈的先拦下，文件一个都不写
+        var g0 = relayGuard(updateLayout(readFile(root + '/config/config.yaml')).text, list);
+        if (g0.errors.length) throw new Error(g0.errors.join('\n'));
         if (list.length) {
             writeFile(priv + '/custom-nodes.json', JSON.stringify({ version: 1, nodes: list }, null, 2) + '\n');
             writeFile(priv + '/custom.yaml', customYaml(list));
@@ -850,7 +941,7 @@ function run(argv) {
         if (ents.length) resetUnfilled(priv, report);
         var lay = updateLayout(readFile(root + '/config/config.yaml'));
         lay.changes.forEach(function (c) { report.push('分组升级：' + c); });
-        writeFile(argv[3], setImportedProviders(lay.text, ents));
+        writeFile(argv[3], guardOrThrow(setImportedProviders(lay.text, ents), list));
         report.push('自建节点：' + list.length + ' 台');
         return report.join('\n');
     }

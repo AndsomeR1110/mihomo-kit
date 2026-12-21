@@ -315,7 +315,10 @@ function Set-ImportedProvidersInText([string]$Text, $Entries) {
     $at = $begin + 1
     foreach ($l in @(Format-ImportedProviderLines $Entries)) { $lines.Insert($at, [string]$l); $at++ }
     $out = Join-ConfigLines $lines.ToArray() $Text
-    return $out
+    # 带前置的自建节点不能出现在它能绕回去的分组里（否则内核栈溢出崩溃），见 custom-nodes.ps1
+    $guard = Set-RelayGuardInText $out (Read-CustomNodes)
+    if ($guard.Errors.Count -gt 0) { throw ('自建节点的前置会绕圈：' + ($guard.Errors -join '；') + '。请在「自建节点」里改前置') }
+    return $guard.Text
 }
 
 # ---------- 分组 ----------
