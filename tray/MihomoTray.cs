@@ -367,7 +367,7 @@ namespace MihomoTray
             {
                 switch (state)
                 {
-                    case ServiceState.Running:  status = "运行中"; title = exitName ?? "正在读取出口"; break;
+                    case ServiceState.Running:  status = MihomoApi.TunOff ? "运行中，全局接管关着" : "运行中"; title = exitName ?? "正在读取出口"; break;
                     case ServiceState.Stopped:  status = "代理没在运行"; title = "直连"; break;
                     case ServiceState.Starting: status = "请稍候"; title = "启动中…"; pending = true; break;
                     case ServiceState.Stopping: status = "请稍候"; title = "停止中…"; pending = true; break;
@@ -1476,6 +1476,9 @@ namespace MihomoTray
 
     static class MihomoApi
     {
+        // 首页里把代理关了，或改成了「系统代理」：内核还在跑，但不再接管全部流量，得让人看得出来
+        public static volatile bool TunOff;
+
         static string matchGroup;
         static DateTime matchAt = DateTime.MinValue;
 
@@ -1483,7 +1486,11 @@ namespace MihomoTray
         public static string ResolveExit(out string mode, List<string> hops)
         {
             ApiEndpoint ep = PanelLink.ReadApi();
-            mode = Str(Get(ep, "/configs"), "mode").ToLowerInvariant();
+            Dictionary<string, object> configs = Get(ep, "/configs");
+            mode = Str(configs, "mode").ToLowerInvariant();
+            object tun, enable = null;
+            Dictionary<string, object> t = configs.TryGetValue("tun", out tun) ? tun as Dictionary<string, object> : null;
+            TunOff = t != null && t.TryGetValue("enable", out enable) && enable is bool && !(bool)enable;
             if (mode == "direct") { hops.Add("DIRECT"); return "DIRECT"; }
 
             string start = Config.ExitGroup;

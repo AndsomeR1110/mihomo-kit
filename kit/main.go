@@ -482,7 +482,11 @@ func (c *cli) ping([]string) error {
 
 func (c *cli) uninstall([]string) error {
 	if cur, e := sysProxyGet(); e == nil && cur != "" && cur == newSwitcher(&App{paths: c.p, kernel: newKernel(c.p)}).proxyAddr() {
-		_ = sysProxySet("") // 助手不在就没人看着它了，别留着
+		_ = sysProxySet("") // 助手不在就没人看着它了，别留着；换回全局接管，不然内核开着却没有流量走它
+		if a, err := newApp(c.p); err == nil {
+			_ = a.settings.Update(func(s *Settings) { s.SystemProxy, s.Way = false, "" })
+			_ = a.switcher.setTun(true)
+		}
 	}
 	err := setAutostart(c.p, false)
 	if err == nil {

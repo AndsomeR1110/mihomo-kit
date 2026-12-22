@@ -328,20 +328,22 @@ enum MihomoApi {
         return (try? get(endpoint(), "/version")) != nil
     }
 
-    struct Exit { var name: String?; var mode = ""; var chain: [String] = [] }
+    // tunOff：首页里把代理关了，或改成了「系统代理」。内核还在跑，但不再接管全部流量，得让人看得出来
+    struct Exit { var name: String?; var mode = ""; var chain: [String] = []; var tunOff = false }
 
     // 解析当前“默认出口”：MATCH 规则指向的组 → 沿 now 一路展开到具体节点
     static func resolveExit() throws -> Exit {
         let ep = endpoint()
         let configs = try get(ep, "/configs")
         let mode = str(configs, "mode").lowercased()
-        if mode == "direct" { return Exit(name: "DIRECT", mode: mode, chain: ["DIRECT"]) }
+        let tunOff = (configs["tun"] as? [String: Any])?["enable"] as? Bool == false
+        if mode == "direct" { return Exit(name: "DIRECT", mode: mode, chain: ["DIRECT"], tunOff: tunOff) }
 
         var start = Config.exitGroup
         if start.isEmpty {
             if mode == "global" { start = "GLOBAL" } else { start = try matchGroupName(ep) ?? "" }
         }
-        if start.isEmpty { return Exit(name: nil, mode: mode) }
+        if start.isEmpty { return Exit(name: nil, mode: mode, tunOff: tunOff) }
 
         var name = start
         var chain = [start]
@@ -353,7 +355,7 @@ enum MihomoApi {
             name = now
             chain.append(name)
         }
-        return Exit(name: name, mode: mode, chain: chain)
+        return Exit(name: name, mode: mode, chain: chain, tunOff: tunOff)
     }
 
     static func friendly(_ name: String?) -> String? {
@@ -1933,7 +1935,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             pending = true
         } else {
             switch state {
-            case .running: small = "运行中"; title = exitName ?? "正在读取出口"
+            case .running: small = exitInfo.tunOff ? "运行中，全局接管关着" : "运行中"; title = exitName ?? "正在读取出口"
             case .stopped: small = "代理没在运行"; title = "直连"
             case .starting: small = "请稍候"; title = "启动中…"; pending = true
             case .stopping: small = "请稍候"; title = "停止中…"; pending = true
