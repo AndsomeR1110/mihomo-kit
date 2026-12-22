@@ -25,10 +25,10 @@ $PanelPresetJs = @'
       'primary': '#2e48f0', 'primary-content': '#ffffff', 'secondary': '#ffc23d', 'secondary-content': '#2b1d00',
       'accent': '#2b45e6', 'accent-content': '#ffffff', 'neutral': '#26282e', 'neutral-content': '#f1f2f4',
       'info': '#2e48f0', 'info-content': '#ffffff', 'success': '#117a57', 'success-content': '#ffffff',
-      'warning': '#a96400', 'warning-content': '#ffffff', 'error': '#c9372d', 'error-content': '#ffffff' });
+      'warning': '#985900', 'warning-content': '#ffffff', 'error': '#c9372d', 'error-content': '#ffffff' });
     var dark = theme('mihomo-kit-dark', 'dark', {
       'base-100': '#1d1e22', 'base-200': '#27292e', 'base-300': '#383b43', 'base-content': '#f1f2f4',
-      'primary': '#5b72ff', 'primary-content': '#ffffff', 'secondary': '#ffc23d', 'secondary-content': '#2b1d00',
+      'primary': '#8098ff', 'primary-content': '#0d1238', 'secondary': '#ffc23d', 'secondary-content': '#2b1d00',
       'accent': '#93a6ff', 'accent-content': '#10143a', 'neutral': '#141518', 'neutral-content': '#d5d8df',
       'info': '#93a6ff', 'info-content': '#10143a', 'success': '#4cc38a', 'success-content': '#06281a',
       'warning': '#f5b544', 'warning-content': '#2e1d00', 'error': '#ff7f75', 'error-content': '#3b0703' });

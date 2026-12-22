@@ -47,11 +47,43 @@ enum Config {
     static let delayTestUrl = "https://www.gstatic.com/generate_204"
 }
 
-// 菜单尺寸（pt）：顶部色块的宽度决定菜单最小宽度；提示文字右对齐到制表位。
-// 制表位从文字起点算，图标和子菜单箭头各占一截（数值在 macOS runner 上量过，再大菜单会被撑宽）
+// 菜单尺寸（pt）：顶部色块的宽度就是菜单宽度；提示文字用右对齐制表位贴到右边。
+// 图标、子菜单箭头各占多宽随 macOS 版本变，所以启动时量一次：每种行取「不把菜单撑宽」的最大制表位
 enum Layout {
     static let menuWidth: CGFloat = 316
-    static func hintTab(icon: Bool, submenu: Bool) -> CGFloat { return 278 - (icon ? 20 : 0) - (submenu ? 30 : 0) }
+
+    static func hintTab(icon: Bool, submenu: Bool) -> CGFloat { return tabs[(icon ? 1 : 0) + (submenu ? 2 : 0)] }
+
+    private static let tabs: [CGFloat] = (0..<4).map { k in
+        var lo = 150, hi = 320
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if width(CGFloat(mid), icon: k & 1 == 1, submenu: k & 2 == 2) <= menuWidth { lo = mid } else { hi = mid - 1 }
+        }
+        return CGFloat(lo)
+    }
+
+    private static func width(_ tab: CGFloat, icon: Bool, submenu: Bool) -> CGFloat {
+        let m = NSMenu()
+        let frame = NSMenuItem()
+        frame.view = NSView(frame: NSRect(x: 0, y: 0, width: menuWidth, height: 4))
+        m.addItem(frame)
+        // 真实菜单里总有带图标、带子菜单的行，会影响别的行的缩进，量的时候也放上
+        let other = NSMenuItem(title: "x", action: nil, keyEquivalent: "")
+        other.image = Icons.symbol("cloud")
+        other.submenu = NSMenu()
+        m.addItem(other)
+        let it = NSMenuItem(title: "x", action: nil, keyEquivalent: "")
+        if icon { it.image = Icons.symbol("cloud") }
+        if submenu { it.submenu = NSMenu() }
+        let p = NSMutableParagraphStyle()
+        p.tabStops = [NSTextTab(textAlignment: .right, location: tab)]
+        let s = NSMutableAttributedString(string: "节点", attributes: [.font: NSFont.menuFont(ofSize: 0), .paragraphStyle: p])
+        s.append(NSAttributedString(string: "\t香港", attributes: [.font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize), .paragraphStyle: p]))
+        it.attributedTitle = s
+        m.addItem(it)
+        return m.size.width
+    }
 }
 
 // ═══════════════════════════ 日志 ═══════════════════════════

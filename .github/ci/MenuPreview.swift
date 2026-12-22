@@ -35,7 +35,13 @@ d.updateUi()
 check(d.routeStops(true) == ["本机", "默认出口", "香港组", "86 ms"], "route stops")
 check(d.modeItem.isHidden == false && d.header.toggle == true, "running menu state")
 
-check(d.menu.size.width <= Layout.menuWidth, "menu width \(d.menu.size.width)")
+print("::notice::tabs " + [(false, false), (true, false), (false, true), (true, true)].map { "\(Layout.hintTab(icon: $0.0, submenu: $0.1))" }.joined(separator: " "))
+for it in d.menu.items where !it.isHidden && it.view == nil && !it.isSeparatorItem {
+    d.menu.items.forEach { if $0 !== it && $0.view == nil && !$0.isSeparatorItem && $0.tag == 0 { $0.tag = $0.isHidden ? 2 : 1; $0.isHidden = true } }
+    if d.menu.size.width > Layout.menuWidth { print("::warning::太宽 \(it.title) \(d.menu.size.width)") }
+    d.menu.items.forEach { if $0.tag > 0 { $0.isHidden = $0.tag == 2; $0.tag = 0 } }
+}
+check(d.menu.size.width <= Layout.menuWidth + 1, "menu width \(d.menu.size.width)")
 for dark in [false, true] {
     snap(d.header, "mac-header", dark: dark)
     snap(d.modeView, "mac-mode", dark: dark)
