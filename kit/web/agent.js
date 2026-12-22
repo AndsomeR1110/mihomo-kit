@@ -1,4 +1,4 @@
-import { h, api, act, toast } from './core.js';
+import { h, api, act, toast, token } from './core.js';
 
 async function copy(text) {
   try { await navigator.clipboard.writeText(text); toast('已复制'); } catch { toast('浏览器不让复制，请手动选中'); }
@@ -29,5 +29,5 @@ export async function agent(page) {
       h('p.quiet.small', null, '接口只在本机开，每个请求带上钥匙。接口说明按 OpenAPI 写好了：'),
       block(a.windows ? `$t = (Get-Content '${a.token_file}').Trim()\nInvoke-RestMethod ${a.api}/api/openapi.json -Headers @{ Authorization = "Bearer $t" }` : `curl -H "Authorization: Bearer $(cat '${a.token_file}')" ${a.api}/api/openapi.json`, '调接口的例子'),
       h('.setting', null, h('div', null, h('h3', null, '换一把接口钥匙'), h('p.quiet.small', null, '怀疑钥匙被别的程序拿走了就换。命令行、MCP 和托盘会自动用新的，存了旧钥匙的脚本要改')),
-        h('button', { onclick: act(async () => { const r = await api('POST', '/api/token/reset'); localStorage.setItem('mihomo-kit/token', r.token); toast('已换新钥匙'); }) }, '换钥匙'))));
+        h('button', { onclick: act(async () => { const r = await api('POST', '/api/token/reset'); token.set(r.token); toast('已换新钥匙'); }) }, '换钥匙'))));
 }
