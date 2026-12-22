@@ -18,7 +18,7 @@ const MEASURE = `(() => {
     if (!r.width || s.visibility === 'hidden' || e.closest('svg') && e.tagName !== 'svg') continue;
     if ((r.right > W + 1 || r.left < -1) && !inScroller(e)) bad.push('超出屏幕 ' + Math.round(r.right - W) + 'px：' + name(e));
     if (/^(BUTTON|A|TH|SUMMARY|SELECT)$/.test(e.tagName) && s.textOverflow !== 'ellipsis' && e.scrollWidth > e.clientWidth + 1 && s.display !== 'inline') bad.push('字被切掉：' + name(e));
-    if (e.tagName === 'BUTTON' && r.height > 60 && !e.children.length) bad.push('按钮折成多行：' + name(e));
+    if (e.tagName === 'BUTTON' && r.height > 60 && e.textContent.trim() && !e.children.length) bad.push('按钮折成多行：' + name(e));
   }
   return { over: document.documentElement.scrollWidth - W, bad: [...new Set(bad)].slice(0, 12), text: document.getElementById('page').innerText.length, h: document.documentElement.scrollHeight };
 })()`;
