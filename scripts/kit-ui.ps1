@@ -938,7 +938,6 @@ namespace MihomoKit
             int m = Ui.S(24), gap = Ui.S(20), y = body.AutoScrollPosition.Y + Ui.S(20);
             int full = body.ClientSize.Width - m * 2, half = (full - gap) / 2;
             List<KitField> show = new List<KitField>();
-            List<KitField> show = new List<KitField>();
             foreach (KitField f in fields)
             {
                 bool always = f.Key == "name" || f.Key == "type" || f.Key == "server" || f.Key == "port" || f.Key == "dialer";

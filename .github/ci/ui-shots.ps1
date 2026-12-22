@@ -60,6 +60,12 @@ function Save-Window([string]$Cmd, [string]$Title, [string]$File) {
     $g = [System.Drawing.Graphics]::FromImage($b)
     $g.CopyFromScreen($r.L, $r.T, 0, 0, $b.Size)
     $b.Save((Join-Path $Out $File), [System.Drawing.Imaging.ImageFormat]::Png)
+    # 出错提示框、简单窗口的标题也一样：看顶部色块在不在，才算真的打开了新窗口
+    if (-not $SkipTray) {
+        $c = $b.GetPixel([int]($b.Width / 2), 45)
+        if ([Math]::Abs($c.B - 0xF0) -gt 12 -or [Math]::Abs($c.G - 0x48) -gt 12) { throw "$File 顶部颜色不对（$c）：打开的不是新窗口" }
+        Write-Host "::notice::$File $($b.Width)x$($b.Height)"
+    }
     $g.Dispose(); $b.Dispose()
     [void][Win]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) # WM_CLOSE
     Start-Sleep -Milliseconds 800

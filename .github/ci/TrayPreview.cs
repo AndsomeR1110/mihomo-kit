@@ -33,6 +33,14 @@ namespace MihomoTray
             Set(m, "dwmRounded", true);
             Size z = (Size)Call(m, "Relayout", dpi);
             m.Size = z;
+            Rectangle[] rects = (Rectangle[])Get(m, "rects");
+            IList rows = (IList)Get(m, "rows");
+            for (int i = 0; i < rows.Count; i++)
+            {
+                Row r = (Row)rows[i];
+                int need = r.Kind == RowKind.Item ? (int)Call(m, "RowWidth", r) : 0;
+                if (need > rects[i].Width) Console.WriteLine("::warning::" + Path.GetFileName(file) + " 「" + r.Text + "」放不下：要 " + need + "，有 " + rects[i].Width);
+            }
             using (Bitmap b = new Bitmap(z.Width, z.Height))
             {
                 using (Graphics g = Graphics.FromImage(b))
@@ -46,6 +54,7 @@ namespace MihomoTray
         {
             string dir = args[0];
             int dpi = args.Length > 1 ? int.Parse(args[1]) : 192;
+            Console.OutputEncoding = new System.Text.UTF8Encoding(false);
             Directory.CreateDirectory(dir);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -94,7 +103,7 @@ namespace MihomoTray
                 Call(app, "UpdateUi");
                 Shot(menu, dpi, pal, Path.Combine(dir, "busy-" + t + ".png"));
             }
-            Console.WriteLine("ok " + dir);
+            Console.WriteLine("::notice::托盘字体 " + ((Font)Get(menu, "textFont")).Name);
             Environment.Exit(0);
             return 0;
         }

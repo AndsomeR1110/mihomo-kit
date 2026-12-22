@@ -2731,7 +2731,8 @@ namespace MihomoTray
             {
                 Rectangle sw = new Rectangle(right - S(32), line.Top + (line.Height - S(18)) / 2, S(32), S(18));
                 bool on = r.Toggle == Toggle.On;
-                KitArt.Switch(g, sw, on, on ? pal.Fill : pal.Back, on ? Color.White : pal.Muted, on ? Color.Empty : pal.Muted);
+                Color edge = r.Enabled ? pal.Muted : pal.TextDisabled, fill = r.Enabled ? pal.Fill : KitArt.Mix(pal.Fill, pal.Back, 0.35f);
+                KitArt.Switch(g, sw, on, on ? fill : pal.Back, on ? Color.White : edge, on ? Color.Empty : edge);
                 right = sw.Left - S(Gap);
             }
             if (r.Submenu != null)
@@ -2778,7 +2779,7 @@ namespace MihomoTray
             }
         }
 
-        Color ChipBack(bool isHot) { return isHot ? (pal.IsDark ? pal.Border : pal.Border) : (pal.IsDark ? pal.Separator : pal.Hover); }
+        Color ChipBack(bool isHot) { return isHot ? pal.Border : pal.IsDark ? pal.Separator : pal.Hover; }
 
         void DrawScrollBar(Graphics g)
         {
