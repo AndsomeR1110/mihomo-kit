@@ -55,10 +55,10 @@ func (c *confText) section(key string) (int, int) {
 	end := start + 1
 	for i := start + 1; i < len(c.lines); i++ {
 		l := c.lines[i]
-		if strings.TrimSpace(l) == "" || l[0] == '#' {
+		if strings.TrimSpace(l) == "" || (l[0] == '#' && !strings.HasPrefix(l, "# <<< kit-")) {
 			continue
 		}
-		if l[0] != ' ' && l[0] != '\t' && l[0] != '-' {
+		if l[0] != '#' && l[0] != ' ' && l[0] != '\t' && l[0] != '-' {
 			break
 		}
 		end = i + 1
@@ -185,15 +185,16 @@ func (c *confText) dropBlock(name string) {
 }
 
 func markedBlock(name, note, indent string, body []string) []string {
+	// 标记顶格写：导入脚本给分组加「防绕圈」那行时按缩进认分组的头尾，顶格的注释它会跳过，不会加到标记外面去
 	a, b := markers(name)
-	out := []string{indent + a + "  " + note}
+	out := []string{a + "  " + note}
 	for _, l := range body {
 		if l != "" {
 			l = indent + l
 		}
 		out = append(out, l)
 	}
-	return append(out, indent+b)
+	return append(out, b)
 }
 
 var listItem = regexp.MustCompile(`^(\s*)- `)
@@ -270,6 +271,41 @@ func (c *confText) groups() []confGroup {
 		}
 	}
 	return out
+}
+
+// 自建节点带「前置」时，导入脚本会给可能绕圈的分组加这样一行。重新生成分组时要留着，丢了内核会无限绕圈崩掉
+const relayGuard = "# 自建节点：带前置的不放这组，防止绕圈"
+
+func (c *confText) guards() map[string]string {
+	out := map[string]string{}
+	for _, g := range c.groups() {
+		for _, l := range c.lines[g.start:g.end] {
+			if strings.Contains(l, relayGuard) {
+				out[g.Name] = strings.TrimSpace(l)
+			}
+		}
+	}
+	return out
+}
+
+// guardFor：新加进出口的分组要不要也带上那行。出口下面自动收节点的分组全都带着，说明出口本身就是某个节点的前置
+func (c *confText) guardFor(exit string) string {
+	g := c.group(exit)
+	if g == nil {
+		return ""
+	}
+	guards, line := c.guards(), ""
+	for _, n := range g.Proxies {
+		sub := c.group(n)
+		if sub == nil || !strings.Contains(strings.Join(c.lines[sub.start:sub.end], "\n"), "include-all") {
+			continue
+		}
+		if guards[n] == "" {
+			return ""
+		}
+		line = guards[n]
+	}
+	return line
 }
 
 func (c *confText) group(name string) *confGroup {
