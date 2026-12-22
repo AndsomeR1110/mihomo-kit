@@ -2,7 +2,7 @@
 // 与 tests/Run-Tests.ps1 里 Windows 版的同名测试对照，两边规则必须一致。
 const fs=require('fs'), assert=require('assert');
 const src=fs.readFileSync(require('path').join(__dirname,'..','macos','scripts','import-lib.js'),'utf8');
-const L=new Function(src+'; return {classify,shareLinkName,namesFromContent,updateLayout,setImportedProviders,updateRegionFilters,base64Loose,yamlNodeNames,REGIONS,BEGIN,END,quoteSingle,jsRegex};')();
+const L=new Function(src+'; return {classify,shareLinkName,namesFromContent,updateLayout,setImportedProviders,updateRegionFilters,base64Loose,yamlNodeNames,REGIONS,BEGIN,END,quoteSingle,jsRegex,parseHeaders,headerInfo,formatUsage,formatBytes,safeWebPage,renderProviders};')();
 const tpl=fs.readFileSync(require('path').join(__dirname,'..','config','config.template.yaml'),'utf8');
 const b64=s=>Buffer.from(s,'utf8').toString('base64');
 let vm='vmess://'+b64('{"ps":"🇭🇰 香港 02","add":"h"}');
@@ -49,4 +49,20 @@ let u=L.updateRegionFilters(tpl,['US-1']); assert.ok(!u.text.includes(hkLine)); 
 let back=L.updateRegionFilters(u.text,['HK-1','US-1']); assert.ok(back.text.includes('    include-all-providers: true\n'+hkLine+'\n'));
 assert.strictEqual(L.updateRegionFilters(tpl,['🇭🇰 香港','🇺🇸 美国']).text,tpl);
 let up=L.updateRegionFilters(tpl.replace(hkLine,'    filter: "^HK-"'),['香港 01','US-1']); assert.ok(up.text.includes(hkLine));
+// subscription headers from a panel (same rules as Get-SubscriptionHeaderInfo in common.ps1)
+let hh=L.parseHeaders('HTTP/1.1 302 Found\r\nLocation: https://x/\r\n\r\nHTTP/2 200\r\nSubscription-Userinfo: upload=12300000000; download=0; total=100000000000; expire=1800000000\r\nprofile-update-interval: 12\r\nProfile-Title: base64:'+b64('安然的节点')+'\r\nprofile-web-page-url: https://panel.example.com/#/u/abcdefabcdef\r\n\r\n');
+assert.ok(!('location' in hh));
+let hi=L.headerInfo(hh);
+assert.strictEqual(hi.interval,43200); assert.strictEqual(hi.title,'安然的节点'); assert.strictEqual(hi.webPage,'https://panel.example.com/#/u/abcdefabcdef');
+assert.deepStrictEqual(hi.usage,{upload:12300000000,download:0,total:100000000000,expire:1800000000});
+['0','169','abc','-3',''].forEach(v=>assert.strictEqual(L.headerInfo({'profile-update-interval':v}).interval,0,v));
+['http://panel.example.com/#/u/x','https://u:p@panel.example.com/','javascript:alert(1)','https://a.com/"x','https://a.com/\nx'].forEach(v=>assert.strictEqual(L.safeWebPage(v),'',v));
+assert.strictEqual(L.headerInfo({}).usage,null);
+assert.strictEqual(L.formatBytes(12345678901),'12.3 GB'); assert.strictEqual(L.formatBytes(1500000000000),'1.50 TB');
+const now=new Date(2026,11,20,10,0,0), exp=Math.floor(new Date(2027,0,13,12,0,0).getTime()/1000);
+assert.strictEqual(L.formatUsage({Upload:12300000000,Download:0,Total:100000000000,Expire:exp},now),'已用 12.3 GB / 共 100.0 GB，剩 87.7 GB，2027-01-13 到期（还有 24 天）');
+assert.strictEqual(L.formatUsage({upload:5000000,download:0,total:0,expire:0},now),'已用 5.0 MB');
+assert.strictEqual(L.formatUsage({upload:120000000000,download:0,total:100000000000,expire:Math.floor(new Date(2026,11,1,12).getTime()/1000)},now),'已用 120.0 GB / 共 100.0 GB，已用完，已于 2026-12-01 到期');
+assert.ok(L.renderProviders([{name:'sub-0a1b2c3d',kind:'http',path:'./private/sub-0a1b2c3d.cache',url:'https://s/x',interval:21600}]).includes('    interval: 21600'));
+assert.ok(L.renderProviders([{name:'sub-0a1b2c3d',kind:'http',path:'./private/sub-0a1b2c3d.cache',url:'https://s/x'}]).includes('    interval: 86400'));
 console.log('import-lib.js: all assertions passed');

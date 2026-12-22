@@ -33,6 +33,7 @@ enum Config {
             .deletingLastPathComponent().path
     }()
     static var configFile: String { return kitRoot + "/config/config.yaml" }
+    static var privDir: String { return kitRoot + "/config/private" }
     static var statusCommand: String { return kitRoot + "/macos/status.command" }
 }
 
@@ -356,6 +357,136 @@ enum MihomoApi {
     }
 }
 
+// ═══════════════════════════ 订阅：流量 / 到期 / 成员页 ═══════════════════════════
+// 流量和到期是内核每次拉订阅时从响应头 subscription-userinfo 读的（GET /providers/proxies 里各订阅的 subscriptionInfo）；
+// 订阅名称、成员页、更新间隔由 import.command 存在 config/private/<订阅名>.meta.json（import-lib.js）。
+struct SubInfo {
+    let name: String          // proxy-provider 名（sub-xxxxxxxx）
+    let title: String
+    let hasUsage: Bool
+    let used: Int64
+    let total: Int64
+    let expire: Int64         // Unix 秒，0 = 不过期
+    let webPage: URL?
+}
+
+enum Subs {
+    static let slowSession: URLSession = {
+        let c = URLSessionConfiguration.ephemeral
+        c.connectionProxyDictionary = [:]
+        c.timeoutIntervalForRequest = 30   // 订阅服务器慢时拉取要一会儿
+        c.timeoutIntervalForResource = 30
+        return URLSession(configuration: c)
+    }()
+
+    // subscriptions.txt 里有 http(s) 链接才显示「订阅」菜单
+    static func hasAny() -> Bool {
+        guard let t = try? String(contentsOfFile: Config.privDir + "/subscriptions.txt", encoding: .utf8) else { return false }
+        return t.components(separatedBy: .newlines).contains { l in
+            let s = l.trimmingCharacters(in: .whitespaces).lowercased()
+            return s.hasPrefix("https://") || s.hasPrefix("http://")
+        }
+    }
+
+    static func num(_ d: [String: Any], _ key: String) -> Int64 {
+        let v = d[key] ?? d[key.prefix(1).lowercased() + key.dropFirst()]
+        if let n = v as? NSNumber { return max(0, n.int64Value) }
+        if let s = v as? String, let n = Int64(s) { return max(0, n) }
+        return 0
+    }
+
+    static func meta(_ name: String) -> [String: Any] {
+        let path = Config.privDir + "/" + name + ".meta.json"
+        guard let d = FileManager.default.contents(atPath: path), d.count < 64 * 1024,
+              let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return [:] }
+        return o
+    }
+
+    // 成员页只认 https、没有账号密码、没有空白和引号
+    static func safeWebPage(_ raw: String) -> URL? {
+        if raw.isEmpty || raw.count > 512 || !raw.hasPrefix("https://") { return nil }
+        let bad = CharacterSet.whitespacesAndNewlines.union(.controlCharacters).union(CharacterSet(charactersIn: "\"'<>`\\"))
+        if raw.rangeOfCharacter(from: bad) != nil { return nil }
+        guard let u = URL(string: raw), u.scheme == "https", let h = u.host, !h.isEmpty, u.user == nil, u.password == nil else { return nil }
+        return u
+    }
+
+    static func fetch() -> [SubInfo] {
+        guard let all = try? MihomoApi.get(MihomoApi.endpoint(), "/providers/proxies"),
+              let provs = all["providers"] as? [String: Any] else { return [] }
+        var out: [SubInfo] = []
+        for name in provs.keys.sorted() where name.hasPrefix("sub-") {
+            guard let p = provs[name] as? [String: Any] else { continue }
+            let m = meta(name)
+            var title = (m["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if title.isEmpty { title = m["host"] as? String ?? name }
+            let info = p["subscriptionInfo"] as? [String: Any]
+            out.append(SubInfo(name: name, title: String(title.prefix(40)), hasUsage: info != nil,
+                               used: info.map { num($0, "Upload") + num($0, "Download") } ?? 0,
+                               total: info.map { num($0, "Total") } ?? 0,
+                               expire: info.map { num($0, "Expire") } ?? 0,
+                               webPage: safeWebPage(m["web_page_url"] as? String ?? "")))
+        }
+        return out
+    }
+
+    // PUT /providers/proxies/{name}：内核马上重新拉订阅（节点、流量、到期都会更新）。返回出错说明
+    static func update(_ names: [String]) -> String? {
+        let ep = MihomoApi.endpoint()
+        for n in names {
+            let enc = n.addingPercentEncoding(withAllowedCharacters: MihomoApi.pathAllowed) ?? n
+            guard let url = URL(string: ep.base + "/providers/proxies/" + enc) else { return "地址不对" }
+            var req = URLRequest(url: url)
+            req.httpMethod = "PUT"
+            if !ep.secret.isEmpty { req.setValue("Bearer " + ep.secret, forHTTPHeaderField: "Authorization") }
+            let sem = DispatchSemaphore(value: 0)
+            var err: String?
+            slowSession.dataTask(with: req) { d, r, e in
+                if let e = e { err = e.localizedDescription }
+                else if let code = (r as? HTTPURLResponse)?.statusCode, code >= 300 {
+                    let msg = d.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                    err = "内核返回 \(code)" + (msg.isEmpty ? "" : "：" + msg.trimmingCharacters(in: .whitespacesAndNewlines))
+                }
+                sem.signal()
+            }.resume()
+            sem.wait()
+            if let e = err { return e }
+        }
+        return nil
+    }
+
+    // 和面板一致：1 GB = 10^9 字节
+    static func bytes(_ v: Int64) -> String {
+        let b = Double(max(0, v))
+        if b >= 1e12 { return String(format: "%.2f TB", b / 1e12) }
+        if b >= 1e9 { return String(format: "%.1f GB", b / 1e9) }
+        if b >= 1e6 { return String(format: "%.1f MB", b / 1e6) }
+        if b >= 1e3 { return String(format: "%.0f KB", b / 1e3) }
+        return String(format: "%.0f B", b)
+    }
+
+    static func usedLine(_ s: SubInfo) -> String {
+        return s.total > 0 ? "已用 " + bytes(s.used) + " / 共 " + bytes(s.total) : "已用 " + bytes(s.used)
+    }
+
+    static func leftHint(_ s: SubInfo) -> String? {
+        if s.total <= 0 { return nil }
+        return s.used >= s.total ? "已用完" : "剩 " + bytes(s.total - s.used)
+    }
+
+    static func expireLine(_ s: SubInfo) -> String? {
+        if s.expire <= 0 { return nil }
+        let at = Date(timeIntervalSince1970: TimeInterval(s.expire))
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        let cal = Calendar.current
+        let days = cal.dateComponents([.day], from: cal.startOfDay(for: Date()), to: cal.startOfDay(for: at)).day ?? 0
+        if days < 0 { return f.string(from: at) + " 已到期" }
+        if days == 0 { return f.string(from: at) + " 到期\t今天" }
+        return f.string(from: at) + " 到期\t还有 \(days) 天"
+    }
+}
+
 // ═══════════════════════════ 通知 ═══════════════════════════
 final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     static let shared = Notifier()
@@ -491,6 +622,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let header = HeaderView()
     var startItem = NSMenuItem(), stopItem = NSMenuItem(), restartItem = NSMenuItem()
     var panelItem = NSMenuItem(), reportItem = NSMenuItem(), quitItem = NSMenuItem()
+    var subItem = NSMenuItem()
+    var subs: [SubInfo] = []
+    var refreshingSub = false
     let iconOn = Icons.make(running: true)
     let iconOff = Icons.make(running: false)
 
@@ -534,17 +668,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panelItem = item("打开面板", "⌥ 点击图标", #selector(openPanel))
         reportItem = item("详细状态报告", nil, #selector(openReport))
         quitItem = item("退出菜单栏图标", "内核不受影响", #selector(quit))
+        subItem = NSMenuItem(title: "订阅", action: nil, keyEquivalent: "")
+        subItem.submenu = NSMenu()
+        subItem.submenu?.autoenablesItems = false
 
         menu.autoenablesItems = false
         menu.delegate = self
         let items: [NSMenuItem] = [headerItem, NSMenuItem.separator(), startItem, stopItem, restartItem,
-                                   NSMenuItem.separator(), panelItem, reportItem, NSMenuItem.separator(), quitItem]
+                                   NSMenuItem.separator(), subItem, panelItem, reportItem, NSMenuItem.separator(), quitItem]
         for it in items { menu.addItem(it) }
     }
 
-    func item(_ title: String, _ hint: String?, _ action: Selector) -> NSMenuItem {
+    func item(_ title: String, _ hint: String?, _ action: Selector?) -> NSMenuItem {
         let it = NSMenuItem(title: title, action: action, keyEquivalent: "")
         it.target = self
+        setHint(it, title, hint)
+        return it
+    }
+
+    func setHint(_ it: NSMenuItem, _ title: String, _ hint: String?) {
+        it.title = title
+        it.attributedTitle = nil
         if let h = hint {
             let p = NSMutableParagraphStyle()
             p.tabStops = [NSTextTab(textAlignment: .right, location: Layout.hintTab)]
@@ -555,7 +699,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: p]))
             it.attributedTitle = s
         }
-        return it
+    }
+
+    // ── 订阅 ──────────────────────────────────────────
+    func rebuildSubMenu() {
+        guard let m = subItem.submenu else { return }
+        m.removeAllItems()
+        let running = state == .running
+        if subs.isEmpty {
+            let it = item(running ? "订阅还没拉下来" : "代理没在运行，读不到流量", nil, nil)
+            m.addItem(it)
+        }
+        for s in subs {
+            if subs.count > 1 || !s.title.isEmpty {
+                let head = NSMenuItem(title: s.title, action: nil, keyEquivalent: "")
+                head.isEnabled = false
+                m.addItem(head)
+            }
+            if s.hasUsage {
+                m.addItem(item(Subs.usedLine(s), Subs.leftHint(s), nil))
+                if let e = Subs.expireLine(s) {
+                    let parts = e.components(separatedBy: "\t")
+                    m.addItem(item(parts[0], parts.count > 1 ? parts[1] : nil, nil))
+                }
+            } else {
+                m.addItem(item("订阅没有提供流量信息", nil, nil))
+            }
+        }
+        m.addItem(NSMenuItem.separator())
+        let upd = item(refreshingSub ? "更新中…" : "立即更新订阅", "重新拉节点和流量", #selector(refreshSubscriptions))
+        upd.isEnabled = running && !busy && !refreshingSub && !subs.isEmpty
+        m.addItem(upd)
+        for s in subs {
+            guard let u = s.webPage else { continue }
+            let open = item(subs.count > 1 ? "打开成员页（" + s.title + "）" : "打开成员页", u.host, #selector(openMemberPage(_:)))
+            open.representedObject = u
+            m.addItem(open)
+        }
+        let first = subs.first { $0.hasUsage }
+        setHint(subItem, "订阅", first.map { Subs.leftHint($0) ?? "已用 " + Subs.bytes($0.used) })
+    }
+
+    @objc func refreshSubscriptions() {
+        if refreshingSub || busy || state != .running { return }
+        refreshingSub = true
+        rebuildSubMenu()
+        let names = subs.map { $0.name }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let err = Subs.update(names)
+            let fresh = Subs.fetch()
+            DispatchQueue.main.async {
+                self.refreshingSub = false
+                self.subs = fresh
+                self.rebuildSubMenu()
+                if let e = err { Notifier.shared.post("订阅没有更新成功", e) }
+                else {
+                    let first = fresh.first { $0.hasUsage }
+                    Notifier.shared.post("订阅已更新", first.map { Subs.usedLine($0) } ?? "节点已重新拉取")
+                }
+            }
+        }
+    }
+
+    @objc func openMemberPage(_ sender: NSMenuItem) {
+        guard let u = sender.representedObject as? URL, Subs.safeWebPage(u.absoluteString) != nil else { return }
+        NSWorkspace.shared.open(u)
     }
 
     // ── 状态 ──────────────────────────────────────────
@@ -584,7 +792,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if stable != .unknown && stable != state { notifyStable(state) }
             stable = state
         }
-        if state != .running { exitName = nil }
+        if state != .running { exitName = nil; subs = [] }
         exitAt = Date.distantPast   // 状态一变就尽快刷新出口
         updateUi()
     }
@@ -620,6 +828,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         stopItem.isEnabled = installed && !busy && (running || starting)
         restartItem.isEnabled = installed && !busy && running
 
+        subItem.isHidden = !Subs.hasAny()
+        rebuildSubMenu()
+
         statusItem.button?.image = running ? iconOn : iconOff
         var tip = "mihomo · " + title
         if running && !busy, let e = exitName, !e.isEmpty { tip += " · " + e }
@@ -631,10 +842,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if fetching { return }
         fetching = true
         exitAt = Date()
+        let wantSubs = Subs.hasAny()
         DispatchQueue.global(qos: .utility).async {
             var name: String?
             var ok = true
             do { name = try MihomoApi.resolveExit() } catch { ok = false }
+            let fresh = ok && wantSubs ? Subs.fetch() : []
             DispatchQueue.main.async {
                 self.fetching = false
                 if !ok {   // 3 秒后重试
@@ -642,11 +855,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     return
                 }
                 if self.state != .running { return }
-                let display = MihomoApi.friendly(name)
-                if display != self.exitName {
-                    self.exitName = display
-                    self.updateUi()
-                }
+                self.subs = fresh
+                self.exitName = MihomoApi.friendly(name)
+                self.updateUi()
             }
         }
     }

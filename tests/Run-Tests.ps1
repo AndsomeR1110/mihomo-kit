@@ -342,6 +342,74 @@ Invoke-Test 'Set-SubscriptionProviderInConfigText updates ONLY nodes provider, p
     Assert-Throws { [void](Set-SubscriptionProviderInConfigText -ConfigText $origCfg -Url "https://a.com/1`nhttps://b.com/2") }
 }
 
+Invoke-Test 'Subscription headers from a panel: interval, member page, title, traffic and expiry' {
+    $hdrLines = @(
+        'HTTP/1.1 302 Found', 'Location: https://panel.example.com/sub/abc.yaml', '',
+        'HTTP/2 200', 'content-type: text/yaml; charset=utf-8',
+        'Subscription-Userinfo: upload=12300000000; download=0; total=100000000000; expire=1800000000',
+        'profile-update-interval: 12', ('Profile-Title: base64:' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('安然的节点'))),
+        'profile-web-page-url: https://panel.example.com/#/u/abcdefabcdef', '')
+    $h = ConvertFrom-HttpHeaderLines $hdrLines
+    Assert-True (-not $h.ContainsKey('location')) 'Only the last response block counts'
+    $info = Get-SubscriptionHeaderInfo $h
+    Assert-Equal $info.IntervalSec 43200 'profile-update-interval is hours'
+    Assert-Equal $info.WebPage 'https://panel.example.com/#/u/abcdefabcdef'
+    Assert-Equal $info.Title '安然的节点' 'base64: title decoded'
+    Assert-Equal $info.Usage.Upload 12300000000
+    Assert-Equal $info.Usage.Total 100000000000
+    Assert-Equal $info.Usage.Expire 1800000000
+
+    foreach ($bad in @('0', '169', 'abc', '-3', '')) {
+        Assert-Equal (Get-SubscriptionHeaderInfo @{ 'profile-update-interval' = $bad }).IntervalSec 0 "interval '$bad' ignored"
+    }
+    foreach ($bad in @('http://panel.example.com/#/u/x', 'https://u:p@panel.example.com/', 'javascript:alert(1)', 'https://a.com/"x', "https://a.com/`nx")) {
+        Assert-Equal (ConvertTo-SafeWebPageUrl $bad) '' "unsafe web page '$bad' dropped"
+    }
+    Assert-Equal (Get-SubscriptionHeaderInfo @{}).Usage $null 'no userinfo header -> no usage'
+    Assert-Equal (ConvertFrom-SubscriptionUserinfo 'upload=1; download=2').Total 0 'missing total is 0'
+    Assert-Equal (ConvertFrom-SubscriptionUserinfo 'nonsense') $null
+
+    Assert-Equal (Format-TrafficBytes 12345678901) '12.3 GB'
+    Assert-Equal (Format-TrafficBytes 1500000000000) '1.50 TB'
+    Assert-Equal (Format-IntervalText 43200) '12 小时'
+    Assert-Equal (Format-IntervalText 86400) '1 天'
+
+    $now = [datetime]'2026-12-20T10:00:00'
+    $exp = [DateTimeOffset]::new([datetime]'2027-01-13T12:00:00').ToUnixTimeSeconds()
+    $u = [pscustomobject]@{ Upload = 12300000000; Download = 0; Total = 100000000000; Expire = $exp }
+    Assert-Equal (Format-SubscriptionUsage $u $now) '已用 12.3 GB / 共 100.0 GB，剩 87.7 GB，2027-01-13 到期（还有 24 天）'
+    $u2 = [pscustomobject]@{ Upload = 5000000; Download = 0; Total = 0; Expire = 0 }
+    Assert-Equal (Format-SubscriptionUsage $u2 $now) '已用 5.0 MB'
+    $u3 = [pscustomobject]@{ Upload = 120000000000; Download = 0; Total = 100000000000; Expire = [DateTimeOffset]::new([datetime]'2026-12-01T12:00:00').ToUnixTimeSeconds() }
+    Assert-Equal (Format-SubscriptionUsage $u3 $now) '已用 120.0 GB / 共 100.0 GB，已用完，已于 2026-12-01 到期'
+}
+
+Invoke-Test 'Set-SubscriptionProviderInConfigText follows the panel''s update interval' {
+    $tpl = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.template.yaml'), [Text.Encoding]::UTF8)
+    $url = 'https://panel.example.com/sub/abcdefabcdef.yaml'
+    $dayCount = { param([string]$T) ([regex]::Matches($T, '(?m)^\s+interval: 86400\b')).Count }
+    $base = & $dayCount $tpl
+    $r1 = Set-SubscriptionProviderInConfigText -ConfigText $tpl -Url $url -NodeNames $null -IntervalSec 43200
+    Assert-True ($r1.Text.Contains("    url: `"$url`"`n    interval: 43200`n")) 'file -> http writes the panel interval'
+    Assert-Equal (& $dayCount $r1.Text) $base 'no default interval when the panel set one'
+    $r0 = Set-SubscriptionProviderInConfigText -ConfigText $tpl -Url $url -NodeNames $null
+    Assert-Equal (& $dayCount $r0.Text) ($base + 1) 'without a panel interval the default is added'
+    $r2 = Set-SubscriptionProviderInConfigText -ConfigText $r0.Text -Url $url -NodeNames $null -IntervalSec 21600
+    Assert-Equal $r2.Status 'updated'
+    Assert-True $r2.IntervalChanged 'interval change reported'
+    Assert-True ($r2.Text.Contains('    interval: 21600') -and (& $dayCount $r2.Text) -eq $base) 'existing interval replaced in place'
+    Assert-Equal (([regex]::Matches($r2.Text, '(?m)^    interval: 21600$')).Count) 1 'still one interval line in nodes'
+    $r3 = Set-SubscriptionProviderInConfigText -ConfigText $r2.Text -Url $url -NodeNames $null -IntervalSec 21600
+    Assert-Equal $r3.Status 'already' 'same interval is idempotent'
+    $r4 = Set-SubscriptionProviderInConfigText -ConfigText $r2.Text -Url $url -NodeNames $null
+    Assert-Equal $r4.Status 'already' 'no panel interval keeps whatever is there'
+    $noIv = $r0.Text -replace "(?m)^    interval: 86400`n", ''
+    $r5 = Set-SubscriptionProviderInConfigText -ConfigText $noIv -Url $url -NodeNames $null -IntervalSec 3600
+    Assert-True ($r5.Text.Contains("    url: `"$url`"`n    interval: 3600`n")) 'missing interval inserted after url'
+    $r6 = Set-SubscriptionProviderInConfigText -ConfigText $r0.Text -Url 'https://panel.example.com/sub/other.yaml' -NodeNames $null -IntervalSec 7200
+    Assert-True ($r6.Text.Contains('    url: "https://panel.example.com/sub/other.yaml"') -and $r6.Text.Contains('    interval: 7200')) 'url and interval change together'
+}
+
 Invoke-Test 'Find-PlaceholdersInText ignores YAML comment lines (infra-direct.example.yaml line 5)' {
     $tpl = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\private\infra-direct.example.yaml'), [Text.Encoding]::UTF8)
     $rawPh = Find-PlaceholdersInText $tpl
@@ -1357,6 +1425,54 @@ Invoke-Test 'Invoke-Api decodes UTF-8 CJK cleanly with and without charset=utf-8
     }
 }
 
+Invoke-Test 'Get-SubscriptionFetch reads a panel subscription: node names plus interval / traffic / member page headers' {
+    $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+    $listener.Start()
+    $port = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
+    $ps = [powershell]::Create()
+    [void]$ps.AddScript({
+        param($Listener)
+        $body = "proxies:`n  - {name: `"🇺🇸 洛杉矶 Reality`", type: vless, server: 192.0.2.1, port: 443}`n  - {name: `"🇭🇰 香港 家宽落地`", type: socks5, server: 192.0.2.2, port: 1080, dialer-proxy: `"🇺🇸 洛杉矶 Reality`"}`nrules:`n  - MATCH,DIRECT`n"
+        $bodyBytes = [Text.Encoding]::UTF8.GetBytes($body)
+        $client = $Listener.AcceptTcpClient()
+        try {
+            $stream = $client.GetStream()
+            $stream.ReadTimeout = 5000
+            $buf = New-Object byte[] 4096
+            $n = $stream.Read($buf, 0, $buf.Length)
+            $reqText = [Text.Encoding]::ASCII.GetString($buf, 0, $n)
+            $title = 'base64:' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('安然的节点'))
+            $hdr = "HTTP/1.1 200 OK`r`nContent-Type: text/yaml; charset=utf-8`r`n" +
+                   "Subscription-Userinfo: upload=12300000000; download=0; total=100000000000; expire=0`r`n" +
+                   "profile-update-interval: 6`r`nprofile-title: $title`r`n" +
+                   "profile-web-page-url: https://panel.example.com/#/u/tok-abcdefabcdef`r`n" +
+                   "Content-Length: $($bodyBytes.Length)`r`nConnection: close`r`n`r`n"
+            $hdrBytes = [Text.Encoding]::ASCII.GetBytes($hdr)
+            $stream.Write($hdrBytes, 0, $hdrBytes.Length)
+            $stream.Write($bodyBytes, 0, $bodyBytes.Length)
+            $stream.Flush()
+            return [regex]::Match($reqText, '(?mi)^User-Agent:\s*(.+?)\r?$').Groups[1].Value
+        } finally {
+            $client.Close()
+        }
+    }).AddArgument($listener)
+    $async = $ps.BeginInvoke()
+    try {
+        $f = Get-SubscriptionFetch "http://127.0.0.1:$port/sub/tok-abcdefabcdef.yaml" 10
+        Assert-True ($null -ne $f) 'fetch returned nothing'
+        Assert-Equal (@($f.Names) -join '|') '🇺🇸 洛杉矶 Reality|🇭🇰 香港 家宽落地' 'node names (UTF-8, emoji)'
+        Assert-Equal $f.Info.IntervalSec 21600
+        Assert-Equal $f.Info.Title '安然的节点'
+        Assert-Equal $f.Info.WebPage 'https://panel.example.com/#/u/tok-abcdefabcdef'
+        Assert-Equal $f.Info.Usage.Upload 12300000000
+        $ua = @($ps.EndInvoke($async))
+        Assert-True ($ua[0] -match 'mihomo') 'panel sees a mihomo User-Agent and serves Clash YAML'
+    } finally {
+        try { $listener.Stop() } catch { }
+        try { $ps.Dispose() } catch { }
+    }
+}
+
 Invoke-Test 'Invoke-Api sends a JSON body with PATCH (proxy-mode hot switch)' {
     $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
     $listener.Start()
@@ -1476,6 +1592,32 @@ Invoke-Test 'tray/MihomoTray.cs compiles cleanly with .NET Framework csc.exe (an
             $da[0] = 'HK-1'; Assert-Equal ($snapType.GetMethod('Delay').Invoke($snap, $da)) 123
             $da[0] = 'HK-2'; Assert-Equal ($snapType.GetMethod('Delay').Invoke($snap, $da)) 0
             $da[0] = 'nope'; Assert-Equal ($snapType.GetMethod('Delay').Invoke($snap, $da)) -1
+
+            # 托盘「订阅」：内核 subscriptionInfo → 已用 / 剩余 / 到期；成员页只认 https
+            $subType = $asm.GetType('MihomoTray.SubscriptionStatus', $true)
+            $useType = $asm.GetType('MihomoTray.SubUsage', $true)
+            $metaType = $asm.GetType('MihomoTray.SubscriptionMeta', $true)
+            $exp = [DateTimeOffset]::new([datetime]'2027-01-13T12:00:00').ToUnixTimeSeconds()
+            $pa[0] = $js.DeserializeObject('{"name":"nodes","vehicleType":"HTTP","updatedAt":"2026-12-20T02:00:00.5Z","subscriptionInfo":{"Upload":12300000000,"Download":0,"Total":100000000000,"Expire":' + $exp + '}}')
+            $st = $subType.GetMethod('Parse').Invoke($null, $pa)
+            Assert-True $st.HasUsage 'Tray: subscriptionInfo parsed'
+            $sa = New-Object object[] 1; $sa[0] = $st
+            Assert-Equal ($useType.GetMethod('UsedLine').Invoke($null, $sa)) '已用 12.3 GB / 共 100.0 GB'
+            Assert-Equal ($useType.GetMethod('ShortHint').Invoke($null, $sa)) '剩 87.7 GB'
+            $sn = New-Object object[] 2; $sn[0] = $st; $sn[1] = [datetime]'2026-12-20T10:00:00'
+            Assert-Equal ($useType.GetMethod('ExpireLine').Invoke($null, $sn)) '2027-01-13 到期'
+            Assert-Equal ($useType.GetMethod('DaysHint').Invoke($null, $sn)) '还有 24 天'
+            Assert-Equal ($st.UpdatedAt.ToUniversalTime().ToString('yyyy-MM-dd HH:mm')) '2026-12-20 02:00' 'Tray: updatedAt parsed as UTC'
+            $pa[0] = $js.DeserializeObject('{"name":"nodes","subscriptionInfo":{"upload":5,"download":120000000000,"total":100000000000,"expire":0}}')
+            $sa[0] = $subType.GetMethod('Parse').Invoke($null, $pa)
+            Assert-Equal ($useType.GetMethod('ShortHint').Invoke($null, $sa)) '已用完' 'Tray: lower-case fields accepted, over quota'
+            $pa[0] = $js.DeserializeObject('{"name":"nodes","proxies":[]}')
+            Assert-True (-not ($subType.GetMethod('Parse').Invoke($null, $pa)).HasUsage) 'Tray: no subscriptionInfo -> no usage'
+            $wa = New-Object object[] 1
+            $wa[0] = 'https://panel.example.com/#/u/abcdefabcdef'; Assert-Equal ($metaType.GetMethod('SafeWebPage').Invoke($null, $wa)) 'https://panel.example.com/#/u/abcdefabcdef'
+            foreach ($bad in @('http://panel.example.com/', 'https://u:p@panel.example.com/', 'javascript:alert(1)', 'file:///C:/x', 'https://a.com/"x')) {
+                $wa[0] = $bad; Assert-Equal ($metaType.GetMethod('SafeWebPage').Invoke($null, $wa)) $null "Tray: unsafe member page '$bad' rejected"
+            }
 
             $invokeOne = {
                 param([type]$Type, [string]$MethodName, $Arg)

@@ -44,6 +44,23 @@ try {
                 if ($delay -gt 0) { Write-Ok $line } else { Write-Warn2 $line }
             }
         } catch { Write-Warn2 '读取节点状态失败' }
+
+        if (Test-SubscriptionMode) {
+            Write-Title '订阅'
+            $meta = Read-SubscriptionMeta
+            if ($meta -and $meta.Title) { Write-Info ('名称：' + $meta.Title) }
+            $prov = $null
+            try { $prov = Invoke-Api '/providers/proxies/nodes' } catch { }
+            $usage = Get-ProviderUsage 'nodes'
+            if ($usage) { Write-Info ('流量：' + (Format-SubscriptionUsage $usage)) }
+            else { Write-Info '流量：订阅没有提供用量信息（或内核还没拉到订阅）' }
+            if ($prov -and $prov.updatedAt) {
+                try { Write-Info ('上次更新：' + ([datetime]$prov.updatedAt).ToString('yyyy-MM-dd HH:mm')) } catch { }
+            }
+            $iv = if ($meta -and $meta.IntervalSec -gt 0) { $meta.IntervalSec } else { 0 }
+            if ($iv -gt 0) { Write-Info ('自动更新：每 {0}（订阅服务端设置）' -f (Format-IntervalText $iv)) }
+            if ($meta -and $meta.WebPage) { Write-Info ('成员页：' + (Protect-SecretUrl $meta.WebPage -Strict) + '（托盘「订阅」菜单可直接打开）') }
+        }
     } else {
         Write-Warn2 '内核未运行或 API 无响应（现在可能是直连状态）'
     }

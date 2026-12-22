@@ -5,6 +5,7 @@
 
 ## 未发布
 
+- 新增：**和 node-console 面板对接**——导入主订阅时读面板的响应头：按面板设的更新间隔自动更新（`profile-update-interval`，原来固定每天一次）；托盘 / 菜单栏新增「订阅」菜单，显示已用 / 总量 / 剩余 / 到期（`subscription-userinfo`，快用完或快到期时变色），「立即更新订阅」让内核马上重新拉，「打开成员页」直达面板的个人页（`profile-web-page-url`，只认 https）；`status` 显示订阅流量、到期、上次更新和自动更新间隔。成员页地址等存在 `config\private\subscription-meta.json`（macOS 每个订阅一份 `sub-xxxxxxxx.meta.json`），备份 / 回滚一起带上。托盘需要重跑一次 `tray\build.ps1`，菜单栏需要重跑一次 `macos/menubar/build.sh`
 - 新增：**导入节点**——`import-subscription.cmd` 改为弹窗粘贴，认得 `https://` 订阅、`clash://install-config?url=…` 等各家客户端的一键导入链接、`vless/vmess/trojan/ss/ssr/hysteria/hysteria2/tuic/anytls/socks5` 分享链接、base64 订阅内容和 Clash 节点配置，多条可以混在一起。分享链接交给内核自己解析（不再维护一份转换器），存在 `config\private\links.txt`；额外订阅在 `subscriptions.txt`；Clash 节点配置存成 `import-*.yaml`。都在 `config.yaml` 的 `proxy-providers` 下一对标记之间自动生成，备份 / 回滚一起带上；重启后报告每个来源加载了多少节点。只粘一条订阅时行为和以前一样（面板的一键导入文件不受影响）
 - 新增：分组「**全部节点**」（任意节点手选）与「**自动选择**」（按延迟自动挑），都加进「默认出口」；香港组 / 美国组改为包含所有节点来源，并按名字自动归类（`HK-` 前缀，或名字里有港 / Hong Kong / 🇭🇰，美国同理）。老的 `config.yaml` 第一次导入时自动升级（只改出厂写法）
 - 新增：`update-panel.cmd` 把面板更新到 zashboard 最新版（之前装好后就一直是安装那天的版本），旧版留在 `backup\ui-previous`，`-Rollback` 换回；zashboard v3.30 起会自动连同源后端

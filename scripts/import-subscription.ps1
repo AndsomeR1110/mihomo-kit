@@ -106,7 +106,7 @@ function Show-ImportDialog {
 # 导入会动到的所有私有文件（相对 config 目录），包括可能新建的
 function Get-ImportTrackedFiles {
     $rel = @('config.yaml', 'private\subscription.txt', 'private\nodes.yaml', 'private\infra-direct.yaml',
-             'private\links.txt', 'private\subscriptions.txt')
+             'private\links.txt', 'private\subscriptions.txt', 'private\subscription-meta.json')
     foreach ($f in (Get-ImportedYamlFiles)) { $rel += ('private\' + $f.Name) }
     return $rel
 }

@@ -45,6 +45,21 @@ if ver="$(api_version)" && [ -n "$ver" ]; then
     else
         warn '读取节点状态失败'
     fi
+
+    if [ -f "$PRIV_DIR/subscriptions.txt" ] && grep -qE '^https?://' "$PRIV_DIR/subscriptions.txt"; then
+        title '订阅'
+        pj="$(mktemp)"
+        api_get /providers/proxies > "$pj" 2>/dev/null || : > "$pj"
+        osascript -l JavaScript "$(dirname "$0")/import-lib.js" usage "$ROOT" "$pj" 2>/dev/null |
+        while IFS="$(printf '\t')" read -r name usage web; do
+            [ -n "$name" ] || continue
+            info "${name}：${usage}"
+            if [ -n "$web" ]; then
+                info "  成员页：$(printf '%s' "$web" | sed -E 's#^(https://[^/?#]+).*#\1/…#')（菜单栏「订阅」里能直接打开）"
+            fi
+        done
+        rm -f "$pj"
+    fi
 else
     warn '内核未运行或 API 无响应（现在可能是直连状态）'
 fi
