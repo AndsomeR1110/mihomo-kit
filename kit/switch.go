@@ -536,7 +536,7 @@ func (s *Switcher) ensureRegions(by string, all map[string]kernelProxy, exit str
 			have[code] = n
 			names = append(names, n)
 		}
-		if err := c.putRegions(have); err != nil {
+		if err := c.putRegions(have, exit); err != nil {
 			return err
 		}
 		if err := c.addToGroup(exit, names); err != nil {
@@ -761,14 +761,20 @@ func (c *confText) managedRegions() map[string]string {
 	return out
 }
 
-func (c *confText) putRegions(have map[string]string) error {
+func (c *confText) putRegions(have map[string]string, exit string) error {
 	var body []string
+	guards, fresh := c.guards(), c.guardFor(exit)
 	for _, r := range regions {
 		if n := have[r.Code]; n != "" {
 			body = append(body, "- name: "+quoteYAML(n), "  type: url-test", "  include-all: true",
-				"  filter: '"+strings.ReplaceAll(r.regionPattern(), "'", "''")+"'",
-				"  exclude-filter: '"+noticeNode.String()+"'",
+				// 公告假节点用「不含」写在 filter 里：exclude-filter 留给导入脚本防绕圈用
+				"  filter: '^(?!.*(?:"+strings.TrimPrefix(noticeNode.String(), "(?i)")+")).*(?:"+strings.ReplaceAll(r.regionPattern(), "'", "''")+")'",
 				"  url: "+testURL, "  interval: 300", "  tolerance: 80", "  lazy: true", "  empty-fallback: REJECT")
+			if g := guards[n]; g != "" {
+				body = append(body, "  "+g)
+			} else if c.group(n) == nil && fresh != "" {
+				body = append(body, "  "+fresh)
+			}
 		}
 	}
 	return c.putItems("proxy-groups", "rules", blkGroups, "助手按订阅里有的国家 / 地区生成，自动用最快的节点", body, true)
@@ -834,6 +840,7 @@ func (c *confText) putRoutes(rs routeSet, exit string) error {
 		return fail(http.StatusConflict, "no_exit_group", "config.yaml 里没有「%s」这个分组", exit)
 	}
 	var sets, groups, rules, sites []string
+	guards := c.guards()
 	targets := append([]string{exit}, g.Proxies...)
 	for i := range targets {
 		targets[i] = quoteYAML(targets[i])
@@ -858,6 +865,9 @@ func (c *confText) putRoutes(rs routeSet, exit string) error {
 		}
 		rules = append(rules, rule)
 		groups = append(groups, "- name: "+quoteYAML(name), "  type: select", "  include-all: true", "  proxies: ["+strings.Join(targets, ", ")+"]")
+		if g := guards[name]; g != "" {
+			groups = append(groups, "  "+g)
+		}
 	}
 	for _, x := range rs.Sites {
 		switch p, isProc := strings.CutPrefix(x.Match, "process:"); {

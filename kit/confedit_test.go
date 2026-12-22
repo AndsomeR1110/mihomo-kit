@@ -166,3 +166,56 @@ func TestSystemProxyForReal(t *testing.T) {
 	}
 	flushDNS()
 }
+
+// 导入脚本加的「防绕圈」行：重新生成分组时不能丢；出口本身是前置时，新分组也要带上
+func TestRelayGuardSurvives(t *testing.T) {
+	c := templateConf(t)
+	if err := c.putRegions(map[string]string{"JP": "日本组"}, "默认出口"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.addToGroup("默认出口", []string{"日本组"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(c.String(), relayGuard) {
+		t.Fatal("没有前置时不该有这行")
+	}
+	guard := `    exclude-filter: '^(?:家宽)$'    ` + relayGuard
+	addGuard := func(name string) {
+		g := c.group(name)
+		at := g.start + 2
+		c.insert(at, guard)
+	}
+	addGuard("日本组")
+	if err := c.putRegions(map[string]string{"JP": "日本组", "SG": "新加坡组"}, "默认出口"); err != nil {
+		t.Fatal(err)
+	}
+	if g := c.guards(); g["日本组"] == "" || g["新加坡组"] != "" {
+		t.Fatalf("%v", g)
+	}
+	for _, n := range []string{"香港组", "美国组", "全部节点", "自动选择"} {
+		addGuard(n)
+	}
+	if err := c.addToGroup("默认出口", []string{"新加坡组"}); err != nil {
+		t.Fatal(err)
+	}
+	addGuard("新加坡组")
+	if err := c.putRegions(map[string]string{"JP": "日本组", "SG": "新加坡组", "KR": "韩国组"}, "默认出口"); err != nil {
+		t.Fatal(err)
+	}
+	if g := c.guards(); len(g) != 7 || g["韩国组"] == "" {
+		t.Fatalf("%v", g)
+	}
+	rs := routeSet{Services: map[string]string{"chatgpt": "ChatGPT"}}
+	if err := c.putRoutes(rs, "默认出口"); err != nil {
+		t.Fatal(err)
+	}
+	addGuard("ChatGPT")
+	if err := c.putRoutes(rs, "默认出口"); err != nil || c.guards()["ChatGPT"] == "" {
+		t.Fatal("服务分组的也不能丢")
+	}
+	// 两段都在分组段的最后，各归各，标记不互相套
+	s := c.String()
+	if !(strings.Index(s, "# <<< kit-regions <<<") < strings.Index(s, "# >>> kit-routes >>>")) {
+		t.Fatal(s)
+	}
+}
