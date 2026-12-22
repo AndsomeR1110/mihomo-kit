@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -32,14 +33,26 @@ type rig struct {
 	cancel   context.CancelFunc
 }
 
+// freePort 给内核挑端口：TCP 和 UDP 都要能用（内核的本机端口两样都听；Windows 会把一段段端口单独留给 UDP 不让用），
+// 而且避开系统随手分给连接用的那段，免得内核还没起来就被占走
 func freePort(t *testing.T) int {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for range 200 {
+		addr := "127.0.0.1:" + strconv.Itoa(20000+rand.IntN(12000))
+		l, err := net.Listen("tcp", addr)
+		if err != nil {
+			continue
+		}
+		u, err := net.ListenPacket("udp", addr)
+		l.Close()
+		if err != nil {
+			continue
+		}
+		u.Close()
+		return l.Addr().(*net.TCPAddr).Port
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	t.Fatal("找不到空闲端口")
+	return 0
 }
 
 func startCore(t *testing.T, bin, dir string) {
