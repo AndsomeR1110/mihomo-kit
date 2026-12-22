@@ -32,3 +32,8 @@ config/private/*.cache
 
 # 导入时换下来的未填写示例文件
 config/private/*.unfilled
+
+# 本机助手：编译产物（发布流程从 kit/ 编译）、接口钥匙与用量记录
+bin/kit
+bin/kit-*
+data/

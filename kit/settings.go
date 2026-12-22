@@ -1,0 +1,86 @@
+package main
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"os"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Settings：助手自己的设置（data/settings.json）。零值就是出厂默认，所以字段名都按「关掉 / 改掉默认」来起。
+type Settings struct {
+	UpdateCheckOff bool      `json:"update_check_off"`        // true = 不自动查新版
+	UpdateSkip     string    `json:"update_skip,omitempty"`   // 用户说「跳过这一版」的版本号
+	UpdateSnooze   time.Time `json:"update_snooze,omitempty"` // 「稍后再说」到什么时候
+	Port           int       `json:"port,omitempty"`          // 网页和接口的端口，0 = 9098
+}
+
+type SettingsStore struct {
+	mu   sync.Mutex
+	path string
+	cur  Settings
+}
+
+func openSettings(p Paths) *SettingsStore {
+	s := &SettingsStore{path: p.SettingsFile()}
+	_ = readJSONFile(s.path, &s.cur)
+	return s
+}
+
+func (s *SettingsStore) Get() Settings {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cur
+}
+
+func (s *SettingsStore) Update(f func(*Settings)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.cur
+	f(&next)
+	if err := writeJSONFile(s.path, next); err != nil {
+		return err
+	}
+	s.cur = next
+	return nil
+}
+
+// ensureData 建好 data/ 并收紧权限（里面有接口钥匙和用量记录，只给本人、管理员和系统看）
+func ensureData(p Paths) error {
+	if _, err := os.Stat(p.Data()); err == nil {
+		return nil
+	}
+	if err := os.MkdirAll(p.Data(), 0o700); err != nil {
+		return err
+	}
+	_ = protectDir(p.Data()) // FAT 盘、网络盘不支持权限，不挡使用
+	return nil
+}
+
+// loadToken 读接口钥匙；没有就生成一把
+func loadToken(p Paths) (string, error) {
+	if b, err := os.ReadFile(p.TokenFile()); err == nil {
+		if t := strings.TrimSpace(string(b)); len(t) >= 32 {
+			return t, nil
+		}
+	}
+	return newToken(p)
+}
+
+func newToken(p Paths) (string, error) {
+	if err := ensureData(p); err != nil {
+		return "", err
+	}
+	t := randomHex(24)
+	return t, writeFileAtomic(p.TokenFile(), []byte(t+"\n"), 0o600)
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b)
+}

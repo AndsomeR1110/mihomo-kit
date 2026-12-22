@@ -1,0 +1,30 @@
+/* 由 assets/palette.py 按 assets/palette.json 生成，不要手改 */
+:root {
+  --accent: #2b45e6;
+  --fill: #2e48f0;
+  --on-fill: #ffffff;
+  --head: #2e48f0;
+  --head-ink: #ffffff;
+  --terminus: #ffc23d;
+  --on-terminus: #2b1d00;
+}
+@media (prefers-color-scheme: dark) {
+:root:not([data-theme=light]) {
+  --accent: #93a6ff;
+  --fill: #3d56f5;
+  --on-fill: #ffffff;
+  --head: #2c45e8;
+  --head-ink: #ffffff;
+  --terminus: #ffc23d;
+  --on-terminus: #2b1d00;
+}
+}
+:root[data-theme=dark] {
+  --accent: #93a6ff;
+  --fill: #3d56f5;
+  --on-fill: #ffffff;
+  --head: #2c45e8;
+  --head-ink: #ffffff;
+  --terminus: #ffc23d;
+  --on-terminus: #2b1d00;
+}

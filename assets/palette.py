@@ -65,12 +65,32 @@ edit('tray/MihomoTray.cs', kit_art)
 edit('scripts/kit-ui.ps1', kit_art)
 edit('macos/menubar/MihomoBar.swift', swift)
 edit('scripts/panel-branding.ps1', panel)
+
+
+def css():   # 助手网页（kit/web）的颜色变量，页面里只用变量，不写死颜色
+    def block(t): return ''.join('  --%s: %s;\n' % (k, v.lower()) for k, v in (
+        ('accent', t['accent']), ('fill', t['fill']), ('on-fill', t['onFill']), ('head', t['head']), ('head-ink', B['ink']),
+        ('terminus', B['terminus']), ('on-terminus', B['onTerminus'])))
+    return ('/* 由 assets/palette.py 按 assets/palette.json 生成，不要手改 */\n:root {\n' + block(L) + '}\n'
+            '@media (prefers-color-scheme: dark) {\n:root:not([data-theme=light]) {\n' + block(D) + '}\n}\n:root[data-theme=dark] {\n' + block(D) + '}\n')
+
+
+def generated(path, text):
+    p = os.path.join(root, path)
+    if os.path.exists(p) and open(p, encoding='utf-8').read() == text: return
+    stale.append(path)
+    if not check: open(p, 'w', encoding='utf-8', newline='\n').write(text)
+
+
+generated('kit/web/palette.css', css())
 for svg in ('assets/icon/app.svg', 'assets/icon/app-small.svg', 'panel-icon.svg'):
     s = open(os.path.join(root, svg), encoding='utf-8').read()
     if not all(c in s for c in ((B['base'],) if 'small' in svg else (B['top'], B['bottom'])) + (B['ink'], B['terminus'])): stale.append(svg)
 if check:
+    generated('kit/web/icon.svg', open(os.path.join(root, 'assets/icon/app.svg'), encoding='utf-8').read())
     if stale: raise SystemExit('这些文件的颜色和 assets/palette.json 不一致，运行 python3 assets/palette.py：' + '、'.join(stale))
     print('颜色一致')
 else:
     subprocess.run([sys.executable, os.path.join(root, 'assets/icon/build.py')], check=True)
+    generated('kit/web/icon.svg', open(os.path.join(root, 'assets/icon/app.svg'), encoding='utf-8').read())
     print('已写入：' + ('、'.join(stale) or '没有变化'))

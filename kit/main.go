@@ -1,0 +1,377 @@
+// mihomo-kit 的本机助手：热更新、流量统计、首页和给 Agent 用的接口。
+// 一个程序两种用法：serve 在后台常驻；其余是命令行，都通过本机接口交给后台那个去做。
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime/debug"
+	"strings"
+	"syscall"
+	"time"
+)
+
+func main() {
+	args, root := takeFlag(os.Args[1:], "--root")
+	if len(args) > 0 && args[0] == "__selftest" {
+		fmt.Println("ok " + buildVersion)
+		return
+	}
+	if len(args) > 0 && args[0] == "__sign" {
+		if err := signCommand(args[1:]); err != nil {
+			die(err)
+		}
+		return
+	}
+	p, err := findRoot(root)
+	if err != nil {
+		die(err)
+	}
+	if len(args) > 0 && (args[0] == "serve" || args[0] == "__apply") {
+		logToFile(p)
+		if args[0] == "serve" {
+			err = serve(p)
+		} else {
+			err = runApply(p)
+		}
+		if err != nil {
+			log.Print(err)
+			os.Exit(1)
+		}
+		return
+	}
+	if err := runCLI(p, args); err != nil {
+		var ae *apiError
+		if errors.As(err, &ae) && hasFlag(args, "--json") {
+			b, _ := json.Marshal(map[string]any{"error": ae})
+			fmt.Println(string(b))
+			os.Exit(1)
+		}
+		die(err)
+	}
+}
+
+func die(err error) {
+	fmt.Fprintln(os.Stderr, "[失败] "+err.Error())
+	os.Exit(1)
+}
+
+var testBreak string // 只有自动测试用：编一个「装得上但起不来」的版本，看会不会自动退回
+
+func serve(p Paths) error {
+	if testBreak != "" {
+		return errors.New(testBreak)
+	}
+	if err := refuseElevated(); err != nil {
+		return err
+	}
+	if err := ensureData(p); err != nil {
+		return err
+	}
+	if recoverUpdate(p) {
+		return startDaemon(p) // 文件刚退回过，用退回后的程序重新启动
+	}
+	if e, err := findDaemon(p); err == nil {
+		log.Printf("已经有一个助手在运行（进程 %d），本次退出", e.PID)
+		return nil
+	}
+	a, err := newApp(p)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return a.run(ctx)
+}
+
+// logToFile：后台没有窗口，日志写到 logs/helper.log，超过 1 MB 换一份，只留上一份
+func logToFile(p Paths) {
+	_ = os.MkdirAll(p.Logs(), 0o755)
+	name := filepath.Join(p.Logs(), "helper.log")
+	if fi, err := os.Stat(name); err == nil && fi.Size() > 1<<20 {
+		_ = os.Rename(name, name+".1")
+	}
+	f, err := os.OpenFile(name, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	log.SetOutput(f)
+	_ = debug.SetCrashOutput(f, debug.CrashOptions{}) // 崩溃的原因也写进日志，不然后台没人看得到
+}
+
+// signCommand 只在发布流程里用：kit __sign <包.zip> <版本> <日期> <说明.md> <输出>；私钥从环境变量 KIT_SIGNING_KEY 读
+func signCommand(args []string) error {
+	seed, err := parseSeed(os.Getenv("KIT_SIGNING_KEY"))
+	if err != nil {
+		return err
+	}
+	if len(args) == 1 && args[0] == "pub" {
+		fmt.Println(publicKeyOf(seed))
+		return nil
+	}
+	if len(args) != 5 {
+		return errors.New("用法：kit __sign pub | kit __sign <包.zip> <版本> <日期> <说明.md> <输出>")
+	}
+	sum, size, err := hashFile(args[0])
+	if err != nil {
+		return err
+	}
+	notes, err := os.ReadFile(args[3])
+	if err != nil {
+		return err
+	}
+	out, err := signManifest(seed, Manifest{Version: args[1], Date: args[2], Notes: strings.TrimSpace(string(notes)),
+		File: filepath.Base(args[0]), Size: size, SHA256: sum})
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(args[4], append(out, '\n'), 0o644)
+}
+
+func takeFlag(args []string, name string) (rest []string, value string) {
+	for i := 0; i < len(args); i++ {
+		if args[i] == name && i+1 < len(args) {
+			value = args[i+1]
+			i++
+			continue
+		}
+		rest = append(rest, args[i])
+	}
+	return
+}
+
+func hasFlag(args []string, name string) bool {
+	for _, a := range args {
+		if a == name {
+			return true
+		}
+	}
+	return false
+}
+
+// ---------- 命令行 ----------
+
+type cli struct {
+	p    Paths
+	e    Endpoint
+	json bool
+	out  io.Writer
+}
+
+type command struct {
+	usage, help string
+	run         func(c *cli, args []string) error
+}
+
+func commands() []command {
+	return []command{
+		{"open", "打开首页（不带任何参数也是这个）", (*cli).open},
+		{"status", "代理开没开、走哪个节点、有没有新版", (*cli).status},
+		{"update [--check]", "更新套件到最新版；--check 只查不更", (*cli).update},
+		{"autostart on|off", "助手要不要随登录启动", (*cli).autostart},
+		{"stop", "停掉助手（不影响上网）", (*cli).stopHelper},
+		{"api <方法> <路径> [JSON]", "直接调助手的接口", (*cli).api},
+	}
+}
+
+func usage() string {
+	var b strings.Builder
+	b.WriteString("用法：kit <命令> [--json]\n\n")
+	for _, c := range commands() {
+		fmt.Fprintf(&b, "  %-32s %s\n", c.usage, c.help)
+	}
+	b.WriteString("\n加 --json 输出给程序读的结果。\n")
+	return b.String()
+}
+
+func runCLI(p Paths, args []string) error {
+	c := &cli{p: p, out: os.Stdout}
+	var rest []string
+	for _, a := range args {
+		if a == "--json" {
+			c.json = true
+		} else {
+			rest = append(rest, a)
+		}
+	}
+	if len(rest) == 0 {
+		rest = []string{"open"}
+	}
+	switch rest[0] {
+	case "help", "-h", "--help", "/?":
+		fmt.Fprint(c.out, usage())
+		return nil
+	case "version", "--version":
+		fmt.Fprintln(c.out, appVersion(p))
+		return nil
+	}
+	for _, cmd := range commands() {
+		if name, _, _ := strings.Cut(cmd.usage, " "); name == rest[0] {
+			if name != "stop" {
+				e, err := ensureDaemon(p)
+				if err != nil {
+					return err
+				}
+				c.e = e
+			}
+			return cmd.run(c, rest[1:])
+		}
+	}
+	return fmt.Errorf("没有这个命令：%s\n\n%s", rest[0], usage())
+}
+
+// call 调接口并把结果解到 out；--json 时直接原样打印，返回 done = true
+func (c *cli) call(method, path string, body, out any) (done bool, err error) {
+	raw, err := callDaemon(c.p, c.e, 2*time.Minute, method, path, body)
+	if err != nil {
+		return false, err
+	}
+	if c.json {
+		_, err = fmt.Fprintln(c.out, strings.TrimSpace(string(raw)))
+		return true, err
+	}
+	if out == nil {
+		return false, nil
+	}
+	return false, json.Unmarshal(raw, out)
+}
+
+func (c *cli) say(format string, a ...any) { fmt.Fprintf(c.out, format+"\n", a...) }
+
+func (c *cli) open([]string) error {
+	var t struct{ URL string }
+	if done, err := c.call("POST", "/api/ticket", nil, &t); done || err != nil {
+		return err
+	}
+	return openBrowser(t.URL)
+}
+
+func (c *cli) status([]string) error {
+	var s statusView
+	if done, err := c.call("GET", "/api/status", nil, &s); done || err != nil {
+		return err
+	}
+	c.say("套件 %s", s.Version)
+	if !s.Kernel.Running {
+		c.say("代理没在运行（现在是直连）")
+	} else {
+		delay := "没测过延迟"
+		if s.Kernel.Delay > 0 {
+			delay = fmt.Sprintf("%d ms", s.Kernel.Delay)
+		} else if s.Kernel.Delay == 0 {
+			delay = "超时"
+		}
+		c.say("代理运行中：%s（%s，内核 %s）", strings.Join(s.Kernel.Chain, " → "), delay, s.Kernel.Version)
+	}
+	if u := s.Update; u != nil && u.Available {
+		c.say("有新版 %s：kit update", u.Latest)
+	}
+	return nil
+}
+
+func (c *cli) update(args []string) error {
+	var v UpdateView
+	if hasFlag(args, "--check") || hasFlag(args, "-CheckOnly") {
+		if done, err := c.call("POST", "/api/update/check", nil, &v); done || err != nil {
+			return err
+		}
+		if v.Available {
+			c.say("有新版 %s（现在是 %s）\n\n%s", v.Latest, v.Current, v.Notes)
+		} else {
+			c.say("已经是最新版 %s", v.Current)
+		}
+		return nil
+	}
+	quiet := c.json
+	c.json = false
+	if _, err := c.call("POST", "/api/update/check", nil, &v); err != nil {
+		return err
+	}
+	if !v.Available {
+		if quiet {
+			c.json = true
+			_, err := c.call("GET", "/api/update", nil, nil)
+			return err
+		}
+		c.say("已经是最新版 %s", v.Current)
+		return nil
+	}
+	if !quiet {
+		c.say("更新 %s → %s，上网不会断", v.Current, v.Latest)
+	}
+	if _, err := c.call("POST", "/api/update/apply", nil, nil); err != nil {
+		return err
+	}
+	begun := time.Now()
+	for time.Since(begun) < 20*time.Minute {
+		time.Sleep(500 * time.Millisecond)
+		if r := readApplyRecord(c.p); r != nil && r.At.After(begun) {
+			if quiet {
+				b, _ := json.Marshal(r)
+				fmt.Fprintln(c.out, string(b))
+			}
+			if !r.OK {
+				return fmt.Errorf("更新没成功，已退回 %s：%s", r.From, r.Error)
+			}
+			if !quiet {
+				c.say("已更新到 %s", r.To)
+				if r.Note != "" {
+					c.say("%s", r.Note)
+				}
+			}
+			return nil
+		}
+		if e, err := findDaemon(c.p); err == nil {
+			c.e = e
+			var now UpdateView
+			if _, err := c.call("GET", "/api/update", nil, &now); err == nil && now.State == "idle" && now.Error != "" {
+				return errors.New(now.Error)
+			}
+		}
+	}
+	return errors.New("等了很久还没更新完，日志在 logs/helper.log")
+}
+
+func (c *cli) autostart(args []string) error {
+	if len(args) != 1 || (args[0] != "on" && args[0] != "off") {
+		return errors.New("用法：kit autostart on|off")
+	}
+	done, err := c.call("PATCH", "/api/settings", map[string]bool{"autostart": args[0] == "on"}, nil)
+	if !done && err == nil {
+		c.say("%s", map[string]string{"on": "助手会随登录启动", "off": "助手不再随登录启动"}[args[0]])
+	}
+	return err
+}
+
+func (c *cli) stopHelper([]string) error {
+	stopDaemon(c.p)
+	if c.json {
+		fmt.Fprintln(c.out, `{"ok":true}`)
+	} else {
+		c.say("助手已停，上网不受影响")
+	}
+	return nil
+}
+
+func (c *cli) api(args []string) error {
+	if len(args) < 2 {
+		return errors.New(`用法：kit api <GET|POST|PATCH|PUT|DELETE> </api/…> ['{"…":…}']`)
+	}
+	c.json = true
+	var body any
+	if len(args) > 2 {
+		if !json.Valid([]byte(args[2])) {
+			return errors.New("第三个参数不是合法的 JSON")
+		}
+		body = json.RawMessage(args[2])
+	}
+	_, err := c.call(strings.ToUpper(args[0]), args[1], body, nil)
+	return err
+}
