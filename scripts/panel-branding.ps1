@@ -22,15 +22,15 @@ $PanelPresetJs = @'
     }
     var light = theme('mihomo-kit', 'light', {
       'base-100': '#ffffff', 'base-200': '#f3f4f6', 'base-300': '#e2e4e9', 'base-content': '#17181c',
-      'primary': '#2e48f0', 'primary-content': '#ffffff', 'secondary': '#ffc23d', 'secondary-content': '#2b1d00',
-      'accent': '#2e48f0', 'accent-content': '#ffffff', 'neutral': '#26282e', 'neutral-content': '#f1f2f4',
-      'info': '#2e48f0', 'info-content': '#ffffff', 'success': '#117a57', 'success-content': '#ffffff',
+      'primary': '#b8430a', 'primary-content': '#ffffff', 'secondary': '#ff7a1a', 'secondary-content': '#2b1200',
+      'accent': '#b8430a', 'accent-content': '#ffffff', 'neutral': '#26282e', 'neutral-content': '#f1f2f4',
+      'info': '#b8430a', 'info-content': '#ffffff', 'success': '#117a57', 'success-content': '#ffffff',
       'warning': '#985900', 'warning-content': '#ffffff', 'error': '#c9372d', 'error-content': '#ffffff' });
     var dark = theme('mihomo-kit-dark', 'dark', {
       'base-100': '#1d1e22', 'base-200': '#27292e', 'base-300': '#383b43', 'base-content': '#f1f2f4',
-      'primary': '#8098ff', 'primary-content': '#0d1238', 'secondary': '#ffc23d', 'secondary-content': '#2b1d00',
-      'accent': '#8098ff', 'accent-content': '#0d1238', 'neutral': '#141518', 'neutral-content': '#d5d8df',
-      'info': '#8098ff', 'info-content': '#0d1238', 'success': '#4cc38a', 'success-content': '#06281a',
+      'primary': '#ff8a36', 'primary-content': '#2b1200', 'secondary': '#ff7a1a', 'secondary-content': '#2b1200',
+      'accent': '#ff8a36', 'accent-content': '#2b1200', 'neutral': '#141518', 'neutral-content': '#d5d8df',
+      'info': '#ff8a36', 'info-content': '#2b1200', 'success': '#4cc38a', 'success-content': '#06281a',
       'warning': '#f5b544', 'warning-content': '#2e1d00', 'error': '#ff7f75', 'error-content': '#3b0703' });
     var list = [];
     try { list = JSON.parse(ls.getItem('config/custom-themes') || '[]') || []; } catch (e) { list = []; }

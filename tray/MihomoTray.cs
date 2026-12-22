@@ -1928,7 +1928,7 @@ namespace MihomoTray
         public bool IsDark;
 
         // 图标的底、线、终点
-        public static readonly Color LogoOn = C(0x2E48F0), LogoInk = C(0xFFFFFF), LogoDot = C(0xFFC23D);
+        public static readonly Color LogoOn = C(0x1F2126), LogoInk = C(0xFFFFFF), LogoDot = C(0xFF7A1A);
 
         static Color C(int rgb)
         {
@@ -1942,10 +1942,10 @@ namespace MihomoTray
             p.Back = C(0x1D1E22);         p.Field = C(0x27292E);        p.Hover = C(0x2D2F36);
             p.Text = C(0xF1F2F4);         p.TextDim = C(0xA3A7B1);      p.TextDisabled = C(0x656973);
             p.Separator = C(0x303239);    p.Border = C(0x41444D);
-            p.Accent = C(0x93A6FF);       p.Fill = C(0x3D56F5);         p.Muted = C(0x7A7F8A);
+            p.Accent = C(0xFF9A52);       p.Fill = C(0xFF7A1A);         p.Muted = C(0x7A7F8A);
             p.Good = C(0x4CC38A);         p.Pending = C(0xF5B544);      p.Bad = C(0xFF7F75);
-            p.HeadOn = C(0x2C45E8);       p.HeadOff = C(0x34363D);      p.Terminus = C(0xFFC23D);
-            p.HeadInk = C(0xFFFFFF);      p.OnFill = C(0xFFFFFF);
+            p.HeadOn = C(0x0D0E10);       p.HeadOff = C(0x34363D);      p.Terminus = C(0xFF7A1A);
+            p.HeadInk = C(0xFFFFFF);      p.OnFill = C(0x231000);
             return p;
         }
 
@@ -1955,9 +1955,9 @@ namespace MihomoTray
             p.Back = C(0xFFFFFF);         p.Field = C(0xF3F4F6);        p.Hover = C(0xEEF0F4);
             p.Text = C(0x17181C);         p.TextDim = C(0x5F646E);      p.TextDisabled = C(0xA9ADB6);
             p.Separator = C(0xE6E7EB);    p.Border = C(0xCDD0D7);
-            p.Accent = C(0x2B45E6);       p.Fill = C(0x2E48F0);         p.Muted = C(0x8A8F9A);
+            p.Accent = C(0xB8430A);       p.Fill = C(0x1F2126);         p.Muted = C(0x8A8F9A);
             p.Good = C(0x117A57);         p.Pending = C(0xA96400);      p.Bad = C(0xC9372D);
-            p.HeadOn = C(0x2E48F0);       p.HeadOff = C(0x5F646E);      p.Terminus = C(0xFFC23D);
+            p.HeadOn = C(0x1F2126);       p.HeadOff = C(0x5F646E);      p.Terminus = C(0xFF7A1A);
             p.HeadInk = C(0xFFFFFF);      p.OnFill = C(0xFFFFFF);
             return p;
         }
