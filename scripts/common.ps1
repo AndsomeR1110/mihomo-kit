@@ -591,6 +591,20 @@ function Get-RemoteFile([string]$Url, [string]$OutFile, [string]$Pin = '', [stri
     return $false
 }
 
+# zashboard 上游最新版本号（GitHub 的 releases/latest 跳转到 .../tag/vX.Y.Z）；查不到返回 $null，不影响下载
+function Get-ZashboardLatestTag([string]$Proxy = '') {
+    $a = @('-sI', '--connect-timeout', '6', '--max-time', '12')
+    if ($Proxy) { $a += @('-x', $Proxy) }
+    $a += 'https://github.com/Zephyruso/zashboard/releases/latest'
+    try {
+        $r = Invoke-Native 'curl.exe' $a
+        foreach ($l in @($r.Output)) {
+            if ([string]$l -match '(?i)^location:\s*\S*/releases/tag/(v\d+\.\d+\.\d+)\s*$') { return $Matches[1] }
+        }
+    } catch { }
+    return $null
+}
+
 # zashboard 发布包解压后的目录里，真正放 index.html 的那一层（dist\ 或根目录）；找不到返回 $null
 function Find-PanelDistDir([string]$ExtractDir) {
     foreach ($c in @((Join-Path $ExtractDir 'dist'), $ExtractDir)) {
@@ -901,6 +915,33 @@ function Invoke-Api {
     }
     if ([string]::IsNullOrWhiteSpace($text)) { return $null }
     return $text | ConvertFrom-Json
+}
+
+# 内核 API 报错时把它回的那句话取出来（{"message":"..."}），比「(400) 错误的请求」好懂
+function Get-ApiErrorMessage($ErrorRecord) {
+    $ex = $ErrorRecord.Exception
+    while ($ex -and -not ($ex -is [System.Net.WebException]) -and $ex.InnerException) { $ex = $ex.InnerException }
+    if ($ex -is [System.Net.WebException] -and $ex.Response) {
+        try {
+            $sr = New-Object IO.StreamReader($ex.Response.GetResponseStream(), [Text.Encoding]::UTF8)
+            try { $body = $sr.ReadToEnd() } finally { $sr.Dispose() }
+            $m = ($body | ConvertFrom-Json).message
+            if ($m) { return [string]$m }
+        } catch { }
+    }
+    return $ErrorRecord.Exception.Message
+}
+
+# 热加载：让运行中的内核重新读 config.yaml（PUT /configs，path 留空 = 它启动时用的那份）。
+# 节点、订阅、分组的改动都能这样生效，不用重启服务，也不用管理员；已选的节点内核会记住。
+# 返回 'reloaded' 或 'not-running'（API 不通）；内核拒绝时抛出它给的原因。
+function Invoke-ConfigReload([int]$TimeoutSec = 30) {
+    $alive = $false
+    try { $v = Invoke-Api '/version' -TimeoutSec 2; $alive = [bool]($v -and $v.version) } catch { $alive = $false }
+    if (-not $alive) { return 'not-running' }
+    try { Invoke-Api '/configs' -Method 'PUT' -Body '{"path":"","payload":""}' -TimeoutSec $TimeoutSec | Out-Null }
+    catch { throw ('内核没有接受新配置：' + (Get-ApiErrorMessage $_)) }
+    return 'reloaded'
 }
 
 function Wait-Api([int]$TimeoutSec = 25) {
@@ -1939,3 +1980,7 @@ function Show-RecentLog([int]$Lines = 30) {
 
 # 导入节点（识别分享链接 / 订阅 / Clash 节点配置，维护 config.yaml 里的导入源）
 . "$PSScriptRoot\import-lib.ps1"
+# 自建节点（自己的 IP / VPS / 家宽落地，可选前置）
+. "$PSScriptRoot\custom-nodes.ps1"
+# 面板（zashboard）的套件外观
+. "$PSScriptRoot\panel-branding.ps1"

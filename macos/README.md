@@ -39,8 +39,9 @@ Windows 版的 Mac 移植：mihomo 独立内核以 **launchd 系统守护进程*
 | `proxy-mode.command rule\|global\|direct` | **代理模式热切换**：规则分流 / 全部走默认出口 / 全部直连，立即生效，重启后保持（`get` 查看当前）；在终端里带参数运行 | 否 |
 | `dns-override.command on\|off` | **DNS 覆写**（防 DNS 泄露）开关，说明和代价见仓库根目录 README 的「DNS 覆写」；`get` 查看当前 | 是 |
 | `rescue.command` | **断网急救**：停内核并取消自启、关残留系统代理、刷新 DNS、测直连 | 是 |
-| `import.command` | **导入订阅 / 节点**：读剪贴板（或粘贴）里的订阅链接、`clash://` 一键导入链接、各种分享链接、base64 订阅、Clash 节点配置，可以混在一起；`--list` / `--refresh` / `--clear`，说明见仓库根目录 README 的「导入节点」 | 生效时是 |
-| `update-panel.command` | **更新面板**到 zashboard 最新版（`--rollback` 换回上一版） | 否 |
+| `import.command` | **导入订阅 / 节点**：读剪贴板（或粘贴）里的订阅链接、`clash://` 一键导入链接、各种分享链接、base64 订阅、Clash 节点配置，可以混在一起；`--list` / `--refresh` / `--clear`，说明见仓库根目录 README 的「导入节点」。守护进程在运行时直接热加载，不要密码 | 否 |
+| `custom-node.command` | **自建节点**：一步步的弹窗，把自己的服务器 / 家宽 IP / 落地 IP 加进来，可选「前置」链式落地；保存即热加载并测延迟。`--list` / `--remove '<名称>'`，说明见根目录 README 的「自建节点」 | 否 |
+| `update-panel.command` | **更新面板**到 zashboard 最新版并套上套件外观（`--rollback` 换回上一版） | 否 |
 
 装了菜单栏图标后，启停直接在菜单栏点，不用输密码。
 
@@ -123,6 +124,7 @@ Windows 版的 Mac 移植：mihomo 独立内核以 **launchd 系统守护进程*
 | 关闭 IPv6 + Teredo | 关闭 IPv6（macOS 没有 Teredo） |
 | `mihomo 面板.url` | `mihomo 面板.webloc` |
 | `import-subscription.cmd` | `macos/import.command`（核心在 `macos/scripts/import-lib.js`，与 `scripts/import-lib.ps1` 同一套规则） |
+| `custom-node.cmd` | `macos/custom-node.command`（规则在 `import-lib.js` 的 custom-* 命令，与 `scripts/custom-nodes.ps1` 跑同一份用例） |
 
 ## 安全提醒
 

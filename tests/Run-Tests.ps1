@@ -1008,6 +1008,96 @@ Invoke-Test 'Update-RegionFiltersInText keeps, upgrades, removes and restores on
     Assert-True ((Update-RegionFiltersInText $custom @('US-1')).Text.Contains('    filter: "(?i)mine"')) 'custom filter kept'
 }
 
+Invoke-Test 'Custom nodes: shared cases render the same kernel fields as macOS' {
+    $cases = [IO.File]::ReadAllText((Join-Path $RepoRoot 'tests\custom-nodes-cases.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json
+    foreach ($c in $cases.render) {
+        Assert-Equal (@(Test-CustomNode $c.in) -join '; ') '' ("valid case " + $c.in.name)
+        $got = ConvertTo-Json -InputObject (ConvertTo-CustomProxy $c.in) -Compress -Depth 6
+        $want = ConvertTo-Json -InputObject $c.out -Compress -Depth 6
+        Assert-Equal $got $want ("render " + $c.in.name)
+    }
+    foreach ($c in $cases.invalid) {
+        $others = @(); if ($c.others) { $others = @($c.others) }
+        $errs = (@(Test-CustomNode $c.in $others) -join '; ')
+        Assert-True ($errs.Contains($c.error)) ("expected error '" + $c.error + "', got '" + $errs + "'")
+    }
+}
+
+Invoke-Test 'Custom nodes: relay nodes are kept out of the groups they dial through (shared cases)' {
+    $cases = [IO.File]::ReadAllText((Join-Path $RepoRoot 'tests\custom-nodes-cases.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json
+    $cfg = $cases.guard.config
+    foreach ($c in $cases.guard.cases) {
+        $r = Set-RelayGuardInText $cfg @($c.nodes)
+        $errs = @($r.Errors) -join '; '
+        if ($c.error) { Assert-True ($errs.Contains($c.error)) ("guard: expected '" + $c.error + "', got '" + $errs + "'"); continue }
+        Assert-Equal $errs '' ('guard errors for ' + $c.nodes[0].name)
+        $got = @(); $cur = $null
+        foreach ($l in ($r.Text -split "`n")) {
+            if ($l -match '^  -\s+name\s*:\s*(.+)$') { $cur = $Matches[1].Trim() } elseif ($l.Contains($RelayGuardMark)) { $got += $cur }
+        }
+        Assert-Equal ($got -join ',') (@($c.excluded) -join ',') ('guard groups for ' + $c.nodes[0].name)
+        if ($c.line) { Assert-True (@($r.Text -split "`n") -ccontains $c.line) ('guard line: ' + $r.Text) }
+        $fr = @(@($r.Text -split "`n") | Where-Object { $_.Contains($RelayFrontMark) } | ForEach-Object { if ($_ -match "^  - name: '(.*)'") { $Matches[1] } })
+        Assert-Equal ($fr -join ',') (@($c.fronts) -join ',') ('front groups for ' + $c.nodes[0].name)
+        if ($c.fronts) { Assert-True ($r.Text.Contains("    hidden: true`n`n# ---------- 规则 ----------")) ('front group stays inside proxy-groups: ' + $r.Text) }
+        Assert-Equal (Set-RelayGuardInText $r.Text @($c.nodes)).Text $r.Text 'guard is idempotent'
+        Assert-Equal (Set-RelayGuardInText $r.Text @()).Text $cfg 'guard line removed when no relays'
+    }
+}
+
+Invoke-Test 'Custom nodes: YAML is one JSON line per node, names readable, provider listed first' {
+    $savedPriv = $PrivDir
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ('mk-custom-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+    try {
+        $PrivDir = $tmp
+        $nodes = @(
+            [pscustomobject]@{ name = '家宽 "落地" #1'; type = 'socks5'; server = '198.51.100.9'; port = '1080'; dialer = '香港组'; uuid = 'dropped' },
+            [pscustomobject]@{ name = "it's me"; type = 'ss'; server = 'a.example.com'; port = 8388; password = 'p:w'; cipher = 'aes-128-gcm' }
+        )
+        Save-CustomNodes $nodes
+        $yaml = [IO.File]::ReadAllText((Get-CustomYamlPath), [Text.Encoding]::UTF8)
+        Assert-Equal ((Get-SubscriptionNodeNamesFromText $yaml) -join '|') ('家宽 "落地" #1|' + "it's me")
+        Assert-True ($yaml.Contains('"name":"it''s me"')) 'apostrophe written as-is (PS 5.1 would escape it)'
+        Assert-Equal (ConvertTo-CompactJson ([ordered]@{ a = "x'<>&\u0027" })) ('{"a":"x''<>&\\u0027"}') 'escaped backslash kept'
+        $back = @(Read-CustomNodes)
+        Assert-Equal $back.Count 2
+        Assert-True ($null -eq $back[0].PSObject.Properties['uuid']) 'fields of other types are dropped'
+        Assert-Equal $back[0].dialer '香港组'
+        $e = @(Get-ImportedProviderEntries)
+        Assert-Equal $e[0].Name 'custom'
+        Assert-Equal $e[0].Count 2
+        Assert-True ((Get-ImportedRelPaths) -contains 'private\custom-nodes.json') 'json is backed up with imports'
+        Assert-True (Test-ImportedFileName 'custom.yaml')
+        Clear-ImportedSources
+        Assert-True (Test-Path (Get-CustomYamlPath)) 'clearing imports keeps custom nodes'
+        Save-CustomNodes @()
+        Assert-True (-not (Test-Path (Get-CustomYamlPath))) 'no nodes → yaml removed'
+        Assert-True (-not (Test-Path (Get-CustomNodesJsonPath))) 'no nodes → json removed'
+    } finally {
+        $PrivDir = $savedPriv
+        Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Invoke-Test 'Panel branding: preset script and title are injected once, before the app scripts' {
+    $html = "<!doctype html>`n<html>`n  <head>`n    <meta charset=`"UTF-8`" />`n    <title>zashboard</title>`n    <script type=`"module`" src=`"./assets/index-x.js`"></script>`n  </head>`n</html>`n"
+    $once = Set-PanelIndexBranding $html
+    Assert-Equal (Set-PanelIndexBranding $once) $once 'idempotent'
+    Assert-Equal ([regex]::Matches($once, 'kit-preset\.js')).Count 1
+    Assert-True ($once.IndexOf('kit-preset.js') -lt $once.IndexOf('assets/index-x.js')) 'preset runs before the app'
+    Assert-True ($once.Contains('<title>mihomo 面板</title>'))
+    Assert-True ($PanelPresetJs.Contains("'config/custom-themes'")) 'uses zashboard settings keys'
+    # 没有 meta charset 的页面：插在 <head> 后面；连 <head> 都没有就原样返回
+    Assert-True ((Set-PanelIndexBranding '<html><head><title>x</title></head></html>').Contains('<head>' + "`n    " + '<script src="./kit-preset.js">'))
+    Assert-Equal (Set-PanelIndexBranding '<p>no head</p>') '<p>no head</p>'
+}
+
+Invoke-Test 'Custom nodes: proxy-group names for the chain picker' {
+    $t = "proxies: []`nproxy-groups:`n  - name: 默认出口`n    type: select`n  - name: '香港组'   # c`n  - {name: 自定, type: select, proxies: [DIRECT]}`nrules:`n  - MATCH,默认出口`n"
+    Assert-Equal ((Get-ProxyGroupNamesFromText $t) -join ',') '默认出口,香港组,自定'
+}
+
 # =====================================================================
 # 3. 隔离临时目录状态测试（订阅模式 / 快照回滚 / 快捷方式编码）
 # =====================================================================
@@ -1141,7 +1231,7 @@ Invoke-Test 'make-panel-shortcut.ps1 writes ANSI .url with escaped secret and re
         $destTmp = Join-Path $tmp 'desktop'
         New-Item -ItemType Directory -Path $scriptsTmp, $confTmp, $destTmp -Force | Out-Null
         Copy-Item (Join-Path $RepoRoot 'scripts\common.ps1') $scriptsTmp
-        Copy-Item (Join-Path $RepoRoot 'scripts\import-lib.ps1') $scriptsTmp
+        foreach ($lib in 'import-lib.ps1', 'custom-nodes.ps1', 'panel-branding.ps1') { Copy-Item (Join-Path $RepoRoot "scripts\$lib") $scriptsTmp }
         Copy-Item (Join-Path $RepoRoot 'scripts\make-panel-shortcut.ps1') $scriptsTmp
         Copy-Item (Join-Path $RepoRoot 'panel-icon.ico') $kitTmp
 
@@ -1181,7 +1271,7 @@ Invoke-Test 'import-subscription.ps1 guards missing mihomo.exe and atomically ro
         Copy-Item (Join-Path $RepoRoot 'panel.cmd') $tmp
         Copy-Item (Join-Path $RepoRoot 'scripts\common.ps1') $scriptsTmp
         Copy-Item (Join-Path $RepoRoot 'scripts\import-subscription.ps1') $scriptsTmp
-        Copy-Item (Join-Path $RepoRoot 'scripts\import-lib.ps1') $scriptsTmp
+        foreach ($lib in 'import-lib.ps1', 'custom-nodes.ps1', 'panel-branding.ps1') { Copy-Item (Join-Path $RepoRoot "scripts\$lib") $scriptsTmp }
         Copy-Item (Join-Path $RepoRoot 'config\config.template.yaml') (Join-Path $confTmp 'config.yaml')
         Copy-Item (Join-Path $RepoRoot 'config\private\infra-direct.example.yaml') (Join-Path $privTmp 'infra-direct.yaml')
 
@@ -1219,7 +1309,7 @@ Invoke-Test 'import-subscription.ps1 sanitizes transcript logs in logs\scripts\*
         Copy-Item (Join-Path $RepoRoot 'panel.cmd') $tmp
         Copy-Item (Join-Path $RepoRoot 'scripts\common.ps1') $scriptsTmp
         Copy-Item (Join-Path $RepoRoot 'scripts\import-subscription.ps1') $scriptsTmp
-        Copy-Item (Join-Path $RepoRoot 'scripts\import-lib.ps1') $scriptsTmp
+        foreach ($lib in 'import-lib.ps1', 'custom-nodes.ps1', 'panel-branding.ps1') { Copy-Item (Join-Path $RepoRoot "scripts\$lib") $scriptsTmp }
         Copy-Item (Join-Path $RepoRoot 'config\config.template.yaml') (Join-Path $confTmp 'config.yaml')
         Copy-Item (Join-Path $RepoRoot 'config\private\infra-direct.example.yaml') (Join-Path $privTmp 'infra-direct.yaml')
 
@@ -1313,7 +1403,7 @@ Invoke-Test 'import-subscription.ps1 -Text with share links rolls back every fil
         $binTmp     = Join-Path $tmp 'bin'
         New-Item -ItemType Directory -Path $scriptsTmp, $privTmp, $binTmp -Force | Out-Null
         Copy-Item (Join-Path $RepoRoot 'panel.cmd') $tmp
-        foreach ($n in 'common.ps1', 'import-lib.ps1', 'import-subscription.ps1') { Copy-Item (Join-Path $RepoRoot "scripts\$n") $scriptsTmp }
+        foreach ($n in 'common.ps1', 'import-lib.ps1', 'custom-nodes.ps1', 'panel-branding.ps1', 'import-subscription.ps1') { Copy-Item (Join-Path $RepoRoot "scripts\$n") $scriptsTmp }
         Copy-Item (Join-Path $RepoRoot 'config\config.template.yaml') (Join-Path $confTmp 'config.yaml')
         Copy-Item (Join-Path $RepoRoot 'config\private\nodes.example.yaml') (Join-Path $privTmp 'nodes.yaml')
         Copy-Item (Join-Path $RepoRoot 'config\private\infra-direct.example.yaml') (Join-Path $privTmp 'infra-direct.yaml')

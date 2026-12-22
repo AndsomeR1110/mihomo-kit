@@ -24,3 +24,7 @@ jobs:
       - name: Run tests in PowerShell 7
         shell: cmd
         run: pwsh -NoProfile -ExecutionPolicy Bypass -File tests\Run-Tests.ps1
+
+      - name: 自建节点与导入：真实内核热加载（Windows PowerShell 5.1）
+        shell: cmd
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .github\ci\custom-node-smoke.ps1

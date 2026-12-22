@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- mihomo-kit 图标：圆角方块 + 「M 形线路」（两端是出发点和落地点，中间是中转）。原创设计，可自由用于本项目 -->
+  <defs>
+    <linearGradient id="bg" x1="24" y1="24" x2="488" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#B6BDC8"/>
+      <stop offset="0.5" stop-color="#8B94A3"/>
+      <stop offset="1" stop-color="#5B6474"/>
+    </linearGradient>
+    <filter id="blur" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="9"/></filter>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.26"/>
+      <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="24" y="24" width="464" height="464" rx="116" fill="url(#bg)"/>
+  <rect x="24" y="24" width="464" height="464" rx="116" fill="url(#gloss)"/>
+  <rect x="25.5" y="25.5" width="461" height="461" rx="114.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="3"/>
+  <g opacity="0.28" transform="translate(0 10)" filter="url(#blur)">
+    <path d="M 132 352 L 180 168 L 256 292 L 332 168 L 380 352" fill="none" stroke="#1E1B4B" stroke-width="48" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <path d="M 132 352 L 180 168 L 256 292 L 332 168 L 380 352" fill="none" stroke="#FFFFFF" stroke-width="48" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="132" cy="352" r="38" fill="#FFFFFF"/>
+  <circle cx="380" cy="352" r="38" fill="#FFFFFF"/>
+  <circle cx="256" cy="292" r="30" fill="#6B7483" stroke="#FFFFFF" stroke-width="16"/>
+</svg>

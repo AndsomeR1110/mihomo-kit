@@ -439,6 +439,314 @@ function updateRegionFilters(text, names) {
 
 function isPlaceholderText(t) { return /__[A-Z0-9_]+__/.test(String(t).replace(/^\s*#.*$/mg, '')); }
 
+// ---------- 自建节点（与 Windows 版 scripts/custom-nodes.ps1 同一套字段和规则） ----------
+// 表单字段存进 config/private/custom-nodes.json，生成内核读的 custom.yaml（导入源 custom）；dialer = 前置（dialer-proxy）
+var CUSTOM_TYPES = [['ss', 'Shadowsocks（含 SS-2022）'], ['vless', 'VLESS（含 Reality）'], ['trojan', 'Trojan'],
+                    ['hysteria2', 'Hysteria2'], ['tuic', 'TUIC v5'], ['anytls', 'AnyTLS'], ['vmess', 'VMess'],
+                    ['socks5', 'SOCKS5（家宽 / 落地常用）'], ['http', 'HTTP 代理'], ['wireguard', 'WireGuard']];
+var CUSTOM_FIELDS = {
+    ss: ['password', 'cipher'],
+    vless: ['uuid', 'tls', 'sni', 'insecure', 'flow', 'realityKey', 'realityShortId', 'fingerprint', 'network', 'path', 'hostHeader'],
+    trojan: ['password', 'sni', 'insecure', 'fingerprint', 'network', 'path', 'hostHeader'],
+    hysteria2: ['password', 'sni', 'insecure', 'obfsPassword'],
+    tuic: ['uuid', 'password', 'sni', 'insecure'],
+    anytls: ['password', 'sni', 'insecure', 'fingerprint'],
+    vmess: ['uuid', 'tls', 'sni', 'insecure', 'network', 'path', 'hostHeader'],
+    socks5: ['username', 'password', 'tls', 'insecure'],
+    http: ['username', 'password', 'tls', 'sni', 'insecure'],
+    wireguard: ['wgPrivateKey', 'wgPublicKey', 'wgPresharedKey', 'wgIp', 'wgIpv6', 'mtu']
+};
+var SS_CIPHERS = ['2022-blake3-aes-128-gcm', '2022-blake3-aes-256-gcm', '2022-blake3-chacha20-poly1305',
+                  'aes-128-gcm', 'aes-256-gcm', 'chacha20-ietf-poly1305'];
+var CUSTOM_RESERVED = ['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE', 'GLOBAL', '默认出口', '香港组', '美国组', '全部节点', '自动选择'];
+
+function cstr(n, k) { var v = n ? n[k] : null; return v === null || v === undefined ? '' : String(v).trim(); }
+function cbool(n, k) {
+    var v = n ? n[k] : null;
+    if (v === null || v === undefined || v === '') return false;
+    if (typeof v === 'boolean') return v;
+    return /^(true|1|yes|on)$/i.test(String(v));
+}
+function unbracket(s) { s = String(s).trim(); return s[0] === '[' && s[s.length - 1] === ']' ? s.slice(1, -1) : s; }
+function validServer(s) {
+    s = unbracket(s);
+    if (!s.length || s.length > 253) return false;
+    if (/^[0-9A-Fa-f:.]+$/.test(s) && s.indexOf(':') >= 0) return true;
+    return /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,62})(?:\.[A-Za-z0-9-]{1,63})*\.?$/.test(s);
+}
+function customTypeKnown(t) { return CUSTOM_TYPES.some(function (x) { return x[0] === t; }); }
+
+function validateCustomNode(n, others) {
+    var err = [], name = cstr(n, 'name'), type = cstr(n, 'type').toLowerCase();
+    others = others || [];
+    if (!name) err.push('名称不能为空');
+    else if (name.length > 60) err.push('名称太长（最多 60 个字）');
+    else if (/[\x00-\x1F\x7F]/.test(name)) err.push('名称里不能有换行等控制字符');
+    else if (CUSTOM_RESERVED.indexOf(name) >= 0) err.push('「' + name + '」是内置分组 / 策略的名字，换一个');
+    else if (others.indexOf(name) >= 0) err.push('已经有一台叫「' + name + '」了');
+    if (!customTypeKnown(type)) { err.push('请选择类型'); return err; }
+    var server = cstr(n, 'server');
+    if (!server) err.push('地址不能为空（IP 或域名）');
+    else if (!validServer(server)) err.push('地址「' + server + '」不像 IP 或域名');
+    var port = cstr(n, 'port');
+    if (!/^\d+$/.test(port) || +port < 1 || +port > 65535) err.push('端口要在 1 到 65535 之间');
+    function need(k, label) { if (!cstr(n, k)) err.push(label + ' 不能为空'); }
+    switch (type) {
+        case 'ss':
+            need('password', '密码');
+            if (cstr(n, 'cipher') && SS_CIPHERS.indexOf(cstr(n, 'cipher')) < 0) err.push('不认识的加密方式「' + cstr(n, 'cipher') + '」');
+            break;
+        case 'vless':
+            need('uuid', 'UUID');
+            if (cstr(n, 'realityKey')) {
+                if (!cstr(n, 'sni')) err.push('Reality 需要填 SNI（伪装域名）');
+                if (!/^[A-Za-z0-9_-]{42,44}=?$/.test(cstr(n, 'realityKey'))) err.push('Reality 公钥格式不对（43 位左右的 base64）');
+                if (cstr(n, 'realityShortId') && !/^[0-9a-fA-F]{1,16}$/.test(cstr(n, 'realityShortId'))) err.push('Short ID 只能是 0-9、a-f，最多 16 位');
+            }
+            break;
+        case 'vmess': need('uuid', 'UUID'); break;
+        case 'trojan': case 'hysteria2': case 'anytls': need('password', '密码'); break;
+        case 'tuic': need('uuid', 'UUID'); need('password', '密码'); break;
+        case 'socks5': case 'http':
+            if (cstr(n, 'username') && !cstr(n, 'password')) err.push('填了用户名就要填密码');
+            break;
+        case 'wireguard':
+            need('wgPrivateKey', '本机私钥'); need('wgPublicKey', '对端公钥');
+            var ip = cstr(n, 'wgIp');
+            if (!ip) err.push('本机地址（如 10.0.0.2）不能为空');
+            else if (!/^\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?$/.test(ip)) err.push('本机地址「' + ip + '」应是 IPv4，如 10.0.0.2');
+            var mtu = cstr(n, 'mtu');
+            if (mtu && (!/^\d+$/.test(mtu) || +mtu < 576 || +mtu > 9000)) err.push('MTU 要在 576 到 9000 之间');
+            break;
+    }
+    var net = cstr(n, 'network');
+    if (net && ['tcp', 'ws', 'grpc'].indexOf(net) < 0) err.push('传输方式只支持 tcp / ws / grpc');
+    if (cstr(n, 'dialer') && cstr(n, 'dialer') === name) err.push('前置不能是它自己');
+    return err;
+}
+
+// 表单字段 → 内核节点字段（键的顺序与 Windows 版一致）
+function customProxy(n) {
+    var type = cstr(n, 'type').toLowerCase(), o = {};
+    o.name = cstr(n, 'name'); o.type = type; o.server = unbracket(cstr(n, 'server')); o.port = parseInt(cstr(n, 'port'), 10);
+    var s = function (k) { return cstr(n, k); };
+    var sni = s('sni'), insecure = cbool(n, 'insecure'), fp = s('fingerprint'), net = s('network');
+    function transport() {
+        if (!net || net === 'tcp') return;
+        o.network = net;
+        if (net === 'ws') {
+            var ws = { path: s('path') || '/' };
+            if (s('hostHeader')) ws.headers = { Host: s('hostHeader') };
+            o['ws-opts'] = ws;
+        } else if (net === 'grpc') o['grpc-opts'] = { 'grpc-service-name': s('path') };
+    }
+    switch (type) {
+        case 'ss':
+            o.cipher = s('cipher') || '2022-blake3-aes-128-gcm'; o.password = s('password'); o.udp = true; break;
+        case 'vless':
+            o.uuid = s('uuid');
+            var reality = !!s('realityKey'), tls = reality || cbool(n, 'tls');
+            o.tls = tls;
+            if (tls) {
+                if (sni) o.servername = sni;
+                if (s('flow')) o.flow = s('flow');
+                o['client-fingerprint'] = fp || 'chrome';
+                if (reality) {
+                    var ro = { 'public-key': s('realityKey') };
+                    if (s('realityShortId')) ro['short-id'] = s('realityShortId');
+                    o['reality-opts'] = ro;
+                }
+                if (insecure) o['skip-cert-verify'] = true;
+            }
+            transport(); o.udp = true; break;
+        case 'vmess':
+            o.uuid = s('uuid'); o.alterId = 0; o.cipher = 'auto';
+            var vt = cbool(n, 'tls'); o.tls = vt;
+            if (vt) { if (sni) o.servername = sni; if (insecure) o['skip-cert-verify'] = true; }
+            transport(); o.udp = true; break;
+        case 'trojan':
+            o.password = s('password');
+            if (sni) o.sni = sni;
+            if (fp) o['client-fingerprint'] = fp;
+            if (insecure) o['skip-cert-verify'] = true;
+            transport(); o.udp = true; break;
+        case 'hysteria2':
+            o.password = s('password');
+            if (sni) o.sni = sni;
+            if (s('obfsPassword')) { o.obfs = 'salamander'; o['obfs-password'] = s('obfsPassword'); }
+            if (insecure) o['skip-cert-verify'] = true;
+            break;
+        case 'tuic':
+            o.uuid = s('uuid'); o.password = s('password');
+            if (sni) o.sni = sni;
+            o.alpn = ['h3']; o['congestion-controller'] = 'bbr';
+            if (insecure) o['skip-cert-verify'] = true;
+            break;
+        case 'anytls':
+            o.password = s('password');
+            if (sni) o.sni = sni;
+            o['client-fingerprint'] = fp || 'chrome';
+            if (insecure) o['skip-cert-verify'] = true;
+            o.udp = true; break;
+        case 'socks5': case 'http':
+            if (s('username')) { o.username = s('username'); o.password = s('password'); }
+            else if (s('password')) o.password = s('password');
+            if (cbool(n, 'tls')) {
+                o.tls = true;
+                if (type === 'http' && sni) o.sni = sni;
+                if (insecure) o['skip-cert-verify'] = true;
+            }
+            if (type === 'socks5') o.udp = true;
+            break;
+        case 'wireguard':
+            o.ip = s('wgIp').split('/')[0];
+            if (s('wgIpv6')) o.ipv6 = s('wgIpv6');
+            o['private-key'] = s('wgPrivateKey'); o['public-key'] = s('wgPublicKey');
+            if (s('wgPresharedKey')) o['pre-shared-key'] = s('wgPresharedKey');
+            if (s('mtu')) o.mtu = parseInt(s('mtu'), 10);
+            o.udp = true; break;
+    }
+    if (s('dialer')) o['dialer-proxy'] = s('dialer');
+    return o;
+}
+
+function cleanCustomNode(n) {
+    var type = cstr(n, 'type').toLowerCase();
+    var o = { name: cstr(n, 'name'), type: type, server: unbracket(cstr(n, 'server')), port: parseInt(cstr(n, 'port'), 10) };
+    (CUSTOM_FIELDS[type] || []).forEach(function (k) {
+        if (k === 'tls' || k === 'insecure') { if (cbool(n, k)) o[k] = true; }
+        else if (cstr(n, k)) o[k] = cstr(n, k);
+    });
+    if (cstr(n, 'dialer')) o.dialer = cstr(n, 'dialer');
+    return o;
+}
+
+// 整张列表一起检查（名字不能重复）；返回 [{index, name, errors}]
+function validateCustomList(list) {
+    var out = [];
+    list.forEach(function (n, i) {
+        var others = list.filter(function (x, j) { return j !== i; }).map(function (x) { return cstr(x, 'name'); });
+        var e = validateCustomNode(n, others);
+        if (e.length) out.push({ index: i, name: cstr(n, 'name') || ('第 ' + (i + 1) + ' 台'), errors: e });
+    });
+    return out;
+}
+
+function customYaml(list) {
+    return ['# 自建节点：由菜单栏「自建节点」/ custom-node.command 根据 custom-nodes.json 生成，不要手改（改了会被覆盖）', 'proxies:']
+        .concat(list.map(function (n) { return '  - ' + JSON.stringify(customProxy(n)); })).join('\n') + '\n';
+}
+
+function customLine(n) {
+    var srv = cstr(n, 'server'); if (srv.indexOf(':') >= 0) srv = '[' + srv + ']';
+    var l = cstr(n, 'name') + ' · ' + cstr(n, 'type') + ' · ' + srv + ':' + cstr(n, 'port');
+    if (cstr(n, 'dialer')) l += ' · 经「' + cstr(n, 'dialer') + '」';
+    return l;
+}
+
+// config.yaml 顶层 proxy-groups 的分组名（「前置」选项用）
+function groupNames(text) {
+    var names = [], inSec = false;
+    String(text || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n').forEach(function (l) {
+        if (/^proxy-groups\s*:/.test(l)) { inSec = true; return; }
+        if (!inSec) return;
+        if (/^\S/.test(l) && l[0] !== '#') { inSec = false; return; }
+        var m = /^  -\s+name\s*:\s*(.+?)\s*(?:#.*)?$/.exec(l);
+        if (m) { names.push(yamlScalar(m[1])); return; }
+        var f = /^  -\s*\{(.*)\}/.exec(l);
+        if (f) { var nm = yamlNodeNames('proxies:\n  - {' + f[1] + '}\n')[0]; if (nm) names.push(nm); }
+    });
+    return names;
+}
+
+// ---------- 带前置的自建节点：防止绕圈（和 Windows 的 Set-RelayGuardInText 一致） ----------
+// 前置分组里如果又有这台带前置的节点，组里选中它时内核无限递归、栈溢出崩溃。被当作前置的分组和
+// 从它点得进去的分组都加一行套件维护的 exclude-filter，把带前置的节点排除掉。
+var RELAY_MARK = '# 自建节点：带前置的不放这组，防止绕圈';
+function goRegexLiteral(s) { return String(s).replace(/[\\.+*?()|\[\]{}^$]/g, '\\$&'); }
+function groupInfos(lines) {
+    var out = [], pg = -1, pgEnd = lines.length, i, cur = null;
+    for (i = 0; i < lines.length; i++) if (/^proxy-groups\s*:\s*(?:#.*)?$/.test(lines[i])) { pg = i; break; }
+    if (pg < 0) return out;
+    for (i = pg + 1; i < lines.length; i++) if (/^\S/.test(lines[i]) && lines[i][0] !== '#') { pgEnd = i; break; }
+    for (i = pg + 1; i <= pgEnd; i++) {
+        var l = i < pgEnd ? lines[i] : '', m;
+        if (i === pgEnd || /^  -\s+/.test(l)) {
+            if (cur) {
+                var e = i; while (e > cur.start + 1 && (lines[e - 1].trim() === '' || lines[e - 1][0] === '#')) e--;
+                cur.end = e; out.push(cur); cur = null;
+            }
+            m = i < pgEnd ? /^  -\s+name\s*:\s*(.+)$/.exec(l) : null;
+            if (m) cur = { name: yamlScalar(m[1]), start: i, end: -1, proxies: [], fromProviders: false, ownExclude: false };
+            continue;
+        }
+        if (!cur) continue;
+        if (/^    (?:use|include-all|include-all-providers)\s*:/.test(l)) {
+            if (!/^    include-all(?:-providers)?\s*:\s*false/.test(l)) cur.fromProviders = true;
+        } else if (/^    exclude-filter\s*:/.test(l) && l.indexOf(RELAY_MARK) < 0) cur.ownExclude = true;
+        else if ((m = /^    proxies\s*:\s*\[(.*)\]/.exec(l))) m[1].split(',').forEach(function (p) { var v = yamlScalar(p.trim()); if (v) cur.proxies.push(v); });
+        else if ((m = /^\s{4,}-\s+(.+)$/.exec(l))) { var v = yamlScalar(m[1]); if (v) cur.proxies.push(v); }
+    }
+    return out;
+}
+// 前置选的是一台自建节点时：provider 里的节点 dialer-proxy 按名字找不到，给它配一个同名、只含它的隐藏分组
+var FRONT_MARK = '# 自建节点：前置用（自动生成，别手改）';
+function relayGuard(text, nodes) {
+    var lines = splitCfg(text).filter(function (l) { return !(/^    exclude-filter\s*:/.test(l) && l.indexOf(RELAY_MARK) >= 0); });
+    groupInfos(lines).filter(function (g) { return lines[g.start].indexOf(FRONT_MARK) >= 0; })
+        .sort(function (a, b) { return b.start - a.start; }).forEach(function (g) {
+            var from = g.start; if (from > 0 && lines[from - 1].trim() === '') from--;
+            lines.splice(from, g.end - from);
+        });
+    var all = nodes || [], errors = [], relays = all.filter(function (n) { return cstr(n, 'dialer'); });
+    if (relays.length) {
+        var groups = groupInfos(lines), byName = {}, reach = [], queue = [], nodeFronts = [];
+        groups.forEach(function (g) { byName[g.name] = g; });
+        var relayNames = relays.map(function (n) { return cstr(n, 'name'); });
+        var nodeNames = all.map(function (n) { return cstr(n, 'name'); });
+        relays.forEach(function (r) {
+            var d = cstr(r, 'dialer');
+            if (relayNames.indexOf(d) >= 0) errors.push('「' + cstr(r, 'name') + '」的前置「' + d + '」自己也带前置，换成一个分组或不带前置的节点');
+            else if (byName.hasOwnProperty(d)) { if (reach.indexOf(d) < 0) { reach.push(d); queue.push(d); } }
+            else if (nodeNames.indexOf(d) >= 0) { if (nodeFronts.indexOf(d) < 0) nodeFronts.push(d); }
+            else if (d !== 'DIRECT' && d !== 'REJECT') errors.push('「' + cstr(r, 'name') + '」的前置「' + d + '」既不是分组，也不是自建节点');
+        });
+        while (queue.length) byName[queue.shift()].proxies.forEach(function (p) { if (byName.hasOwnProperty(p) && reach.indexOf(p) < 0) { reach.push(p); queue.push(p); } });
+        var pool = groups.filter(function (g) { return g.fromProviders; });
+        if (pool.length && pool.every(function (g) { return reach.indexOf(g.name) >= 0; })) {
+            var fronts = relays.map(function (n) { return cstr(n, 'dialer'); }).filter(function (d, i, a) { return byName.hasOwnProperty(d) && a.indexOf(d) === i; });
+            errors.push('前置「' + fronts.join('」「') + '」包含了所有分组，带前置的节点就没有分组能选它了；前置请选具体的分组（如香港组、全部节点）');
+        }
+        var line = '    exclude-filter: ' + quoteSingle('^(?:' + relayNames.map(goRegexLiteral).join('|') + ')$') + '    ' + RELAY_MARK;
+        groups.slice().sort(function (a, b) { return b.start - a.start; }).forEach(function (g) {
+            if (reach.indexOf(g.name) < 0) return;
+            var hit = g.proxies.filter(function (p) { return relayNames.indexOf(p) >= 0; });
+            if (hit.length) errors.push('分组「' + g.name + '」直接列了「' + hit.join('、') + '」，它又被当作前置，会绕圈');
+            if (!g.fromProviders) return;
+            if (g.ownExclude) { errors.push('分组「' + g.name + '」有自己写的 exclude-filter，没法自动排除带前置的节点；前置换一个分组'); return; }
+            lines.splice(g.end, 0, line);
+        });
+        if (nodeFronts.length) {
+            var last = groupInfos(lines);
+            if (!last.length) errors.push('config.yaml 里没有 proxy-groups，前置选节点用不了');
+            else {
+                var at = last[last.length - 1].end, block = [];
+                nodeFronts.forEach(function (f) {
+                    block.push('', '  - name: ' + quoteSingle(f) + '    ' + FRONT_MARK, '    type: select', '    use: [custom]',
+                               '    filter: ' + quoteSingle('^(?:' + goRegexLiteral(f) + ')$'), '    hidden: true');
+                });
+                lines.splice.apply(lines, [at, 0].concat(block));
+            }
+        }
+    }
+    return { text: joinCfg(lines, text), errors: errors };
+}
+function guardOrThrow(text, nodes) {
+    var g = relayGuard(text, nodes);
+    if (g.errors.length) throw new Error('自建节点的前置会绕圈：' + g.errors.join('；') + '。请在「自建节点」里改前置');
+    return g.text;
+}
+
 // ---------- 读写文件（JXA） ----------
 function readFile(p) {
     var s = $.NSString.stringWithContentsOfFileEncodingError(p, $.NSUTF8StringEncoding, null);
@@ -465,6 +773,8 @@ function sq(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
 
 function entriesFor(priv) {
     var e = [];
+    var custom = readFile(priv + '/custom.yaml');   // 自建节点放最前：「全部节点」里排在最上
+    if (custom !== null) { var cn = yamlNodeNames(custom).length; if (cn) e.push({ name: 'custom', kind: 'file', path: './private/custom.yaml', count: cn }); }
     var links = readLines(priv + '/links.txt').filter(function (l) { return SHARE_SCHEMES.indexOf(schemeOf(l)) >= 0; });
     if (links.length) e.push({ name: 'links', kind: 'file', path: './private/links.txt', count: links.length });
     readLines(priv + '/subscriptions.txt').forEach(function (u) {
@@ -540,6 +850,13 @@ function resetUnfilled(priv, report) {
         });
 }
 
+function readCustomNodes(priv) {
+    var t = readFile(priv + '/custom-nodes.json');
+    if (t === null || !t.trim()) return [];
+    try { var j = JSON.parse(t); return (j && j.nodes) || []; }
+    catch (x) { throw new Error('config/private/custom-nodes.json 不是有效的 JSON（手动改过？可从 backup/history 还原）'); }
+}
+
 function sync(root, outPath, report) {
     var priv = root + '/config/private';
     var entries = entriesFor(priv);
@@ -552,7 +869,7 @@ function sync(root, outPath, report) {
     listDir(priv).filter(function (f) { return /^sub-[0-9a-f]{8}\.meta\.json$/.test(f); }).forEach(function (f) {
         if (!entries.some(function (e) { return e.name + '.meta.json' === f; })) shell('rm -f ' + sq(priv + '/' + f));
     });
-    var t = setImportedProviders(lay.text, entries);
+    var t = guardOrThrow(setImportedProviders(lay.text, entries), readCustomNodes(priv));
     var rf = updateRegionFilters(t, names);
     if (rf.removed.length) report.push('没有这些地区的节点，已取消分组过滤（组里是全部节点）：' + rf.removed.join('、'));
     if (rf.restored.length) report.push('已按节点名自动归类：' + rf.restored.join('、'));
@@ -565,6 +882,7 @@ function run(argv) {
     if (cmd === 'list') {
         entriesFor(priv).forEach(function (e) {
             report.push(e.name === 'links' ? '分享链接：' + e.count + ' 条（config/private/links.txt）'
+                       : e.name === 'custom' ? '自建节点：' + e.count + ' 台（菜单栏「自建节点」或 custom-node.command 管理）'
                        : e.kind === 'http' ? '额外订阅 ' + e.name + '：' + e.url.replace(/^(https?:\/\/[^/?#]+).*/, '$1/…')
                        : 'Clash 节点配置：config/private/' + e.name + '.yaml');
         });
@@ -597,6 +915,36 @@ function run(argv) {
         return report.join('\n');
     }
     if (cmd === 'sync') { sync(root, argv[2], report); return report.join('\n'); }
+    // 自建节点：custom-list 列出；custom-json 原样给出（表单预填，含密码，只给本机脚本用）；
+    // custom-save <JSON 文件> <新 config 输出路径> 整体替换并重算导入源（不拉订阅、不动地区 filter）；groups 分组名
+    if (cmd === 'custom-list') {
+        var cl = readCustomNodes(priv);
+        return cl.length ? cl.map(customLine).join('\n') : '还没有自建节点';
+    }
+    if (cmd === 'custom-json') return JSON.stringify({ nodes: readCustomNodes(priv) });
+    if (cmd === 'groups') return groupNames(readFile(root + '/config/config.yaml') || '').join('\n');
+    if (cmd === 'custom-save') {
+        var doc;
+        try { doc = JSON.parse(readFile(argv[2]) || ''); } catch (x) { throw new Error('输入不是有效的 JSON：应为 {"nodes":[...]}'); }
+        var list = (doc && doc.nodes) || [];
+        var bad = validateCustomList(list);
+        if (bad.length) throw new Error(bad.map(function (b) { return '「' + b.name + '」：' + b.errors.join('；'); }).join('\n'));
+        list = list.map(cleanCustomNode);
+        // 前置会绕圈的先拦下，文件一个都不写
+        var g0 = relayGuard(updateLayout(readFile(root + '/config/config.yaml')).text, list);
+        if (g0.errors.length) throw new Error(g0.errors.join('\n'));
+        if (list.length) {
+            writeFile(priv + '/custom-nodes.json', JSON.stringify({ version: 1, nodes: list }, null, 2) + '\n');
+            writeFile(priv + '/custom.yaml', customYaml(list));
+        } else shell('rm -f ' + sq(priv + '/custom-nodes.json') + ' ' + sq(priv + '/custom.yaml'));
+        var ents = entriesFor(priv);
+        if (ents.length) resetUnfilled(priv, report);
+        var lay = updateLayout(readFile(root + '/config/config.yaml'));
+        lay.changes.forEach(function (c) { report.push('分组升级：' + c); });
+        writeFile(argv[3], guardOrThrow(setImportedProviders(lay.text, ents), list));
+        report.push('自建节点：' + list.length + ' 台');
+        return report.join('\n');
+    }
     if (cmd === 'names') return entriesFor(priv).map(function (e) { return e.name; }).join('\n');
     // status.sh 用：每个订阅一行「名称<TAB>流量 / 到期<TAB>成员页」；argv[2] 是存着内核 GET /providers/proxies 回答的文件
     if (cmd === 'usage') {

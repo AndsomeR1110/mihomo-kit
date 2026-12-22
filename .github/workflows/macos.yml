@@ -4,9 +4,9 @@ name: macOS
 
 on:
   push:
-    paths: ['macos/**', 'config/**', '.github/**', 'scripts/trusted-assets.sha256', 'scripts/verify-asset.sh', 'tests/shell-contracts.sh', 'tests/import-lib.test.js']
+    paths: ['macos/**', 'config/**', '.github/**', 'scripts/trusted-assets.sha256', 'scripts/verify-asset.sh', 'tests/shell-contracts.sh', 'tests/import-lib.test.js', 'tests/custom-nodes.test.js', 'tests/custom-nodes-cases.json', 'tests/panel-branding.test.js', 'scripts/panel-branding.ps1', 'panel-icon.*']
   pull_request:
-    paths: ['macos/**', 'config/**', '.github/**', 'scripts/trusted-assets.sha256', 'scripts/verify-asset.sh', 'tests/shell-contracts.sh', 'tests/import-lib.test.js']
+    paths: ['macos/**', 'config/**', '.github/**', 'scripts/trusted-assets.sha256', 'scripts/verify-asset.sh', 'tests/shell-contracts.sh', 'tests/import-lib.test.js', 'tests/custom-nodes.test.js', 'tests/custom-nodes-cases.json', 'tests/panel-branding.test.js', 'scripts/panel-branding.ps1', 'panel-icon.*']
   workflow_dispatch:
 
 permissions:
@@ -26,6 +26,10 @@ jobs:
         run: bash tests/shell-contracts.sh
       - name: 导入核心（import-lib.js）单元测试
         run: node tests/import-lib.test.js
+      - name: 自建节点：与 Windows 同一份用例
+        run: node tests/custom-nodes.test.js
+      - name: 面板外观预置脚本（kit-preset.js）
+        run: node tests/panel-branding.test.js
       - name: bash 3.2 中文变量陷阱
         # macOS 自带 bash 3.2 会把紧跟在 $var 后面的中文字节当成变量名的一部分（输出乱码、值丢失），必须写成 ${var}
         run: |
@@ -88,8 +92,13 @@ jobs:
 
       - name: 更新面板与退回
         run: |
-          bash macos/scripts/update-panel.sh --no-pause
+          bash macos/scripts/update-panel.sh --no-pause | tee "$RUNNER_TEMP/up.out"
           test -f config/ui/index.html
+          grep -q '已套上套件外观' "$RUNNER_TEMP/up.out"
+          test "$(grep -c 'kit-preset.js' config/ui/index.html)" = 1
+          grep -q '<title>mihomo 面板</title>' config/ui/index.html
+          node -e "new Function('window','navigator',require('fs').readFileSync('config/ui/kit-preset.js','utf8'))({localStorage:{getItem:()=>null,setItem:()=>{}}},{language:'zh'})"
+          cmp panel-icon.svg config/ui/favicon.svg
           test -f backup/ui-previous/index.html
           bash macos/scripts/update-panel.sh --rollback --no-pause
           test -f config/ui/index.html
@@ -160,6 +169,9 @@ jobs:
           launchctl print-disabled system | grep -E '"com.mihomo-kit.mihomo" => (true|disabled)'
           sudo bash macos/scripts/start.sh --no-pause
           ! launchctl print-disabled system | grep -E '"com.mihomo-kit.mihomo" => (true|disabled)' || exit 1
+
+      - name: 自建节点与导入：守护进程运行中热加载生效（普通用户，不重启）
+        run: bash .github/ci/custom-node-smoke.sh
 
       - name: 菜单栏程序：编译部署并保持运行
         run: |
