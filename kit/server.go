@@ -36,14 +36,17 @@ type Endpoint struct {
 func (e Endpoint) base() string { return "http://127.0.0.1:" + strconv.Itoa(e.Port) }
 
 type App struct {
-	paths    Paths
-	kernel   *Kernel
-	settings *SettingsStore
-	updater  *Updater
-	version  string
-	port     int
-	started  time.Time
-	stop     context.CancelFunc
+	paths     Paths
+	kernel    *Kernel
+	settings  *SettingsStore
+	updater   *Updater
+	usage     *UsageStore
+	collector *Collector
+	quota     *Quota
+	version   string
+	port      int
+	started   time.Time
+	stop      context.CancelFunc
 
 	tokenMu sync.Mutex
 	token   string
@@ -61,6 +64,9 @@ func newApp(p Paths) (*App, error) {
 	a := &App{paths: p, kernel: newKernel(p), settings: openSettings(p), version: appVersion(p), started: time.Now(),
 		token: tok, tickets: map[string]time.Time{}, stop: func() {}}
 	a.updater = newUpdater(a)
+	a.usage = openUsage(p, a.settings)
+	a.collector = newCollector(a)
+	a.quota = newQuota(a)
 	return a, nil
 }
 
@@ -89,6 +95,12 @@ func (a *App) routes() map[string]handler {
 		"POST /api/update/apply":  a.apiUpdateApply,
 		"POST /api/update/skip":   a.apiUpdateSkip,
 		"POST /api/update/snooze": a.apiUpdateSnooze,
+		"GET /api/live":           a.apiLive,
+		"GET /api/quota":          a.apiQuota,
+		"POST /api/quota/refresh": a.apiQuotaRefresh,
+		"GET /api/usage":          a.apiUsage,
+		"GET /api/usage/timeline": a.apiTimeline,
+		"DELETE /api/usage":       a.apiUsageClear,
 		"GET /api/panel":          a.apiPanel,
 		"POST /api/ticket":        a.apiTicket,
 		"POST /api/token/reset":   a.apiTokenReset,
@@ -303,12 +315,20 @@ func (a *App) apiShutdown(*http.Request) (any, error) {
 type settingsView struct {
 	UpdateCheck bool `json:"update_check"`
 	Autostart   bool `json:"autostart"`
+	UsageRecord bool `json:"usage_record"` // 记用量
+	UsageSites  bool `json:"usage_sites"`  // 记到主域名；关掉只记到服务
+	UsageDays   int  `json:"usage_days"`   // 明细留多少天
 	Port        int  `json:"port"`
 }
 
 func (a *App) settingsView() settingsView {
 	s := a.settings.Get()
-	return settingsView{UpdateCheck: !s.UpdateCheckOff, Autostart: autostartOn(a.paths), Port: a.port}
+	days := s.UsageDays
+	if days == 0 {
+		days = usageDetailDays
+	}
+	return settingsView{UpdateCheck: !s.UpdateCheckOff, Autostart: autostartOn(a.paths), Port: a.port,
+		UsageRecord: !s.UsageOff, UsageSites: !s.UsageHideSites, UsageDays: days}
 }
 
 func (a *App) apiSettings(*http.Request) (any, error) { return a.settingsView(), nil }
@@ -317,9 +337,15 @@ func (a *App) apiSettingsPatch(r *http.Request) (any, error) {
 	var in struct {
 		UpdateCheck *bool `json:"update_check"`
 		Autostart   *bool `json:"autostart"`
+		UsageRecord *bool `json:"usage_record"`
+		UsageSites  *bool `json:"usage_sites"`
+		UsageDays   *int  `json:"usage_days"`
 	}
 	if err := readBody(r, &in); err != nil {
 		return nil, err
+	}
+	if in.UsageDays != nil && (*in.UsageDays < 1 || *in.UsageDays > usageKeepDays) {
+		return nil, fail(http.StatusBadRequest, "bad_days", "明细可以留 1 到 %d 天", usageKeepDays)
 	}
 	if in.Autostart != nil {
 		_ = a.settings.Update(func(s *Settings) { s.AutostartSet = true })
@@ -330,6 +356,15 @@ func (a *App) apiSettingsPatch(r *http.Request) (any, error) {
 	err := a.settings.Update(func(s *Settings) {
 		if in.UpdateCheck != nil {
 			s.UpdateCheckOff = !*in.UpdateCheck
+		}
+		if in.UsageRecord != nil {
+			s.UsageOff = !*in.UsageRecord
+		}
+		if in.UsageSites != nil {
+			s.UsageHideSites = !*in.UsageSites
+		}
+		if in.UsageDays != nil {
+			s.UsageDays = *in.UsageDays
 		}
 	})
 	return a.settingsView(), err
@@ -455,5 +490,5 @@ func (a *App) run(ctx context.Context) error {
 
 // jobs：后台一直跑的活
 func (a *App) jobs() []func(context.Context) {
-	return []func(context.Context){a.updater.loop}
+	return []func(context.Context){a.updater.loop, a.collector.loop, a.quota.loop}
 }

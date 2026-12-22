@@ -37,11 +37,30 @@ jobs:
           for f in web/*.js; do node --check --input-type=module < "$f"; done
       - name: 测试（含真的更新一次、装坏了退回一次）
         run: go test -count=1 ./...
+      - name: 接上真的 mihomo 内核再对一遍账（本机假网站、假节点、假订阅，不连外网）
+        if: runner.os == 'Linux'
+        run: |
+          curl -fsSL --retry 3 -o /tmp/m.gz https://github.com/MetaCubeX/mihomo/releases/download/v1.19.32/mihomo-linux-amd64-v1.19.32.gz
+          echo '8451100836c9eda194331c2babfad490b2faf30cebc1a04b0e76fd8ac2d35d10  /tmp/m.gz' | sha256sum -c
+          gunzip -c /tmp/m.gz > /tmp/mihomo && chmod +x /tmp/mihomo
+          MIHOMO_BIN=/tmp/mihomo go test -count=1 -run RealKernel -v . | grep -Ev 'level=info'
       - name: 同一套更新流程，带着登录自启再走一遍
         if: runner.os != 'Linux'
         env:
           KIT_TEST_AUTOSTART: '1'
         run: go test -count=1 -run EndToEnd ./...
+
+  # 每个页面用真的 Chrome 打开一遍：不报错、不溢出、字不被切掉；截图在 Artifacts 里
+  pages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get install -y -q fonts-noto-cjk fonts-noto-color-emoji >/dev/null
+      - run: node .github/ci/helper-pages.js shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: helper-pages, path: shots, retention-days: 14 }
 
   package:
     runs-on: ubuntu-latest

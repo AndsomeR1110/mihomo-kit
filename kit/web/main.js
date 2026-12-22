@@ -1,8 +1,9 @@
 import { h, api, signIn, stopLive } from './core.js';
 import { home } from './home.js';
+import { traffic } from './traffic.js';
 import { settings } from './settings.js';
 
-const PAGES = [['', '首页', home], ['settings', '设置', settings]];
+const PAGES = [['', '首页', home], ['traffic', '流量', traffic], ['settings', '设置', settings]];
 const page = document.getElementById('page');
 const nav = document.getElementById('nav');
 
