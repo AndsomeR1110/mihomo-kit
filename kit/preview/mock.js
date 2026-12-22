@@ -55,7 +55,7 @@
     kernel: { running: true, version: 'v1.19.32', mode: 'rule', tun: true, mixed_port: 7897, chain: ['默认出口', '香港组', '🇭🇰 香港 01'], delay: 86 },
     update: { current: '1.2.0', latest: '1.3.0', available: true, notify: true, date: '2026-12-22', size: 14e6, state: 'idle', supported: true, checked_at: new Date(), notes: '- 新增：首页可以直接点国家切换\n- 改进：流量看板按应用分开看\n- 修复：换网后偶尔要等半分钟才能上网' },
     settings: { update_check: true, autostart: true, usage_record: true, usage_sites: true, usage_days: 90, port: 9098 },
-    quota: { subscriptions: [{ id: 'nodes', title: '安然的节点', used: 37.6 * GB, total: 100 * GB, left: 62.4 * GB, expire: new Date(Date.now() + 9 * 864e5), estimated: true, at: new Date(Date.now() - 2e4), page: 'https://panel.example.com/', level: 'ok' }] },
+    quota: { subscriptions: [{ id: 'nodes', title: '示例订阅', used: 37.6 * GB, total: 100 * GB, left: 62.4 * GB, expire: new Date(Date.now() + 9 * 864e5), estimated: true, at: new Date(Date.now() - 2e4), page: 'https://panel.example.com/', level: 'ok' }] },
     routes: {},
   };
   st.usage = usage; st.day = day; st.S = S;

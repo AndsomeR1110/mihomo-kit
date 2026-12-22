@@ -107,7 +107,7 @@ func newRig(t *testing.T, config func(r *rig, socks int, sub string) string, dea
 
 	panel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
 		w.Header().Set("Subscription-Userinfo", r.userinfo)
-		w.Header().Set("Profile-Title", "base64:5a6J54S255qE6IqC54K5")
+		w.Header().Set("Profile-Title", "base64:56S65L6L6K6i6ZiF")
 		if q.URL.Path == "/sub/tok/usage" {
 			w.WriteHeader(204) // 和 node-console 一样：只有响应头
 			return
@@ -284,7 +284,7 @@ func TestRealKernelTraffic(t *testing.T) {
 		return r.api("GET", "/api/quota", nil, &q) == nil && len(q.Subscriptions) == 1 && q.Subscriptions[0].Level == "ok"
 	})
 	s := q.Subscriptions[0]
-	if s.Title != "安然的节点" || s.Total != 100000000000 || s.Left > 60000000000 || s.Left < 59990000000 {
+	if s.Title != "示例订阅" || s.Total != 100000000000 || s.Left > 60000000000 || s.Left < 59990000000 {
 		t.Errorf("剩余流量：%+v", s)
 	}
 	pulls := r.pulls
