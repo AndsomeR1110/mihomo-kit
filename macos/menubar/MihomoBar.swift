@@ -3,14 +3,17 @@
 // 编译与部署见同目录 build.sh / README.md。
 //
 // 功能契约与 Windows 托盘一致：
-//   · 状态行：圆点 + 运行状态 + 当前出口节点（从 external-controller API 读取，密钥取自 config.yaml）
-//   · 启动 / 停止 / 重启代理：免密（build.sh 写入的 sudoers 白名单），未授权时退回系统密码框
+//   · 顶部色块：当前出口、延迟和经过的线路（从 external-controller API 读取，密钥取自 config.yaml），右边是启停开关
+//   · 代理模式：一排分段（规则 / 全局 / 直连），调 proxy-mode.sh 热切换并写回配置
+//   · 启停 / 重启代理：免密（build.sh 写入的 sudoers 白名单），未授权时退回系统密码框
 //   · 打开面板（⌥ 点击图标直达）、详细状态报告（终端里跑 status.command）、退出（内核不受影响）
 //   · 状态变化发系统通知；图标为模板图，自动适配深浅色菜单栏：运行中=完整图标，停止=淡色、中间断开
 //   · 节点：每个可手选的分组一行，点开是节点列表（当前打勾、右侧延迟），点一下就切；可测速（与 Windows 托盘 v3.2 一致）
-//   · 导入订阅 / 节点、自建节点（自己的 IP / 落地，可选前置）、更新面板：在终端里跑对应的 .command
+//   · 导入订阅 / 节点、自建节点（自己的 IP / 落地，可选前置）：原生窗口，保存走 import.sh / custom-node.sh 同一套规则
+//   · 更新面板、状态报告：在终端里跑对应的 .command
 
 import AppKit
+import SwiftUI
 import UserNotifications
 
 // ═══════════════════════════ 配置 ═══════════════════════════
@@ -40,14 +43,15 @@ enum Config {
     static var importCommand: String { return kitRoot + "/macos/import.command" }
     static var customNodeCommand: String { return kitRoot + "/macos/custom-node.command" }
     static var updatePanelCommand: String { return kitRoot + "/macos/update-panel.command" }
+    static var scriptsDir: String { return kitRoot + "/macos/scripts" }
     static let delayTestUrl = "https://www.gstatic.com/generate_204"
 }
 
 // 菜单尺寸（pt）：自定义状态行宽度决定菜单最小宽度；提示文字右对齐到这个制表位
 enum Layout {
-    static let menuWidth: CGFloat = 250
-    static let hintTab: CGFloat = 205
-    static let textInset: CGFloat = 21   // 与系统菜单项文字左缘对齐
+    static let menuWidth: CGFloat = 316
+    static let hintTab: CGFloat = 262        // 没有图标的行（分组、节点）
+    static let hintTabWithIcon: CGFloat = 238 // 有图标的行，文字起点靠右一截
 }
 
 // ═══════════════════════════ 日志 ═══════════════════════════
@@ -290,28 +294,32 @@ enum MihomoApi {
         return (try? get(endpoint(), "/version")) != nil
     }
 
+    struct Exit { var name: String?; var mode = ""; var chain: [String] = [] }
+
     // 解析当前“默认出口”：MATCH 规则指向的组 → 沿 now 一路展开到具体节点
-    static func resolveExit() throws -> String? {
+    static func resolveExit() throws -> Exit {
         let ep = endpoint()
         let configs = try get(ep, "/configs")
         let mode = str(configs, "mode").lowercased()
-        if mode == "direct" { return "DIRECT" }
+        if mode == "direct" { return Exit(name: "DIRECT", mode: mode, chain: ["DIRECT"]) }
 
         var start = Config.exitGroup
         if start.isEmpty {
             if mode == "global" { start = "GLOBAL" } else { start = try matchGroupName(ep) ?? "" }
         }
-        if start.isEmpty { return nil }
+        if start.isEmpty { return Exit(name: nil, mode: mode) }
 
         var name = start
+        var chain = [start]
         for _ in 0..<8 {
             let enc = name.addingPercentEncoding(withAllowedCharacters: pathAllowed) ?? name
             let group = try get(ep, "/proxies/" + enc)
             let now = str(group, "now")
             if now.isEmpty || now == name { break }
             name = now
+            chain.append(name)
         }
-        return name
+        return Exit(name: name, mode: mode, chain: chain)
     }
 
     static func friendly(_ name: String?) -> String? {
@@ -409,6 +417,14 @@ enum MihomoApi {
 
     static func select(_ group: String, _ node: String) -> String? {
         return send("PUT", "/proxies/" + enc(group), json: ["name": node])
+    }
+
+    // 一台节点的延迟：>0 毫秒，0 = 连不上，-1 = 内核没在运行
+    static func nodeDelay(_ name: String) -> Int {
+        let u = Config.delayTestUrl.addingPercentEncoding(withAllowedCharacters: pathAllowed) ?? Config.delayTestUrl
+        let err = send("GET", "/proxies/" + enc(name) + "/delay?timeout=5000&url=" + u, slow: true)
+        if err == nil, let s = try? snapshot() { return max(0, s.delay(name)) }
+        return alive() ? 0 : -1
     }
 
     static func testGroup(_ group: String) {
@@ -634,90 +650,736 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     }
 }
 
-// ═══════════════════════════ 外观 ═══════════════════════════
+// ═══════════════════════════ 外观：「线路图」═══════════════════════════
+// 和 Windows 托盘（tray/MihomoTray.cs 的 KitArt）同一套：群青底、白线、琥珀色终点
+extension NSColor {
+    convenience init(rgb: Int) {
+        self.init(srgbRed: CGFloat((rgb >> 16) & 255) / 255, green: CGFloat((rgb >> 8) & 255) / 255, blue: CGFloat(rgb & 255) / 255, alpha: 1)
+    }
+}
+
+enum Brand {
+    static let on = NSColor(rgb: 0x2E48F0)
+    static let off = NSColor(name: nil) { a in
+        return NSColor(rgb: a.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 0x44474F : 0x5F646E)
+    }
+    static let terminus = NSColor(rgb: 0xFFC23D)
+}
+
 enum Icons {
-    // 菜单栏模板图：和 panel-icon.svg 同一个「M 形线路」（512 网格），运行中实心，停止时半透明且中间断开
+    // 菜单栏模板图：和 assets/icon/app.svg 同一条「m 形线路」（512 网格）。运行中连到终点站；停止时右边断开、终点空心、变淡
     static func make(running: Bool) -> NSImage {
         let img = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { rect in
             let s = rect.width / 512.0
             func p(_ x: CGFloat, _ y: CGFloat) -> NSPoint { return NSPoint(x: x * s, y: y * s) }
             NSColor.black.withAlphaComponent(running ? 1 : 0.55).set()
             let m = NSBezierPath()
-            m.lineWidth = 64 * s
+            m.lineWidth = 62 * s
             m.lineCapStyle = .round
             m.lineJoinStyle = .round
-            m.move(to: p(96, 400))
-            m.line(to: p(160, 120))
-            m.line(to: p(256, 296))
-            if running {
-                m.line(to: p(352, 120))
-                m.line(to: p(416, 400))
-            } else {
-                m.move(to: p(352, 120))      // 停止：右半边和中间断开
-                m.line(to: p(416, 400))
-            }
+            m.move(to: p(62, 424))
+            m.line(to: p(62, 184))
+            m.appendArc(withCenter: p(150, 184), radius: 88 * s, startAngle: 180, endAngle: 0)
+            m.line(to: p(238, 424))
+            m.move(to: p(238, 184))
+            m.appendArc(withCenter: p(326, 184), radius: 88 * s, startAngle: 180, endAngle: 0)
+            m.line(to: p(414, running ? 400 : 230))
             m.stroke()
-            let r: CGFloat = 46
-            NSBezierPath(ovalIn: NSRect(x: (96 - r) * s, y: (400 - r) * s, width: 2 * r * s, height: 2 * r * s)).fill()
-            NSBezierPath(ovalIn: NSRect(x: (416 - r) * s, y: (400 - r) * s, width: 2 * r * s, height: 2 * r * s)).fill()
+            let r: CGFloat = running ? 76 : 54
+            let dot = NSBezierPath(ovalIn: NSRect(x: (414 - r) * s, y: (400 - r) * s, width: 2 * r * s, height: 2 * r * s))
+            if running { dot.fill() } else { dot.lineWidth = 44 * s; dot.stroke() }
             return true
         }
         img.isTemplate = true
         return img
     }
+
+    static func symbol(_ name: String) -> NSImage? {
+        let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .regular))
+        img?.isTemplate = true
+        return img
+    }
 }
 
-enum Dot { case accent, muted, pending }
-
-// 菜单第一行：圆点 + 状态 + 右侧出口节点（自定义视图，不可点击、不高亮）
+// 顶部色块：小字状态、出口名、线路条，可选右边一个开关。菜单里是一张圆角卡片，窗口里铺满
 final class HeaderView: NSView {
-    let dot = NSView()
-    let title = NSTextField(labelWithString: "")
-    let hint = NSTextField(labelWithString: "")
+    var onToggle: (() -> Void)?
+    var toggle: Bool? { didSet { needsDisplay = true } }   // nil = 不画开关
+    var enabled = true { didSet { needsDisplay = true } }
+    let card: Bool
+    private var small = "", title = "", stops: [String] = [], live = false, pending = false
+    private var hot = false
+
+    init(card: Bool = true) {
+        self.card = card
+        super.init(frame: NSRect(x: 0, y: 0, width: Layout.menuWidth, height: card ? 112 : 104))
+        autoresizingMask = [.width]
+        setAccessibilityRole(.group)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override var isFlipped: Bool { return true }
+
+    func set(small: String, title: String, stops: [String], live: Bool, pending: Bool = false) {
+        self.small = small; self.title = title; self.stops = stops; self.live = live; self.pending = pending
+        setAccessibilityLabel(small + "，" + title)
+        needsDisplay = true
+    }
+
+    private var plate: NSRect { return card ? NSRect(x: 6, y: 2, width: bounds.width - 12, height: 104) : bounds }
+    private var switchRect: NSRect { let b = plate; return NSRect(x: b.maxX - 16 - 40, y: b.minY + 20, width: 40, height: 23) }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for t in trackingAreas { removeTrackingArea(t) }
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways], owner: self))
+    }
+    private func hover(_ on: Bool) { if on != hot { hot = on; needsDisplay = true } }
+    private func hits(_ e: NSEvent) -> Bool { return toggle != nil && enabled && switchRect.insetBy(dx: -8, dy: -8).contains(convert(e.locationInWindow, from: nil)) }
+    override func mouseMoved(with e: NSEvent) { hover(hits(e)) }
+    override func mouseExited(with e: NSEvent) { hover(false) }
+    override func mouseUp(with e: NSEvent) { if hits(e) { onToggle?() } }
+
+    private func text(_ s: String, _ font: NSFont, _ color: NSColor, _ r: NSRect, _ align: NSTextAlignment = .left) {
+        let p = NSMutableParagraphStyle()
+        p.lineBreakMode = .byTruncatingTail
+        p.alignment = align
+        (s as NSString).draw(with: r, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                             attributes: [.font: font, .foregroundColor: color, .paragraphStyle: p])
+    }
+
+    override func draw(_ dirty: NSRect) {
+        let b = plate
+        let back = live ? Brand.on : Brand.off
+        back.setFill()
+        NSBezierPath(roundedRect: b, xRadius: card ? 9 : 0, yRadius: card ? 9 : 0).fill()
+        let soft = NSColor.white.withAlphaComponent(0.8), left = b.minX + 16
+        var right = b.maxX - 16
+
+        if let on = toggle {
+            let r = switchRect
+            right = r.minX - 12
+            if hot { NSColor.white.withAlphaComponent(0.22).setFill(); NSBezierPath(roundedRect: r.insetBy(dx: -4, dy: -4), xRadius: 16, yRadius: 16).fill() }
+            NSColor.white.withAlphaComponent(on ? (enabled ? 1 : 0.6) : 0.18).setFill()
+            NSBezierPath(roundedRect: r, xRadius: r.height / 2, yRadius: r.height / 2).fill()
+            if !on {
+                NSColor.white.withAlphaComponent(0.55).setStroke()
+                let o = NSBezierPath(roundedRect: r.insetBy(dx: 0.75, dy: 0.75), xRadius: r.height / 2, yRadius: r.height / 2)
+                o.lineWidth = 1.5
+                o.stroke()
+            }
+            (on ? back : soft).setFill()
+            let d = r.height - 9
+            NSBezierPath(ovalIn: NSRect(x: on ? r.maxX - 4.5 - d : r.minX + 4.5, y: r.minY + 4.5, width: d, height: d)).fill()
+        }
+
+        var sx = left
+        if pending {
+            Brand.terminus.setFill()
+            NSBezierPath(ovalIn: NSRect(x: left, y: b.minY + 16, width: 7, height: 7)).fill()
+            sx += 12
+        }
+        text(small, .systemFont(ofSize: 11), soft, NSRect(x: sx, y: b.minY + 12, width: right - sx, height: 16))
+        text(title, .systemFont(ofSize: 18, weight: .semibold), .white, NSRect(x: left, y: b.minY + 28, width: right - left, height: 26))
+        if stops.count >= 2 { route(NSRect(x: left, y: b.minY + 66, width: b.width - 32, height: 34)) }
+    }
+
+    // 线路条：一条线，每站一个点，站名在线下面；最后一站是出口（琥珀色实心）。没接通时画虚线、终点空心
+    private func route(_ r: NSRect) {
+        let n = stops.count, rr: CGFloat = 4, end: CGFloat = 5.5, y = r.minY + end + 1
+        let x0 = r.minX + rr, x1 = r.maxX - end, step = (x1 - x0) / CGFloat(n - 1)
+        let line = NSColor.white.withAlphaComponent(live ? 0.92 : 0.55), back = live ? Brand.on : Brand.off
+        let l = NSBezierPath()
+        l.lineWidth = 2.5
+        if !live { l.setLineDash([4, 4], count: 2, phase: 0) }
+        l.move(to: NSPoint(x: x0, y: y))
+        l.line(to: NSPoint(x: x1, y: y))
+        line.setStroke()
+        l.stroke()
+        for i in 0..<n {
+            let last = i == n - 1, x = x0 + step * CGFloat(i), c = last ? end : rr
+            back.setFill()
+            NSBezierPath(ovalIn: NSRect(x: x - c - 2, y: y - c - 2, width: (c + 2) * 2, height: (c + 2) * 2)).fill()
+            let o = NSRect(x: x - c, y: y - c, width: c * 2, height: c * 2)
+            if last && live { Brand.terminus.setFill(); NSBezierPath(ovalIn: o).fill() }
+            else {
+                let ring = NSBezierPath(ovalIn: o.insetBy(dx: 1, dy: 1))
+                ring.lineWidth = 2
+                line.setStroke()
+                ring.stroke()
+            }
+            let w = n == 2 ? step * 0.5 : i == 0 || last ? step * 0.62 : step * 0.94
+            let lr = NSRect(x: i == 0 ? r.minX : last ? r.maxX - w : x - w / 2, y: y + end + 4, width: w, height: 16)
+            text(stops[i], .systemFont(ofSize: 11, weight: last ? .medium : .regular), last ? .white : NSColor.white.withAlphaComponent(0.8), lr,
+                 i == 0 ? .left : last ? .right : .center)
+        }
+    }
+}
+
+// 菜单里的「规则 / 全局 / 直连」分段
+final class ModeView: NSView {
+    var onPick: ((String) -> Void)?
+    private let keys = ["rule", "global", "direct"]
+    private let seg = NSSegmentedControl(labels: ["规则", "全局", "直连"], trackingMode: .selectOne, target: nil, action: nil)
 
     init() {
-        super.init(frame: NSRect(x: 0, y: 0, width: Layout.menuWidth, height: 26))
+        super.init(frame: NSRect(x: 0, y: 0, width: Layout.menuWidth, height: 38))
         autoresizingMask = [.width]
-
-        dot.wantsLayer = true
-        dot.layer?.cornerRadius = 4
-        title.font = NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)
-        title.lineBreakMode = .byTruncatingTail
-        hint.font = NSFont.menuFont(ofSize: NSFont.smallSystemFontSize)
-        hint.textColor = .secondaryLabelColor
-        hint.alignment = .right
-        hint.lineBreakMode = .byTruncatingTail
-        hint.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        for v in [dot, title, hint] {
-            v.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(v)
-        }
+        seg.target = self
+        seg.action = #selector(pick)
+        seg.segmentDistribution = .fillEqually
+        seg.setAccessibilityLabel("代理模式")
+        seg.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(seg)
         NSLayoutConstraint.activate([
-            dot.widthAnchor.constraint(equalToConstant: 8),
-            dot.heightAnchor.constraint(equalToConstant: 8),
-            dot.centerXAnchor.constraint(equalTo: leadingAnchor, constant: Layout.textInset / 2 + 1),
-            dot.centerYAnchor.constraint(equalTo: centerYAnchor),
-            title.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Layout.textInset),
-            title.centerYAnchor.constraint(equalTo: centerYAnchor),
-            hint.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
-            hint.centerYAnchor.constraint(equalTo: centerYAnchor),
-            hint.leadingAnchor.constraint(greaterThanOrEqualTo: title.trailingAnchor, constant: 12),
+            seg.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            seg.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            seg.centerYAnchor.constraint(equalTo: centerYAnchor, constant: 0),
         ])
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    func set(_ text: String, hint h: String?, dot kind: Dot) {
-        title.stringValue = text
-        hint.stringValue = h ?? ""
-        let color: NSColor
-        switch kind {
-        case .accent: color = .systemGreen
-        case .pending: color = .systemOrange
-        case .muted: color = .systemGray
+    func set(_ mode: String, enabled: Bool) {
+        seg.isEnabled = enabled
+        seg.selectedSegment = keys.firstIndex(of: mode) ?? -1
+    }
+
+    @objc private func pick() { if seg.selectedSegment >= 0 { onPick?(keys[seg.selectedSegment]) } }
+}
+
+// ═══════════════════════════ 跑套件脚本 ═══════════════════════════
+enum KitScript {
+    // 脚本输出里的一行：去掉颜色码，拆出 [OK] / [注意] / [失败]
+    static func lines(_ r: ProcResult) -> [(tone: String, text: String)] {
+        var out: [(tone: String, text: String)] = []
+        for raw in (r.out + "\n" + r.err).components(separatedBy: "\n") {
+            let l = raw.replacingOccurrences(of: "\u{1B}\\[[0-9;]*m", with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+            if l.isEmpty || l.hasPrefix("==") { continue }
+            for (tag, tone) in [("[OK]", "ok"), ("[注意]", "warn"), ("[失败]", "bad")] where l.hasPrefix(tag) {
+                out.append((tone, String(l.dropFirst(tag.count)).trimmingCharacters(in: .whitespaces)))
+            }
         }
-        dot.layer?.backgroundColor = color.cgColor
+        return out
+    }
+
+    static func failure(_ r: ProcResult) -> String {
+        let bad = lines(r).filter { $0.tone == "bad" }.map { $0.text }
+        return bad.isEmpty ? ServiceOps.firstLine(r.err, "没有成功，详见 logs/scripts 里的记录") : bad.joined(separator: "\n")
+    }
+
+    // 内容里可能有密码：写进只有自己能读的临时文件，用完就删
+    static func withFile(_ data: Data, _ run: (String) -> ProcResult) -> ProcResult {
+        let path = NSTemporaryDirectory() + "mihomo-kit-" + UUID().uuidString
+        guard FileManager.default.createFile(atPath: path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+            return ProcResult(status: -1, out: "", err: "写不了临时文件")
+        }
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        return run(path)
+    }
+
+    static func js(_ args: [String]) -> ProcResult {
+        return Shell.run("/usr/bin/osascript", ["-l", "JavaScript", Config.scriptsDir + "/import-lib.js"] + args)
+    }
+}
+
+struct HeaderBox: NSViewRepresentable {
+    let small: String, title: String, stops: [String], live: Bool
+    func makeNSView(context: Context) -> HeaderView { return HeaderView(card: false) }
+    func updateNSView(_ v: HeaderView, context: Context) { v.set(small: small, title: title, stops: stops, live: live) }
+}
+
+// 菜单栏程序没有程序坞图标：开窗口时临时变成普通程序（能切换、能粘贴），全关了再变回去
+final class KitWindow: NSObject, NSWindowDelegate {
+    static var open: [String: KitWindow] = [:]
+    let window: NSWindow
+    let key: String
+
+    static func show<V: View>(_ key: String, _ title: String, _ size: NSSize, _ view: () -> V) {
+        if let w = open[key] { w.window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); return }
+        let w = KitWindow(key, title, size, NSHostingView(rootView: view()))
+        open[key] = w
+        NSApp.setActivationPolicy(.regular)
+        installEditMenu()
+        w.window.center()
+        w.window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    init(_ key: String, _ title: String, _ size: NSSize, _ content: NSView) {
+        self.key = key
+        window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        super.init()
+        window.title = title
+        window.isReleasedWhenClosed = false
+        window.contentMinSize = NSSize(width: size.width * 0.8, height: size.height * 0.7)
+        window.contentView = content
+        window.delegate = self
+    }
+
+    static func close(_ key: String) { open[key]?.window.close() }
+
+    func windowWillClose(_ n: Notification) {
+        let k = key
+        DispatchQueue.main.async {
+            KitWindow.open[k] = nil
+            if KitWindow.open.isEmpty { NSApp.setActivationPolicy(.accessory) }
+        }
+    }
+
+    // 没有主菜单的程序里 ⌘C / ⌘V / ⌘W 不起作用，补一份最小的
+    static func installEditMenu() {
+        if NSApp.mainMenu != nil { return }
+        let main = NSMenu(), appItem = NSMenuItem(), editItem = NSMenuItem()
+        let appMenu = NSMenu(), edit = NSMenu(title: "编辑")
+        appMenu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        edit.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        appItem.submenu = appMenu
+        editItem.submenu = edit
+        main.addItem(appItem)
+        main.addItem(editItem)
+        NSApp.mainMenu = main
+    }
+}
+
+// ═══════════════════════════ 自建节点窗口 ═══════════════════════════
+// 字段和规则与 Windows 版、custom-node.sh 相同；这里只管界面，检查、写配置、热加载都交给 custom-node.sh --json-file
+struct NodeField {
+    let key: String, label: String
+    var kind = "text"            // text / secret / list / combo / check
+    var items: [String] = []
+    var cue = ""
+}
+
+enum NodeSchema {
+    static let types: [(key: String, label: String, fields: [String])] = [
+        ("ss", "Shadowsocks（含 SS-2022）", ["password", "cipher"]),
+        ("vless", "VLESS（含 Reality）", ["uuid", "sni", "flow", "realityKey", "realityShortId", "fingerprint", "network", "path", "hostHeader", "tls", "insecure"]),
+        ("trojan", "Trojan", ["password", "sni", "fingerprint", "network", "path", "hostHeader", "insecure"]),
+        ("hysteria2", "Hysteria2", ["password", "sni", "obfsPassword", "insecure"]),
+        ("tuic", "TUIC v5", ["uuid", "password", "sni", "insecure"]),
+        ("anytls", "AnyTLS", ["password", "sni", "fingerprint", "insecure"]),
+        ("vmess", "VMess", ["uuid", "sni", "network", "path", "hostHeader", "tls", "insecure"]),
+        ("socks5", "SOCKS5（家宽 / 落地常用）", ["username", "password", "tls", "insecure"]),
+        ("http", "HTTP 代理", ["username", "password", "sni", "tls", "insecure"]),
+        ("wireguard", "WireGuard", ["wgPrivateKey", "wgPublicKey", "wgPresharedKey", "wgIp", "wgIpv6", "mtu"]),
+    ]
+    static let fields: [NodeField] = [
+        NodeField(key: "uuid", label: "UUID", kind: "secret"),
+        NodeField(key: "username", label: "用户名"),
+        NodeField(key: "password", label: "密码", kind: "secret"),
+        NodeField(key: "cipher", label: "加密方式", kind: "list", items: ["2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm",
+            "2022-blake3-chacha20-poly1305", "aes-128-gcm", "aes-256-gcm", "chacha20-ietf-poly1305"]),
+        NodeField(key: "sni", label: "SNI（伪装域名）"),
+        NodeField(key: "flow", label: "流控 flow", kind: "list", items: ["", "xtls-rprx-vision"]),
+        NodeField(key: "realityKey", label: "Reality 公钥"),
+        NodeField(key: "realityShortId", label: "Reality Short ID"),
+        NodeField(key: "fingerprint", label: "TLS 指纹", kind: "list", items: ["", "chrome", "firefox", "safari", "edge", "ios", "random"]),
+        NodeField(key: "network", label: "传输方式", kind: "list", items: ["tcp", "ws", "grpc"]),
+        NodeField(key: "path", label: "路径 / gRPC 服务名"),
+        NodeField(key: "hostHeader", label: "WS Host"),
+        NodeField(key: "obfsPassword", label: "混淆密码（可空）", kind: "secret"),
+        NodeField(key: "wgPrivateKey", label: "本机私钥", kind: "secret"),
+        NodeField(key: "wgPublicKey", label: "对端公钥"),
+        NodeField(key: "wgPresharedKey", label: "预共享密钥（可空）", kind: "secret"),
+        NodeField(key: "wgIp", label: "本机地址", cue: "10.0.0.2"),
+        NodeField(key: "wgIpv6", label: "本机 IPv6（可空）"),
+        NodeField(key: "mtu", label: "MTU（可空）"),
+        NodeField(key: "tls", label: "启用 TLS", kind: "check"),
+        NodeField(key: "insecure", label: "跳过证书校验（自签证书才开）", kind: "check"),
+    ]
+    static func typeLabel(_ k: String) -> String { return types.first { $0.key == k }?.label ?? k }
+    static func shown(_ type: String) -> [NodeField] {
+        let want = types.first { $0.key == type }?.fields ?? []
+        return fields.filter { want.contains($0.key) }
+    }
+}
+
+final class NodeModel: ObservableObject {
+    @Published var nodes: [[String: String]] = []
+    @Published var delays: [String: Int] = [:]
+    @Published var form: [String: String] = ["type": "ss"]
+    @Published var editing: Int?
+    @Published var groups: [String] = []
+    @Published var status = "填好后点「保存并生效」。"
+    @Published var tone = "dim"
+    @Published var busy = false
+
+    func load() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = KitScript.js(["custom-json", Config.kitRoot]), g = KitScript.js(["groups", Config.kitRoot])
+            let list = NodeModel.parse(r.out)
+            let snap = try? MihomoApi.snapshot()
+            DispatchQueue.main.async {
+                self.groups = g.out.components(separatedBy: "\n").filter { !$0.isEmpty && $0 != "默认出口" }
+                self.nodes = list
+                for n in list { if let name = n["name"], let d = snap?.delay(name), d >= 0 { self.delays[name] = d } }
+                if r.status != 0 { self.say("读不了 config/private/custom-nodes.json", "bad") }
+                if !list.isEmpty { self.pick(0) }
+            }
+        }
+    }
+
+    static func parse(_ text: String) -> [[String: String]] {
+        guard let d = text.data(using: .utf8), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let list = o["nodes"] as? [[String: Any]] else { return [] }
+        return list.map { n in
+            n.mapValues { v in
+                if let b = v as? NSNumber, CFGetTypeID(b) == CFBooleanGetTypeID() { return b.boolValue ? "true" : "" }
+                return "\(v)"
+            }
+        }
+    }
+
+    func say(_ s: String, _ t: String) { status = s; tone = t }
+    func pick(_ i: Int) { editing = i; form = nodes[i]; say("改好后点「保存并生效」。", "dim") }
+    func startNew() { editing = nil; form = ["type": "ss"]; say("填好后点「保存并生效」。", "dim") }
+    var dialers: [String] {
+        let me = editing.map { nodes[$0]["name"] ?? "" } ?? ""
+        return groups + nodes.filter { ($0["dialer"] ?? "").isEmpty && $0["name"] != me }.compactMap { $0["name"] }
+    }
+
+    // 只留当前类型用得上的字段；下拉没动过的取第一项
+    func cleaned() -> [String: String] {
+        let type = form["type"] ?? "ss"
+        var n: [String: String] = ["type": type]
+        for k in ["name", "server", "port", "dialer"] { n[k] = (form[k] ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+        for f in NodeSchema.shown(type) {
+            var v = (form[f.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if v.isEmpty && f.kind == "list" { v = f.items.first ?? "" }
+            if !v.isEmpty { n[f.key] = v }
+        }
+        if n["dialer"] == "" { n["dialer"] = nil }
+        return n
+    }
+
+    func save() {
+        let n = cleaned()
+        var next = nodes
+        if let i = editing { next[i] = n } else { next.append(n) }
+        apply(next, focus: n["name"])
+    }
+
+    func remove() {
+        guard let i = editing else { return }
+        let a = NSAlert()
+        a.messageText = "删掉「\(nodes[i]["name"] ?? "")」？"
+        a.informativeText = "正在用它的分组会换回别的节点。"
+        a.addButton(withTitle: "删除")
+        a.addButton(withTitle: "取消")
+        if a.runModal() != .alertFirstButtonReturn { return }
+        var next = nodes
+        next.remove(at: i)
+        apply(next, focus: nil)
+    }
+
+    private func apply(_ next: [[String: String]], focus: String?) {
+        guard !busy, let data = try? JSONSerialization.data(withJSONObject: ["nodes": next]) else { return }
+        busy = true
+        say("正在保存、校验并让内核加载…", "dim")
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = KitScript.withFile(data) { Shell.run("/bin/bash", [Config.scriptsDir + "/custom-node.sh", "--json-file", $0, "--no-pause"]) }
+            let snap = r.status == 0 ? try? MihomoApi.snapshot() : nil
+            DispatchQueue.main.async {
+                self.busy = false
+                if r.status != 0 { self.say("没有保存：" + KitScript.failure(r), "bad"); return }
+                self.nodes = next
+                for n in next { if let name = n["name"], let d = snap?.delay(name), d >= 0 { self.delays[name] = d } }
+                if let f = focus, let i = next.firstIndex(where: { $0["name"] == f }) {
+                    self.pick(i)
+                    let d = self.delays[f] ?? -1
+                    if d > 0 { self.say("已生效，没有重启。「\(f)」延迟 \(d) ms，想让它当出口就点上面「设为当前出口」。", "ok") }
+                    else if d == 0 { self.say("已保存，不过「\(f)」现在连不上：检查地址、端口、密码，以及服务器防火墙有没有放行。", "bad") }
+                    else { self.say("已保存。代理现在没在运行，下次启动自动用上。", "ok") }
+                } else { self.startNew(); self.say("已删除。", "ok") }
+            }
+        }
+    }
+
+    func test() {
+        guard !busy, let i = editing, let name = nodes[i]["name"] else { return }
+        busy = true
+        say("正在测「\(name)」…", "dim")
+        DispatchQueue.global(qos: .userInitiated).async {
+            let d = MihomoApi.nodeDelay(name)
+            DispatchQueue.main.async {
+                self.busy = false
+                if d >= 0 { self.delays[name] = d }
+                if d > 0 { self.say("「\(name)」延迟 \(d) ms。", "ok") }
+                else if d == 0 { self.say("「\(name)」连不上：检查地址、端口、密码，以及服务器防火墙；用了前置的话，先确认前置能用。", "bad") }
+                else { self.say("代理没在运行，没法测速。先在菜单栏里打开代理。", "bad") }
+            }
+        }
+    }
+
+    // 「全部节点」选中它，「默认出口」选「全部节点」（规则模式下大部分流量就走它了）
+    func use() {
+        guard !busy, let i = editing, let name = nodes[i]["name"] else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let err = MihomoApi.select("全部节点", name)
+            if err == nil { _ = MihomoApi.select("默认出口", "全部节点") }
+            DispatchQueue.main.async {
+                if let e = err { self.say("没切成：" + e + "（代理在运行吗？）", "bad") }
+                else { self.say("已切到「\(name)」：默认出口 → 全部节点 → \(name)。AI 规则仍走美国组。", "ok") }
+            }
+        }
+    }
+}
+
+private func toneColor(_ t: String) -> Color {
+    return t == "ok" ? Color(NSColor.systemGreen) : t == "warn" ? Color(NSColor.systemOrange) : t == "bad" ? Color(NSColor.systemRed) : .secondary
+}
+
+private func delayTone(_ d: Int) -> String { return d == 0 ? "bad" : d < 300 ? "ok" : d < 800 ? "warn" : "bad" }
+
+struct NodeWindow: View {
+    @StateObject var m: NodeModel
+    static func show() { KitWindow.show("node", "自建节点", NSSize(width: 900, height: 620)) { NodeWindow(m: { let m = NodeModel(); m.load(); return m }()) } }
+
+    private func bind(_ k: String) -> Binding<String> { return Binding(get: { m.form[k] ?? "" }, set: { m.form[k] = $0 }) }
+
+    private var stops: [String] {
+        var s = ["本机"]
+        if let d = m.form["dialer"], !d.isEmpty { s.append(d) }
+        s.append(ready ? "从 " + (m.form["server"] ?? "") + " 出去" : "填上地址和端口")
+        return s
+    }
+    private var ready: Bool { return !(m.form["server"] ?? "").isEmpty && !(m.form["port"] ?? "").isEmpty }
+    private var small: String {
+        guard let i = m.editing, let n = m.nodes[i]["name"] else { return "新建节点" }
+        guard let d = m.delays[n] else { return "正在编辑" }
+        return "正在编辑 · " + (d > 0 ? "\(d) ms" : "连不上")
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            side.frame(width: 250).background(Color(NSColor.windowBackgroundColor))
+            Divider()
+            VStack(spacing: 0) {
+                ZStack(alignment: .topTrailing) {
+                    HeaderBox(small: small, title: (m.form["name"] ?? "").isEmpty ? "给它起个名字" : m.form["name"]!, stops: stops, live: ready)
+                    if m.editing != nil {
+                        HStack(spacing: 6) {
+                            headButton("测速", "bolt") { m.test() }
+                            headButton("设为当前出口", "checkmark") { m.use() }
+                            headButton("删除", "trash") { m.remove() }
+                        }.padding(16)
+                    }
+                }.frame(height: 104)
+                ScrollView { form.padding(20) }
+                Divider()
+                HStack(spacing: 14) {
+                    Text(m.status).font(.system(size: 12)).foregroundColor(toneColor(m.tone)).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                    if m.busy { ProgressView().controlSize(.small) }
+                    Button("保存并生效") { m.save() }.keyboardShortcut("s", modifiers: .command).buttonStyle(.borderedProminent).tint(Color(Brand.on)).controlSize(.large).disabled(m.busy)
+                }.padding(.horizontal, 20).padding(.vertical, 12)
+            }.background(Color(NSColor.controlBackgroundColor))
+        }
+    }
+
+    private func headButton(_ t: String, _ s: String, _ act: @escaping () -> Void) -> some View {
+        Button(action: act) {
+            Label(t, systemImage: s).font(.system(size: 12)).foregroundColor(.white).padding(.horizontal, 10).padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.18)))
+        }.buttonStyle(.plain).disabled(m.busy)
+    }
+
+    private var side: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("自建节点").font(.system(size: 17, weight: .semibold))
+                Spacer()
+                Button(action: { m.startNew() }) { Label("新建", systemImage: "plus") }
+            }.padding(.horizontal, 6)
+            if m.nodes.isEmpty {
+                Text("还没有自建节点。\n\n把自己的服务器、家宽 IP 或落地 IP 填在右边，保存后马上生效，不用重启，也不用输密码。")
+                    .font(.system(size: 12)).foregroundColor(.secondary).padding(6)
+            }
+            ScrollView {
+                VStack(spacing: 2) { ForEach(m.nodes.indices, id: \.self) { i in row(i) } }
+            }
+            Button(action: { ImportWindow.show() }) { Label("导入分享链接或订阅…", systemImage: "square.and.arrow.down").frame(maxWidth: .infinity) }
+        }.padding(12)
+    }
+
+    private func row(_ i: Int) -> some View {
+        let n = m.nodes[i], name = n["name"] ?? "", sel = m.editing == i
+        let type = NodeSchema.typeLabel(n["type"] ?? "").components(separatedBy: "（")[0]
+        let via = n["dialer"].map { $0.isEmpty ? "" : " · 经 " + $0 } ?? ""
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text(name).font(.system(size: 13, weight: .medium)).foregroundColor(sel ? Color(Brand.on) : .primary).lineLimit(1)
+                Spacer()
+                if let d = m.delays[name] { Text(d > 0 ? "\(d) ms" : "连不上").font(.system(size: 12)).foregroundColor(toneColor(delayTone(d))) }
+            }
+            Text(type + " · " + (n["server"] ?? "") + ":" + (n["port"] ?? "") + via).font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 8).fill(sel ? Color(NSColor.controlBackgroundColor) : Color.clear))
+        .contentShape(Rectangle())
+        .onTapGesture { if !m.busy { m.pick(i) } }
+        .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
+    }
+
+    private func labeled<V: View>(_ label: String, @ViewBuilder _ v: () -> V) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(label).font(.system(size: 11)).foregroundColor(.secondary)
+            v()
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func control(_ f: NodeField) -> some View {
+        switch f.kind {
+        case "secret": labeled(f.label) { SecretField(text: bind(f.key)) }
+        case "list":
+            labeled(f.label) {
+                Picker("", selection: Binding(get: { (m.form[f.key] ?? "").isEmpty ? f.items[0] : m.form[f.key]! }, set: { m.form[f.key] = $0 })) {
+                    ForEach(f.items, id: \.self) { Text($0.isEmpty ? "（不填）" : $0).tag($0) }
+                }.labelsHidden()
+            }
+        case "check":
+            Toggle(f.label, isOn: Binding(get: { m.form[f.key] == "true" }, set: { m.form[f.key] = $0 ? "true" : "" }))
+                .toggleStyle(.switch).tint(Color(Brand.on)).frame(maxWidth: .infinity, alignment: .leading)
+        default: labeled(f.label) { TextField(f.cue, text: bind(f.key)).textFieldStyle(.roundedBorder) }
+        }
+    }
+
+    private var form: some View {
+        let all = NodeSchema.shown(m.form["type"] ?? "ss")
+        let inputs = all.filter { $0.kind != "check" }, checks = all.filter { $0.kind == "check" }
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 18) {
+                labeled("名称") { TextField("比如：香港家宽", text: bind("name")).textFieldStyle(.roundedBorder) }
+                labeled("类型") {
+                    Picker("", selection: Binding(get: { m.form["type"] ?? "ss" }, set: { m.form["type"] = $0 })) {
+                        ForEach(NodeSchema.types.map { $0.key }, id: \.self) { Text(NodeSchema.typeLabel($0)).tag($0) }
+                    }.labelsHidden()
+                }
+            }
+            HStack(alignment: .top, spacing: 18) {
+                labeled("地址（IP 或域名）") { TextField("198.51.100.9", text: bind("server")).textFieldStyle(.roundedBorder) }
+                labeled("端口") { TextField("443", text: bind("port")).textFieldStyle(.roundedBorder) }
+            }
+            ForEach(Array(stride(from: 0, to: inputs.count, by: 2)), id: \.self) { i in
+                HStack(alignment: .top, spacing: 18) {
+                    control(inputs[i])
+                    if i + 1 < inputs.count { control(inputs[i + 1]) } else { Color.clear.frame(maxWidth: .infinity, maxHeight: 1) }
+                }
+            }
+            if !checks.isEmpty { HStack(spacing: 18) { ForEach(checks, id: \.key) { control($0) } } }
+            labeled("前置（先经过谁）") {
+                Picker("", selection: bind("dialer")) {
+                    Text("不用前置，直接连这台").tag("")
+                    ForEach(m.dialers, id: \.self) { Text($0).tag($0) }
+                }.labelsHidden()
+            }
+            Text("想让流量先走某个节点、再从这台出去时选。家宽落地一般选同地区的分组；普通服务器不用选。")
+                .font(.system(size: 11)).foregroundColor(.secondary)
+        }
+    }
+}
+
+struct SecretField: View {
+    @Binding var text: String
+    @State private var reveal = false
+    var body: some View {
+        HStack(spacing: 6) {
+            Group { if reveal { TextField("", text: $text) } else { SecureField("", text: $text) } }.textFieldStyle(.roundedBorder)
+            Button(reveal ? "隐藏" : "显示") { reveal.toggle() }.buttonStyle(.link).font(.system(size: 11))
+        }
+    }
+}
+
+// ═══════════════════════════ 导入窗口 ═══════════════════════════
+final class ImportModel: ObservableObject {
+    @Published var text = ""
+    @Published var busy = false
+    @Published var result: [(tone: String, text: String)] = []
+
+    init() {
+        let clip = NSPasteboard.general.string(forType: .string) ?? ""
+        if clip.count < 200_000 && ImportModel.looksRight(clip) { text = clip }
+    }
+
+    static func looksRight(_ s: String) -> Bool { return s.contains("://") || s.range(of: "(?m)^proxies\\s*:", options: .regularExpression) != nil }
+
+    // 粘贴时大致数一数；真正的识别在 import-lib.js
+    var found: String {
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "一行一条，可以多条混在一起。" }
+        var subs = 0, links = 0
+        for w in text.components(separatedBy: .whitespacesAndNewlines) {
+            let l = w.lowercased()
+            if l.hasPrefix("http://") || l.hasPrefix("https://") || l.hasPrefix("clash://") { subs += 1 }
+            else if l.range(of: "^[a-z][a-z0-9+.-]*://", options: .regularExpression) != nil { links += 1 }
+        }
+        var parts: [String] = []
+        if subs > 0 { parts.append("\(subs) 个订阅") }
+        if links > 0 { parts.append("\(links) 条分享链接") }
+        if parts.isEmpty { parts.append(ImportModel.looksRight(text) ? "Clash 节点配置" : "一段内容，导入时再识别") }
+        return "看到 " + parts.joined(separator: "、")
+    }
+
+    func run() {
+        guard !busy, let data = text.data(using: .utf8) else { return }
+        busy = true
+        result = []
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = KitScript.withFile(data) { Shell.run("/bin/bash", [Config.scriptsDir + "/import.sh", "--file", $0, "--yes", "--no-pause"]) }
+            var lines = KitScript.lines(r)
+            if lines.isEmpty { lines = [("bad", KitScript.failure(r))] }
+            DispatchQueue.main.async { self.busy = false; self.result = lines }
+        }
+    }
+}
+
+struct ImportWindow: View {
+    @StateObject var m: ImportModel
+    static func show() { KitWindow.show("import", "导入订阅 / 节点", NSSize(width: 640, height: 480)) { ImportWindow(m: ImportModel()) } }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HeaderBox(small: "订阅链接、分享链接、base64、Clash 节点配置，混在一起也行", title: "把链接粘贴到这里", stops: [], live: true).frame(height: 66)
+            VStack(alignment: .leading, spacing: 12) {
+                if m.result.isEmpty {
+                    TextEditor(text: $m.text).font(.system(size: 12, design: .monospaced))
+                        .padding(6)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Color(NSColor.textBackgroundColor)))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(NSColor.separatorColor)))
+                        .disabled(m.busy)
+                    Text(m.busy ? "正在识别、校验并让内核加载…" : m.found).font(.system(size: 12)).foregroundColor(.secondary)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(m.result.indices, id: \.self) { i in
+                                Label(m.result[i].text, systemImage: m.result[i].tone == "ok" ? "checkmark.circle" : m.result[i].tone == "warn" ? "exclamationmark.triangle" : "xmark.octagon")
+                                    .font(.system(size: 12)).foregroundColor(m.result[i].tone == "ok" ? .primary : toneColor(m.result[i].tone))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                }
+                HStack {
+                    if m.result.isEmpty {
+                        Button("从剪贴板粘贴") { m.text = NSPasteboard.general.string(forType: .string) ?? m.text }.disabled(m.busy)
+                        Spacer()
+                        if m.busy { ProgressView().controlSize(.small) }
+                        Button("取消") { KitWindow.close("import") }.disabled(m.busy)
+                        Button("导入") { m.run() }.keyboardShortcut(.return, modifiers: .command).buttonStyle(.borderedProminent).tint(Color(Brand.on))
+                            .disabled(m.busy || m.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    } else {
+                        Button("再导入一次") { m.result = [] }
+                        Spacer()
+                        Button("完成") { KitWindow.close("import") }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).tint(Color(Brand.on))
+                    }
+                }.controlSize(.large)
+            }.padding(20)
+        }
     }
 }
 
@@ -726,7 +1388,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     let menu = NSMenu()
     let header = HeaderView()
-    var startItem = NSMenuItem(), stopItem = NSMenuItem(), restartItem = NSMenuItem()
+    let modeView = ModeView()
+    var modeItem = NSMenuItem(), moreItem = NSMenuItem(), restartItem = NSMenuItem()
     var panelItem = NSMenuItem(), reportItem = NSMenuItem(), quitItem = NSMenuItem()
     var subItem = NSMenuItem()
     var nodesLabel = NSMenuItem(), testAllItem = NSMenuItem(), nodesSep = NSMenuItem.separator()
@@ -745,6 +1408,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var stable = ServiceState.unknown   // 最近一次稳定态（运行/停止），用于判断是否发通知
     var busy = false
     var busyText = ""
+    var exitInfo = MihomoApi.Exit()
     var exitName: String?
     var exitAt = Date.distantPast
     var fetching = false
@@ -774,27 +1438,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func buildMenu() {
         let headerItem = NSMenuItem()
         headerItem.view = header
-        startItem = item("启动代理", nil, #selector(doStart))
-        stopItem = item("停止代理", "完全直连", #selector(doStop))
-        restartItem = item("重启代理", nil, #selector(doRestart))
-        panelItem = item("打开面板", "⌥ 点击图标", #selector(openPanel))
-        reportItem = item("详细状态报告", nil, #selector(openReport))
-        quitItem = item("退出菜单栏图标", "内核不受影响", #selector(quit))
+        header.onToggle = { [weak self] in self?.toggleService() }
+        modeItem.view = modeView
+        modeView.onPick = { [weak self] m in self?.setMode(m) }
+        panelItem = item("打开面板", "⌥ 点击图标", #selector(openPanel), "macwindow")
+        importItem = item("导入订阅 / 节点…", nil, #selector(openImport), "square.and.arrow.down")
+        customItem = item("自建节点…", nil, #selector(openCustomNodes), "server.rack")
+        restartItem = item("重启代理", nil, #selector(doRestart), "arrow.clockwise")
+        updatePanelItem = item("更新面板", "zashboard 最新版", #selector(openUpdatePanel), "arrow.up.circle")
+        reportItem = item("详细状态报告", nil, #selector(openReport), "doc.text")
+        quitItem = item("退出菜单栏图标", "内核不受影响", #selector(quit), "power")
+        moreItem = NSMenuItem(title: "更多", action: nil, keyEquivalent: "")
+        moreItem.image = Icons.symbol("ellipsis.circle")
+        let more = NSMenu()
+        more.autoenablesItems = false
+        for it in [restartItem, updatePanelItem, reportItem] { more.addItem(it) }
+        moreItem.submenu = more
         subItem = NSMenuItem(title: "订阅", action: nil, keyEquivalent: "")
+        subItem.image = Icons.symbol("cloud")
         subItem.submenu = NSMenu()
         subItem.submenu?.autoenablesItems = false
         nodesLabel = NSMenuItem(title: "节点", action: nil, keyEquivalent: "")
         nodesLabel.isEnabled = false
-        testAllItem = item("全部测速", nil, #selector(testAll))
-        importItem = item("导入订阅 / 节点…", "链接、订阅都行", #selector(openImport))
-        customItem = item("自建节点…", "自己的 IP / 落地", #selector(openCustomNodes))
-        updatePanelItem = item("更新面板", "拉取 zashboard 最新版", #selector(openUpdatePanel))
+        testAllItem = item("全部测速", nil, #selector(testAll), "bolt")
 
         menu.autoenablesItems = false
         menu.delegate = self
-        let items: [NSMenuItem] = [headerItem, NSMenuItem.separator(), nodesLabel, testAllItem, nodesSep,
-                                   startItem, stopItem, restartItem,
-                                   NSMenuItem.separator(), subItem, importItem, customItem, panelItem, updatePanelItem, reportItem,
+        let items: [NSMenuItem] = [headerItem, modeItem, nodesLabel, testAllItem, nodesSep, subItem,
+                                   panelItem, importItem, customItem, moreItem,
                                    NSMenuItem.separator(), quitItem]
         for it in items { menu.addItem(it) }
         rebuildGroupItems()
@@ -913,13 +1584,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc func openImport() { runInTerminal(Config.importCommand) }
-    @objc func openCustomNodes() { runInTerminal(Config.customNodeCommand) }
+    // 先开原生窗口；脚本缺了（只升级了一半）就退回终端版
+    @objc func openImport() {
+        if FileManager.default.fileExists(atPath: Config.scriptsDir + "/import.sh") { ImportWindow.show() }
+        else { runInTerminal(Config.importCommand) }
+    }
+    @objc func openCustomNodes() {
+        if FileManager.default.fileExists(atPath: Config.scriptsDir + "/custom-node.sh") { NodeWindow.show() }
+        else { runInTerminal(Config.customNodeCommand) }
+    }
     @objc func openUpdatePanel() { runInTerminal(Config.updatePanelCommand) }
 
-    func item(_ title: String, _ hint: String?, _ action: Selector?) -> NSMenuItem {
+    func item(_ title: String, _ hint: String?, _ action: Selector?, _ symbol: String? = nil) -> NSMenuItem {
         let it = NSMenuItem(title: title, action: action, keyEquivalent: "")
         it.target = self
+        if let s = symbol { it.image = Icons.symbol(s) }
         setHint(it, title, hint)
         return it
     }
@@ -929,7 +1608,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         it.attributedTitle = nil
         if let h = hint {
             let p = NSMutableParagraphStyle()
-            p.tabStops = [NSTextTab(textAlignment: .right, location: Layout.hintTab)]
+            p.tabStops = [NSTextTab(textAlignment: .right, location: it.image == nil ? Layout.hintTab : Layout.hintTabWithIcon)]
             let s = NSMutableAttributedString(string: title, attributes: [
                 .font: NSFont.menuFont(ofSize: 0), .paragraphStyle: p])
             s.append(NSAttributedString(string: "\t" + h, attributes: [
@@ -1030,7 +1709,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if stable != .unknown && stable != state { notifyStable(state) }
             stable = state
         }
-        if state != .running { exitName = nil; subs = []; proxies = nil }
+        if state != .running { exitName = nil; exitInfo = MihomoApi.Exit(); subs = []; proxies = nil }
         exitAt = Date.distantPast   // 状态一变就尽快刷新出口
         updateUi()
     }
@@ -1043,28 +1722,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func updateUi() {
         let running = state == .running
         let starting = state == .starting
+        var small: String
         var title: String
-        var dot = Dot.muted
+        var pending = false
 
         if busy {
+            small = "请稍候"
             title = busyText
-            dot = .pending
+            pending = true
         } else {
             switch state {
-            case .running: title = "运行中"; dot = .accent
-            case .stopped: title = "已停止（直连）"
-            case .starting: title = "启动中…"; dot = .pending
-            case .stopping: title = "停止中…"; dot = .pending
-            case .missing: title = "未安装（先运行 install.command）"; dot = .pending
-            case .unknown: title = "状态未知"
+            case .running: small = "运行中"; title = exitName ?? "正在读取出口"
+            case .stopped: small = "代理没在运行"; title = "直连"
+            case .starting: small = "请稍候"; title = "启动中…"; pending = true
+            case .stopping: small = "请稍候"; title = "停止中…"; pending = true
+            case .missing: small = "先运行 install.command"; title = "还没安装"; pending = true
+            case .unknown: small = "读不到服务状态"; title = "状态未知"
             }
         }
 
-        header.set(title, hint: running && !busy ? exitName : nil, dot: dot)
-        let installed = state != .missing
-        startItem.isEnabled = installed && !busy && !running && !starting
-        stopItem.isEnabled = installed && !busy && (running || starting)
-        restartItem.isEnabled = installed && !busy && running
+        let live = running && !busy
+        header.set(small: small, title: title, stops: routeStops(live), live: live, pending: pending)
+        header.toggle = state == .missing ? nil : (running || starting)
+        header.enabled = !busy
+        modeItem.isHidden = !running
+        modeView.set(exitInfo.mode, enabled: live)
+        restartItem.isEnabled = state != .missing && !busy && running
 
         subItem.isHidden = !Subs.hasAny()
         rebuildSubMenu()
@@ -1073,9 +1756,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         rebuildGroupItems()
 
         statusItem.button?.image = running ? iconOn : iconOff
-        var tip = "mihomo · " + title
+        var tip = "mihomo · " + (live ? small : title)
         if running && !busy, let e = exitName, !e.isEmpty { tip += " · " + e }
         statusItem.button?.toolTip = tip
+    }
+
+    // 线路条的站名：本机 → 分组 → … → 出口（最后一站写延迟，出口名已经是大标题了）
+    func routeStops(_ live: Bool) -> [String] {
+        if !live { return ["本机", "不经过代理"] }
+        var groups = exitInfo.chain.dropLast().map { MihomoApi.friendly($0) ?? $0 }
+        if groups.count > 2 { groups = [groups[0], groups[groups.count - 1]] }
+        let d = exitInfo.name.flatMap { proxies?.delay($0) } ?? -1
+        return ["本机"] + groups + [d > 0 ? "\(d) ms" : d == 0 ? "超时" : "出口"]
     }
 
     // ── 出口节点 ──────────────────────────────────────────
@@ -1085,9 +1777,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         exitAt = Date()
         let wantSubs = Subs.hasAny()
         DispatchQueue.global(qos: .utility).async {
-            var name: String?
+            var found = MihomoApi.Exit()
             var ok = true
-            do { name = try MihomoApi.resolveExit() } catch { ok = false }
+            do { found = try MihomoApi.resolveExit() } catch { ok = false }
             let snap = ok ? (try? MihomoApi.snapshot()) : nil
             let fresh = ok && wantSubs ? Subs.fetch() : []
             DispatchQueue.main.async {
@@ -1099,9 +1791,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if self.state != .running { return }
                 self.subs = fresh
                 if let sn = snap { self.proxies = sn }
-                var hint = MihomoApi.friendly(name)
-                if let n = name, let d = self.proxies?.delay(n), d > 0, let h = hint { hint = h + " · \(d) ms" }
-                self.exitName = hint
+                self.exitInfo = found
+                self.exitName = MihomoApi.friendly(found.name)
                 self.updateUi()
             }
         }
@@ -1125,6 +1816,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuDidClose(_ m: NSMenu) {
         statusItem.menu = nil   // 不常驻，下次点击仍走 onClick（才能识别 ⌥）
+    }
+
+    // 开关：先收起菜单再启停（没有免密授权时会弹系统密码框，菜单开着会挡住）
+    func toggleService() {
+        menu.cancelTracking()
+        if state == .running || state == .starting { doStop() } else { doStart() }
+    }
+
+    // 代理模式：proxy-mode.sh 调内核接口立即生效并写回 config.yaml，不需要管理员
+    func setMode(_ m: String) {
+        if busy || state != .running || m == exitInfo.mode { return }
+        exitInfo.mode = m
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = Shell.run("/bin/bash", [Config.scriptsDir + "/proxy-mode.sh", m, "--no-pause"])
+            DispatchQueue.main.async {
+                if r.status != 0 { Notifier.shared.post("模式没有切换", KitScript.failure(r)) }
+                self.exitAt = Date.distantPast
+                self.refreshExit()
+            }
+        }
     }
 
     // ── 菜单动作 ──────────────────────────────────────────
@@ -1157,7 +1868,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     Log.write(e)
                     Notifier.shared.post("操作未完成", e)
                 }
-                if now != .running { self.exitName = nil; self.proxies = nil }
+                if now != .running { self.exitName = nil; self.exitInfo = MihomoApi.Exit(); self.proxies = nil }
                 self.exitAt = Date.distantPast
                 self.updateUi()
                 self.poll()

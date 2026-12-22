@@ -58,3 +58,18 @@ jobs:
         with:
           name: ui-panel
           path: shots
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: prepare（内核用来校验配置）
+        run: bash macos/scripts/prepare.sh --no-pause; bash .github/ci/fill-dummy-private.sh
+      - name: 菜单栏、自建节点窗口、导入窗口
+        run: bash .github/ci/menubar-shots.sh shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-macos
+          path: shots
