@@ -21,13 +21,19 @@ function add(el, kids) {
 }
 
 const KEY = 'mihomo-kit/token';
+// 有的浏览器设置不让网页存东西：那就只记在这次打开里
+let inMemory = '';
+export const token = {
+  get() { try { return localStorage.getItem(KEY) || inMemory; } catch { return inMemory; } },
+  set(t) { inMemory = t; try { localStorage.setItem(KEY, t); } catch { /* 只留在内存里 */ } },
+};
 // 从托盘或 kit 命令打开时，地址里带着一张用一次就作废的票据，换成钥匙后立刻从地址栏抹掉
 export async function signIn() {
   const m = location.hash.match(/^#t=([0-9a-f]+)$/);
   if (!m) return;
   history.replaceState(null, '', '#/');
   const r = await fetch('/api/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ticket: m[1] }) });
-  if (r.ok) localStorage.setItem(KEY, (await r.json()).token);
+  if (r.ok) token.set((await r.json()).token);
 }
 
 export class ApiError extends Error { constructor(code, msg) { super(msg); this.code = code; } }
@@ -36,7 +42,7 @@ export async function api(method, path, body) {
   try {
     r = await fetch(path, {
       method,
-      headers: { 'X-Kit-Client': 'page', Authorization: 'Bearer ' + (localStorage.getItem(KEY) || ''), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      headers: { 'X-Kit-Client': 'page', Authorization: 'Bearer ' + token.get(), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch { throw new ApiError('offline', '连不上助手，它可能正在重启'); }
