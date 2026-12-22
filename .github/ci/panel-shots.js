@@ -29,7 +29,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
             fs.writeFileSync(path.join(out, `panel-${name}-${scheme}.png`), Buffer.from(r.data, 'base64'));
             if (scheme === 'light') fs.writeFileSync(path.join(out, `panel-${name}.html`), String(await js('document.documentElement.outerHTML')));
         }
-        console.log(scheme, await js('document.documentElement.dataset.theme + " " + location.href.replace(/secret=[^&#]*/, "secret=…")'));
+        // 主题真的生效了：zashboard 用的是我们的主题名，主色也读得到；页面不横向溢出
+        const got = await js(`(() => { const r = document.querySelector('[data-theme]'); const c = getComputedStyle(r);
+            return [r.dataset.theme, c.getPropertyValue('--color-primary').trim(), document.title, document.documentElement.scrollWidth - innerWidth, document.body.innerText.includes('默认出口')].join(' | '); })()`);
+        const ok = got && got.startsWith(scheme === 'dark' ? 'mihomo-kit-dark |' : 'mihomo-kit |') && got.endsWith('| true');
+        console.log(`::${ok ? 'notice' : 'error'}::面板 ${scheme}：${got}`);
+        if (!ok) process.exit(1);
     }
     process.exit(0);
 })().catch(e => { console.error(e); process.exit(1); });
