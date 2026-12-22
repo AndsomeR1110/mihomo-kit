@@ -76,7 +76,7 @@ snap(d.header, "mac-header-stopped", dark: false)
 
 // 填表 → 保存：和点「保存并生效」走同一条路（custom-node.sh --json-file）
 let m = NodeModel()
-m.form = ["type": "socks5", "name": "窗口测试", "server": "192.0.2.77", "port": "1080", "username": "u", "uuid": "不该写进去"]
+m.form = ["type": "socks5", "name": "窗口测试", "server": "192.0.2.77", "port": "1080", "username": "u", "password": "p", "uuid": "不该写进去"]
 m.save()
 let until = Date().addingTimeInterval(60)
 while m.busy && Date() < until { spin(0.2) }
@@ -86,7 +86,7 @@ check(saved.first?["name"] == "窗口测试" && saved.first?["uuid"] == nil, "sa
 m.form["port"] = "99999"
 m.save()
 while m.busy && Date() < until { spin(0.2) }
-check(m.tone == "bad" && m.status.contains("端口"), "bad port refused: " + m.status)
+check(m.tone == "bad" && m.status.contains("端口") && !m.status.contains("(-"), "bad port refused: " + m.status)
 let im2 = ImportModel()
 im2.text = "trojan://pw@192.0.2.2:443?sni=b.example.com#US-01"
 im2.run()

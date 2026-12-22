@@ -61,7 +61,7 @@ apply_nodes() {
     out="$TMP/config.yaml"
     if ! report="$(osascript -l JavaScript "$JS" custom-save "$ROOT" "$in" "$out" 2>"$TMP/err")"; then
         restore
-        APPLY_MSG="$(sed -E 's/^.*Error: //' "$TMP/err")"
+        APPLY_MSG="$(sed -E 's/^.*Error: //; s/ \(-[0-9]+\)$//' "$TMP/err")"
         return 1
     fi
     replace_config_file "$out" || { restore; APPLY_MSG='写不进 config/config.yaml，已退回'; return 1; }

@@ -4,7 +4,7 @@ name: UI shots
 
 on:
   pull_request:
-    paths: ['tray/**', 'scripts/kit-ui.ps1', 'scripts/custom-node.ps1', 'scripts/import-subscription.ps1', 'scripts/panel-branding.ps1', 'macos/menubar/**', 'panel-icon*', '.github/ci/*shots*', '.github/ci/TrayPreview.cs', '.github/workflows/ui-shots.yml']
+    paths: ['tray/**', 'scripts/kit-ui.ps1', 'scripts/custom-node.ps1', 'scripts/import-subscription.ps1', 'scripts/panel-branding.ps1', 'macos/menubar/**', 'panel-icon*', '.github/ci/*shots*', '.github/ci/TrayPreview.cs', '.github/ci/MenuPreview.swift', '.github/workflows/ui-shots.yml']
   workflow_dispatch:
 
 permissions:

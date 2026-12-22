@@ -66,6 +66,64 @@ try {
     if ($imp -notmatch '内核已热加载新配置') { Fail 'import did not reload' }
     if (@((Invoke-Api '/providers/proxies/links').proxies | ForEach-Object { $_.name }) -notcontains 'US-hot') { Fail 'import not loaded' }
     if ($core.HasExited) { Fail 'kernel exited during import' }
+
+    # 5. 真的打开窗口、用鼠标点主按钮：保存、导入都走通（界面和脚本之间的回调没有断）
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using System.Text;
+public static class Clicker {
+    struct RECT { public int L, T, R, B; }
+    delegate bool Cb(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Cb cb, IntPtr l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int t, uint f);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern void mouse_event(uint f, int x, int y, uint d, IntPtr e);
+    // 右下角的主按钮：离右边 70、离下边 45（96 DPI）
+    public static bool ClickPrimary(string title) {
+        IntPtr hit = IntPtr.Zero;
+        EnumWindows(delegate(IntPtr h, IntPtr l) {
+            StringBuilder s = new StringBuilder(256); GetWindowText(h, s, 256);
+            if (IsWindowVisible(h) && s.ToString() == title) { hit = h; return false; }
+            return true; }, IntPtr.Zero);
+        if (hit == IntPtr.Zero) return false;
+        SetWindowPos(hit, (IntPtr)(-1), 10, 10, 0, 0, 0x0041);
+        SetForegroundWindow(hit);
+        System.Threading.Thread.Sleep(1200);
+        RECT r; GetWindowRect(hit, out r);
+        SetCursorPos(r.R - 78, r.B - 45);
+        System.Threading.Thread.Sleep(200);
+        mouse_event(2, 0, 0, 0, IntPtr.Zero); mouse_event(4, 0, 0, 0, IntPtr.Zero);
+        return true;
+    }
+}
+'@
+    function Invoke-WindowClick([string]$Cmd, [string]$Title, [scriptblock]$Done, [string]$What) {
+        $w = Start-Process -FilePath (Join-Path $repo $Cmd) -WorkingDirectory $repo -PassThru -WindowStyle Minimized
+        try {
+            $clicked = $false
+            for ($i = 0; $i -lt 60 -and -not $clicked; $i++) { Start-Sleep -Milliseconds 500; $clicked = [Clicker]::ClickPrimary($Title) }
+            if (-not $clicked) { Fail "$What：窗口没有出来" }
+            for ($i = 0; $i -lt 80; $i++) { if (& $Done) { Write-Host "::notice::$What 通过"; return }; Start-Sleep -Milliseconds 500 }
+            Write-Host "::error::$What 没有生效"
+            Fail $What
+        } finally { & taskkill.exe /T /F /PID $w.Id 2>&1 | Out-Null }
+    }
+    $hist = Join-Path $HistoryDir 'custom'
+    $count = @(Get-ChildItem $hist -Directory).Count
+    $script:stamp = (Get-Item (Join-Path $PrivDir 'custom-nodes.json')).LastWriteTimeUtc
+    Invoke-WindowClick 'custom-node.cmd' '自建节点' {
+        @(Get-ChildItem $hist -Directory).Count -gt $count -and (Get-Item (Join-Path $PrivDir 'custom-nodes.json')).LastWriteTimeUtc -gt $script:stamp
+    } '自建节点窗口点「保存并生效」'
+    if (@((Invoke-Api '/providers/proxies/custom').proxies).Count -ne 2) { Fail 'window save changed the node list' }
+    [System.Windows.Forms.Clipboard]::SetText('trojan://pw@192.0.2.61:443?sni=t.example.com#US-click')
+    Invoke-WindowClick 'import-subscription.cmd' '导入订阅 / 节点' {
+        try { @((Invoke-Api '/providers/proxies/links').proxies | ForEach-Object { $_.name }) -contains 'US-click' } catch { $false }
+    } '导入窗口点「导入」'
+    if ($core.HasExited) { Fail 'kernel exited after window actions' }
     Write-Host 'custom-node smoke passed' -ForegroundColor Green
 } finally {
     if (-not $core.HasExited) { Stop-Process -Id $core.Id -Force }
