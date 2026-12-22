@@ -1,4 +1,4 @@
-﻿// MihomoTray.cs — mihomo 托盘管家 v3
+// MihomoTray.cs — mihomo 托盘管家 v3
 // 单文件 C# WinForms 托盘程序，由 .NET Framework 4.x 自带 csc 编译（C# 5 语法，无外部依赖）。
 // 编译与部署见同目录 build.ps1 / README.md。本文件编码：UTF-8 with BOM。
 //
@@ -1923,8 +1923,12 @@ namespace MihomoTray
     sealed class Palette
     {
         public Color Back, Field, Hover, Text, TextDim, TextDisabled, Separator, Border, Accent, Fill, Muted, Good, Pending, Bad;
-        public Color HeadOn, HeadOff, Terminus; // 顶部色块：运行中 / 停止；终点站（出口）的琥珀色
+        public Color HeadOn, HeadOff, Terminus; // 顶部色块：运行中 / 停止；终点站（出口）
+        public Color HeadInk, OnFill;           // 压在 HeadOn、Fill 上面的字和线
         public bool IsDark;
+
+        // 图标的底、线、终点
+        public static readonly Color LogoOn = C(0x2E48F0), LogoInk = C(0xFFFFFF), LogoDot = C(0xFFC23D);
 
         static Color C(int rgb)
         {
@@ -1941,6 +1945,7 @@ namespace MihomoTray
             p.Accent = C(0x93A6FF);       p.Fill = C(0x3D56F5);         p.Muted = C(0x7A7F8A);
             p.Good = C(0x4CC38A);         p.Pending = C(0xF5B544);      p.Bad = C(0xFF7F75);
             p.HeadOn = C(0x2C45E8);       p.HeadOff = C(0x34363D);      p.Terminus = C(0xFFC23D);
+            p.HeadInk = C(0xFFFFFF);      p.OnFill = C(0xFFFFFF);
             return p;
         }
 
@@ -1953,6 +1958,7 @@ namespace MihomoTray
             p.Accent = C(0x2B45E6);       p.Fill = C(0x2E48F0);         p.Muted = C(0x8A8F9A);
             p.Good = C(0x117A57);         p.Pending = C(0xA96400);      p.Bad = C(0xC9372D);
             p.HeadOn = C(0x2E48F0);       p.HeadOff = C(0x5F646E);      p.Terminus = C(0xFFC23D);
+            p.HeadInk = C(0xFFFFFF);      p.OnFill = C(0xFFFFFF);
             return p;
         }
 
@@ -2061,10 +2067,10 @@ namespace MihomoTray
             g.SmoothingMode = SmoothingMode.AntiAlias;
             float k = b.Width / 512f;
             using (GraphicsPath tile = Round(new RectangleF(b.Left + 8 * k, b.Top + 8 * k, 496 * k, 496 * k), 112 * k))
-            using (SolidBrush bg = new SolidBrush(on ? Color.FromArgb(255, 0x2E, 0x48, 0xF0) : Color.FromArgb(255, 0x6F, 0x74, 0x7E)))
+            using (SolidBrush bg = new SolidBrush(on ? Palette.LogoOn : Color.FromArgb(255, 0x6F, 0x74, 0x7E)))
                 g.FillPath(bg, tile);
             using (GraphicsPath m = new GraphicsPath())
-            using (Pen pen = new Pen(Color.White, 60 * k))
+            using (Pen pen = new Pen(on ? Palette.LogoInk : Color.White, 60 * k))
             {
                 pen.StartCap = pen.EndCap = LineCap.Round;
                 pen.LineJoin = LineJoin.Round;
@@ -2077,13 +2083,13 @@ namespace MihomoTray
                 m.AddLine(x + 398 * k, y + 226 * k, x + 398 * k, y + (on ? 366 : 262) * k);
                 g.DrawPath(pen, m);
                 float r = 52 * k;
-                using (SolidBrush t = new SolidBrush(on ? Color.FromArgb(255, 0xFF, 0xC2, 0x3D) : Color.White))
+                using (SolidBrush t = new SolidBrush(on ? Palette.LogoDot : Color.White))
                     g.FillEllipse(t, x + 398 * k - r, y + 372 * k - r, r * 2, r * 2);
             }
             g.SmoothingMode = old;
         }
 
-        // 线路条：从左到右一条线，每站一个点，站名在线下面；最后一站是出口（琥珀色实心）。
+        // 线路条：从左到右一条线，每站一个点，站名在线下面；最后一站是出口（实心）。
         // live = false 时画成虚线、终点空心，表示没有接通。
         public static void Route(Graphics g, Rectangle box, string[] stops, Font font, Color line, Color text, Color textStrong,
                                  Color back, Color terminus, bool live, float scale)
@@ -2622,16 +2628,17 @@ namespace MihomoTray
         {
             Color back = r.Live ? pal.HeadOn : pal.HeadOff;
             using (SolidBrush b = new SolidBrush(back)) g.FillRectangle(b, rc);
-            Color soft = KitArt.Mix(Color.White, back, 0.80f), line = KitArt.Mix(Color.White, back, r.Live ? 0.92f : 0.55f);
+            Color ink = r.Live ? pal.HeadInk : Color.White;
+            Color soft = KitArt.Mix(ink, back, 0.80f), line = KitArt.Mix(ink, back, r.Live ? 0.92f : 0.55f);
             int x = rc.Left + S(16), right = rc.Right - S(16);
 
             if (r.Toggle != Toggle.None)
             {
                 Rectangle sw = HeaderSwitch(rc);
                 bool on = r.Toggle == Toggle.On;
-                if (isHot && r.Enabled) KitArt.FillRound(g, Rectangle.Inflate(sw, S(4), S(4)), S(16), KitArt.Mix(Color.White, back, 0.20f));
-                Color track = on ? (r.Enabled ? Color.White : soft) : KitArt.Mix(Color.White, back, 0.16f);
-                KitArt.Switch(g, sw, on, track, on ? back : soft, on ? Color.Empty : KitArt.Mix(Color.White, back, 0.55f));
+                if (isHot && r.Enabled) KitArt.FillRound(g, Rectangle.Inflate(sw, S(4), S(4)), S(16), KitArt.Mix(ink, back, 0.20f));
+                Color track = on ? (r.Enabled ? ink : soft) : KitArt.Mix(ink, back, 0.16f);
+                KitArt.Switch(g, sw, on, track, on ? back : soft, on ? Color.Empty : KitArt.Mix(ink, back, 0.55f));
                 right = sw.Left - S(12);
             }
 
@@ -2646,14 +2653,14 @@ namespace MihomoTray
             Rectangle tr = Rectangle.FromLTRB(x, rc.Top + S(31), right, rc.Top + S(57));
             if (r.Code != null)
             {
-                KitArt.Chip(g, r.Code, new Rectangle(x, tr.Top + (tr.Height - S(18)) / 2 + S(1), S(28), S(18)), smallBold, KitArt.Mix(Color.White, back, 0.22f), Color.White);
+                KitArt.Chip(g, r.Code, new Rectangle(x, tr.Top + (tr.Height - S(18)) / 2 + S(1), S(28), S(18)), smallBold, KitArt.Mix(ink, back, 0.22f), ink);
                 tx += S(36);
             }
-            TextRenderer.DrawText(g, r.Text, titleFont, Rectangle.FromLTRB(tx, tr.Top, right, tr.Bottom), Color.White, TF | TextFormatFlags.Left);
+            TextRenderer.DrawText(g, r.Text, titleFont, Rectangle.FromLTRB(tx, tr.Top, right, tr.Bottom), ink, TF | TextFormatFlags.Left);
 
             if (r.Stops != null)
                 KitArt.Route(g, Rectangle.FromLTRB(x, rc.Top + S(69), rc.Right - S(16), rc.Bottom - S(4)), r.Stops, smallFont,
-                             line, soft, Color.White, back, pal.Terminus, r.Live, scale);
+                             line, soft, ink, back, pal.Terminus, r.Live, scale);
         }
 
         void PaintLabel(Graphics g, int i, Rectangle rc)
@@ -2732,7 +2739,7 @@ namespace MihomoTray
                 Rectangle sw = new Rectangle(right - S(32), line.Top + (line.Height - S(18)) / 2, S(32), S(18));
                 bool on = r.Toggle == Toggle.On;
                 Color edge = r.Enabled ? pal.Muted : pal.TextDisabled, fill = r.Enabled ? pal.Fill : KitArt.Mix(pal.Fill, pal.Back, 0.35f);
-                KitArt.Switch(g, sw, on, on ? fill : pal.Back, on ? Color.White : edge, on ? Color.Empty : edge);
+                KitArt.Switch(g, sw, on, on ? fill : pal.Back, on ? pal.OnFill : edge, on ? Color.Empty : edge);
                 right = sw.Left - S(Gap);
             }
             if (r.Submenu != null)

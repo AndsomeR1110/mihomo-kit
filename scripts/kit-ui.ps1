@@ -21,8 +21,12 @@ namespace MihomoKit
     sealed class Palette
     {
         public Color Back, Field, Hover, Text, TextDim, TextDisabled, Separator, Border, Accent, Fill, Muted, Good, Pending, Bad;
-        public Color HeadOn, HeadOff, Terminus; // 顶部色块：运行中 / 停止；终点站（出口）的琥珀色
+        public Color HeadOn, HeadOff, Terminus; // 顶部色块：运行中 / 停止；终点站（出口）
+        public Color HeadInk, OnFill;           // 压在 HeadOn、Fill 上面的字和线
         public bool IsDark;
+
+        // 图标的底、线、终点
+        public static readonly Color LogoOn = C(0x2E48F0), LogoInk = C(0xFFFFFF), LogoDot = C(0xFFC23D);
 
         static Color C(int rgb)
         {
@@ -39,6 +43,7 @@ namespace MihomoKit
             p.Accent = C(0x93A6FF);       p.Fill = C(0x3D56F5);         p.Muted = C(0x7A7F8A);
             p.Good = C(0x4CC38A);         p.Pending = C(0xF5B544);      p.Bad = C(0xFF7F75);
             p.HeadOn = C(0x2C45E8);       p.HeadOff = C(0x34363D);      p.Terminus = C(0xFFC23D);
+            p.HeadInk = C(0xFFFFFF);      p.OnFill = C(0xFFFFFF);
             return p;
         }
 
@@ -51,6 +56,7 @@ namespace MihomoKit
             p.Accent = C(0x2B45E6);       p.Fill = C(0x2E48F0);         p.Muted = C(0x8A8F9A);
             p.Good = C(0x117A57);         p.Pending = C(0xA96400);      p.Bad = C(0xC9372D);
             p.HeadOn = C(0x2E48F0);       p.HeadOff = C(0x5F646E);      p.Terminus = C(0xFFC23D);
+            p.HeadInk = C(0xFFFFFF);      p.OnFill = C(0xFFFFFF);
             return p;
         }
 
@@ -159,10 +165,10 @@ namespace MihomoKit
             g.SmoothingMode = SmoothingMode.AntiAlias;
             float k = b.Width / 512f;
             using (GraphicsPath tile = Round(new RectangleF(b.Left + 8 * k, b.Top + 8 * k, 496 * k, 496 * k), 112 * k))
-            using (SolidBrush bg = new SolidBrush(on ? Color.FromArgb(255, 0x2E, 0x48, 0xF0) : Color.FromArgb(255, 0x6F, 0x74, 0x7E)))
+            using (SolidBrush bg = new SolidBrush(on ? Palette.LogoOn : Color.FromArgb(255, 0x6F, 0x74, 0x7E)))
                 g.FillPath(bg, tile);
             using (GraphicsPath m = new GraphicsPath())
-            using (Pen pen = new Pen(Color.White, 60 * k))
+            using (Pen pen = new Pen(on ? Palette.LogoInk : Color.White, 60 * k))
             {
                 pen.StartCap = pen.EndCap = LineCap.Round;
                 pen.LineJoin = LineJoin.Round;
@@ -175,13 +181,13 @@ namespace MihomoKit
                 m.AddLine(x + 398 * k, y + 226 * k, x + 398 * k, y + (on ? 366 : 262) * k);
                 g.DrawPath(pen, m);
                 float r = 52 * k;
-                using (SolidBrush t = new SolidBrush(on ? Color.FromArgb(255, 0xFF, 0xC2, 0x3D) : Color.White))
+                using (SolidBrush t = new SolidBrush(on ? Palette.LogoDot : Color.White))
                     g.FillEllipse(t, x + 398 * k - r, y + 372 * k - r, r * 2, r * 2);
             }
             g.SmoothingMode = old;
         }
 
-        // 线路条：从左到右一条线，每站一个点，站名在线下面；最后一站是出口（琥珀色实心）。
+        // 线路条：从左到右一条线，每站一个点，站名在线下面；最后一站是出口（实心）。
         // live = false 时画成虚线、终点空心，表示没有接通。
         public static void Route(Graphics g, Rectangle box, string[] stops, Font font, Color line, Color text, Color textStrong,
                                  Color back, Color terminus, bool live, float scale)
@@ -391,7 +397,7 @@ namespace MihomoKit
         protected override void OnTextChanged(EventArgs e) { base.OnTextChanged(e); Invalidate(); }
     }
 
-    // 按钮：primary 群青实心 / plain 描边 / head 放在顶部色块上
+    // 按钮：primary 主色实心 / plain 描边 / head 放在顶部色块上
     public sealed class KitButton : KitControl
     {
         readonly string kind, glyph;
@@ -430,12 +436,12 @@ namespace MihomoKit
                 Color c = !Enabled ? p.Muted : Hot ? KitArt.Mix(Color.Black, p.Fill, 0.14f) : p.Fill;
                 if (ring) { KitArt.FillRound(g, r, Ui.S(8), p.Accent); r.Inflate(-Ui.S(2), -Ui.S(2)); KitArt.FillRound(g, r, Ui.S(6), BackColor); r.Inflate(-Ui.S(1), -Ui.S(1)); }
                 KitArt.FillRound(g, r, Ui.S(7), c);
-                fg = Color.White;
+                fg = Enabled ? p.OnFill : Color.White;
             }
             else if (kind == "head")
             {
-                KitArt.FillRound(g, r, Ui.S(7), KitArt.Mix(Color.White, BackColor, Hot || ring ? 0.30f : 0.16f));
-                fg = Color.White;
+                fg = BackColor == p.HeadOn ? p.HeadInk : Color.White;
+                KitArt.FillRound(g, r, Ui.S(7), KitArt.Mix(fg, BackColor, Hot || ring ? 0.30f : 0.16f));
             }
             else
             {
@@ -542,7 +548,7 @@ namespace MihomoKit
             {
                 Rectangle sw = new Rectangle(0, r.Top + (r.Height - Ui.S(20)) / 2, Ui.S(36), Ui.S(20));
                 if (focus) KitArt.FillRound(g, Rectangle.Inflate(sw, Ui.S(3), Ui.S(3)), Ui.S(13), p.Hover);
-                KitArt.Switch(g, sw, on, on ? p.Fill : p.Back, on ? Color.White : p.Muted, on ? Color.Empty : p.Muted);
+                KitArt.Switch(g, sw, on, on ? p.Fill : p.Back, on ? p.OnFill : p.Muted, on ? Color.Empty : p.Muted);
                 TextRenderer.DrawText(g, label, Ui.Text, new Rectangle(sw.Right + Ui.S(10), r.Top, Width - sw.Right - Ui.S(10), r.Height), p.Text, Ui.One | TextFormatFlags.Left);
                 return;
             }
@@ -670,7 +676,7 @@ namespace MihomoKit
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
-            Color back = BackColor, soft = KitArt.Mix(Color.White, back, 0.80f);
+            Color back = BackColor, ink = live ? Ui.P.HeadInk : Color.White, soft = KitArt.Mix(ink, back, 0.80f);
             g.Clear(back);
             int x = Ui.S(24), right = Width - Ui.S(24);
             int textRight = right;
@@ -679,13 +685,13 @@ namespace MihomoKit
             int tx = x;
             if (code != null)
             {
-                KitArt.Chip(g, code, new Rectangle(x, Ui.S(38), Ui.S(28), Ui.S(18)), Ui.SmallBold, KitArt.Mix(Color.White, back, 0.22f), Color.White);
+                KitArt.Chip(g, code, new Rectangle(x, Ui.S(38), Ui.S(28), Ui.S(18)), Ui.SmallBold, KitArt.Mix(ink, back, 0.22f), ink);
                 tx += Ui.S(36);
             }
-            TextRenderer.DrawText(g, title, Ui.Title, Rectangle.FromLTRB(tx, Ui.S(33), textRight, Ui.S(60)), Color.White, Ui.One | TextFormatFlags.Left);
+            TextRenderer.DrawText(g, title, Ui.Title, Rectangle.FromLTRB(tx, Ui.S(33), textRight, Ui.S(60)), ink, Ui.One | TextFormatFlags.Left);
             if (stops != null)
                 KitArt.Route(g, Rectangle.FromLTRB(x, Ui.S(75), right, Height - Ui.S(6)), stops, Ui.Small,
-                    KitArt.Mix(Color.White, back, live ? 0.92f : 0.55f), soft, Color.White, back, Ui.P.Terminus, live, Ui.Scale);
+                    KitArt.Mix(ink, back, live ? 0.92f : 0.55f), soft, ink, back, Ui.P.Terminus, live, Ui.Scale);
         }
     }
 

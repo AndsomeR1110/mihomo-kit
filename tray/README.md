@@ -42,7 +42,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File D:\mihomo\tray\build.ps1 -Co
 - `ExitGroup`：出口显示从哪个策略组开始解析；留空 = 自动取 MATCH 规则指向的组
 - `PollMs`、`ExitRefreshSec`、`ServiceTimeoutSec`：轮询与超时
 - 尺寸：`PopupMenu` 顶部的 96dpi 基准常量
-- 配色、图标、线路条：`>>> kit-art >>>` 之间（主色群青 #2E48F0，终点琥珀 #FFC23D）。脚本窗口 `scripts\kit-ui.ps1` 里有一份一字不差的，改了一边要同步另一边
+- 配色、图标、线路条：`>>> kit-art >>>` 之间。颜色只改 `assets/palette.json`，再运行 `python3 assets/palette.py` 写进各处。脚本窗口 `scripts\kit-ui.ps1` 里有一份一字不差的，改了一边要同步另一边
 
 ## 回滚
 

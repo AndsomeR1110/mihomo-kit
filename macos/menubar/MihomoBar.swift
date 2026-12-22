@@ -683,7 +683,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
 }
 
 // ═══════════════════════════ 外观：「线路图」═══════════════════════════
-// 和 Windows 托盘（tray/MihomoTray.cs 的 KitArt）同一套：群青底、白线、琥珀色终点
+// 和 Windows 托盘（tray/MihomoTray.cs 的 KitArt）同一套；颜色来自 assets/palette.json
 extension NSColor {
     convenience init(rgb: Int) {
         self.init(srgbRed: CGFloat((rgb >> 16) & 255) / 255, green: CGFloat((rgb >> 8) & 255) / 255, blue: CGFloat(rgb & 255) / 255, alpha: 1)
@@ -692,10 +692,18 @@ extension NSColor {
 
 enum Brand {
     static let on = NSColor(rgb: 0x2E48F0)
+    static let ink = NSColor(rgb: 0xFFFFFF)          // 压在 on 上面的字和线
     static let off = NSColor(name: nil) { a in
         return NSColor(rgb: a.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 0x44474F : 0x5F646E)
     }
     static let terminus = NSColor(rgb: 0xFFC23D)
+    static let fill = dynamic(light: 0x2E48F0, dark: 0x3D56F5)     // 按钮、开关
+    static let onFill = dynamic(light: 0xFFFFFF, dark: 0xFFFFFF)
+    static let accent = dynamic(light: 0x2B45E6, dark: 0x93A6FF)   // 强调文字
+
+    private static func dynamic(light: Int, dark: Int) -> NSColor {
+        return NSColor(name: nil) { a in NSColor(rgb: a.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light) }
+    }
 }
 
 enum Icons {
@@ -787,17 +795,18 @@ final class HeaderView: NSView {
         let back = live ? Brand.on : Brand.off
         back.setFill()
         NSBezierPath(roundedRect: b, xRadius: card ? 9 : 0, yRadius: card ? 9 : 0).fill()
-        let soft = NSColor.white.withAlphaComponent(0.8), left = b.minX + 16
+        let ink = live ? Brand.ink : NSColor.white
+        let soft = ink.withAlphaComponent(0.8), left = b.minX + 16
         var right = b.maxX - 16
 
         if let on = toggle {
             let r = switchRect
             right = r.minX - 12
-            if hot { NSColor.white.withAlphaComponent(0.22).setFill(); NSBezierPath(roundedRect: r.insetBy(dx: -4, dy: -4), xRadius: 16, yRadius: 16).fill() }
-            NSColor.white.withAlphaComponent(on ? (enabled ? 1 : 0.6) : 0.18).setFill()
+            if hot { ink.withAlphaComponent(0.22).setFill(); NSBezierPath(roundedRect: r.insetBy(dx: -4, dy: -4), xRadius: 16, yRadius: 16).fill() }
+            ink.withAlphaComponent(on ? (enabled ? 1 : 0.6) : 0.18).setFill()
             NSBezierPath(roundedRect: r, xRadius: r.height / 2, yRadius: r.height / 2).fill()
             if !on {
-                NSColor.white.withAlphaComponent(0.55).setStroke()
+                ink.withAlphaComponent(0.55).setStroke()
                 let o = NSBezierPath(roundedRect: r.insetBy(dx: 0.75, dy: 0.75), xRadius: r.height / 2, yRadius: r.height / 2)
                 o.lineWidth = 1.5
                 o.stroke()
@@ -814,15 +823,16 @@ final class HeaderView: NSView {
             sx += 12
         }
         text(small, .systemFont(ofSize: 11), soft, NSRect(x: sx, y: b.minY + 12, width: right - sx, height: 16))
-        text(title, .systemFont(ofSize: 18, weight: .semibold), .white, NSRect(x: left, y: b.minY + 28, width: right - left, height: 26))
+        text(title, .systemFont(ofSize: 18, weight: .semibold), ink, NSRect(x: left, y: b.minY + 28, width: right - left, height: 26))
         if stops.count >= 2 { route(NSRect(x: left, y: b.minY + 66, width: b.width - 32, height: 34)) }
     }
 
-    // 线路条：一条线，每站一个点，站名在线下面；最后一站是出口（琥珀色实心）。没接通时画虚线、终点空心
+    // 线路条：一条线，每站一个点，站名在线下面；最后一站是出口（实心）。没接通时画虚线、终点空心
     private func route(_ r: NSRect) {
         let n = stops.count, rr: CGFloat = 4, end: CGFloat = 5.5, y = r.minY + end + 1
         let x0 = r.minX + rr, x1 = r.maxX - end, step = (x1 - x0) / CGFloat(n - 1)
-        let line = NSColor.white.withAlphaComponent(live ? 0.92 : 0.55), back = live ? Brand.on : Brand.off
+        let ink = live ? Brand.ink : NSColor.white
+        let line = ink.withAlphaComponent(live ? 0.92 : 0.55), back = live ? Brand.on : Brand.off
         let l = NSBezierPath()
         l.lineWidth = 2.5
         if !live { l.setLineDash([4, 4], count: 2, phase: 0) }
@@ -844,7 +854,7 @@ final class HeaderView: NSView {
             }
             let w = n == 2 ? step * 0.5 : i == 0 || last ? step * 0.62 : step * 0.94
             let lr = NSRect(x: i == 0 ? r.minX : last ? r.maxX - w : x - w / 2, y: y + end + 4, width: w, height: 16)
-            text(stops[i], .systemFont(ofSize: 11, weight: last ? .medium : .regular), last ? .white : NSColor.white.withAlphaComponent(0.8), lr,
+            text(stops[i], .systemFont(ofSize: 11, weight: last ? .medium : .regular), last ? ink : ink.withAlphaComponent(0.8), lr,
                  i == 0 ? .left : last ? .right : .center)
         }
     }
@@ -1182,6 +1192,7 @@ struct NodeWindow: View {
         s.append(ready ? "从 " + (m.form["server"] ?? "") + " 出去" : "填上地址和端口")
         return s
     }
+    private var headInk: NSColor { return ready ? Brand.ink : .white }
     private var ready: Bool { return !(m.form["server"] ?? "").isEmpty && !(m.form["port"] ?? "").isEmpty }
     private var small: String {
         guard let i = m.editing, let n = m.nodes[i]["name"] else { return "新建节点" }
@@ -1218,15 +1229,15 @@ struct NodeWindow: View {
             Text(m.status).font(.system(size: 12)).foregroundColor(toneColor(m.tone))
                 .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
             if m.busy { ProgressView().controlSize(.small) }
-            Button("保存并生效") { m.save() }.keyboardShortcut("s", modifiers: .command)
-                .buttonStyle(.borderedProminent).tint(Color(Brand.on)).controlSize(.large).disabled(m.busy)
+            Button(action: { m.save() }) { Text("保存并生效").foregroundColor(Color(Brand.onFill)) }.keyboardShortcut("s", modifiers: .command)
+                .buttonStyle(.borderedProminent).tint(Color(Brand.fill)).controlSize(.large).disabled(m.busy)
         }.padding(.horizontal, 20).padding(.vertical, 12)
     }
 
     private func headButton(_ t: String, _ s: String, _ act: @escaping () -> Void) -> some View {
         Button(action: act) {
-            Label(t, systemImage: s).font(.system(size: 12)).foregroundColor(.white).padding(.horizontal, 10).padding(.vertical, 5)
-                .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.18)))
+            Label(t, systemImage: s).font(.system(size: 12)).foregroundColor(Color(headInk)).padding(.horizontal, 10).padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 7).fill(Color(headInk).opacity(0.18)))
         }.buttonStyle(.plain).disabled(m.busy)
     }
 
@@ -1259,7 +1270,7 @@ struct NodeWindow: View {
         let plate: Color = sel ? Color(NSColor.controlBackgroundColor) : Color.clear
         return VStack(alignment: .leading, spacing: 3) {
             HStack {
-                Text(name).font(.system(size: 13, weight: .medium)).foregroundColor(sel ? Color(Brand.on) : .primary).lineLimit(1)
+                Text(name).font(.system(size: 13, weight: .medium)).foregroundColor(sel ? Color(Brand.accent) : .primary).lineLimit(1)
                 Spacer()
                 if let d = m.delays[name] { delayText(d) }
             }
@@ -1292,7 +1303,7 @@ struct NodeWindow: View {
 
     private func checkRow(_ f: NodeField) -> some View {
         let on = Binding<Bool>(get: { m.form[f.key] == "true" }, set: { m.form[f.key] = $0 ? "true" : "" })
-        return Toggle(f.label, isOn: on).toggleStyle(.switch).tint(Color(Brand.on)).frame(maxWidth: .infinity, alignment: .leading)
+        return Toggle(f.label, isOn: on).toggleStyle(.switch).tint(Color(Brand.fill)).frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder private func control(_ f: NodeField) -> some View {
@@ -1429,8 +1440,8 @@ struct ImportWindow: View {
             Spacer()
             if m.busy { ProgressView().controlSize(.small) }
             Button("取消") { KitWindow.close("import") }.disabled(m.busy)
-            Button("导入") { m.run() }.keyboardShortcut(.return, modifiers: .command)
-                .buttonStyle(.borderedProminent).tint(Color(Brand.on)).disabled(m.busy || empty)
+            Button(action: { m.run() }) { Text("导入").foregroundColor(Color(Brand.onFill)) }.keyboardShortcut(.return, modifiers: .command)
+                .buttonStyle(.borderedProminent).tint(Color(Brand.fill)).disabled(m.busy || empty)
         }.controlSize(.large)
     }
 
@@ -1443,7 +1454,7 @@ struct ImportWindow: View {
         HStack {
             Button("再导入一次") { m.result = [] }
             Spacer()
-            Button("完成") { KitWindow.close("import") }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).tint(Color(Brand.on))
+            Button(action: { KitWindow.close("import") }) { Text("完成").foregroundColor(Color(Brand.onFill)) }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).tint(Color(Brand.fill))
         }.controlSize(.large)
     }
 

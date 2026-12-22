@@ -1,13 +1,15 @@
 # 重新生成图标：python3 assets/icon/build.py（需要 rsvg-convert 和 Pillow）。改形状就改下面的坐标；
 # 托盘（KitArt.Logo）、macOS 菜单栏（Icons）里有同一组坐标的矢量版，要一起改
-import io,os,struct,subprocess
+import io,json,os,struct,subprocess
 from PIL import Image
 R=os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','..','')
+B=json.load(open(R+'assets/palette.json',encoding='utf-8'))['brand']   # 颜色在这里改
 C='<!-- mihomo-kit 图标「线路图」：一条线路画出 m，中间分流，右边走到终点站（出口）。原创设计，可自由用于本项目 -->'
 def big(on):
-    g=('#3D5BFF','#2136DB') if on else ('#868B95','#5F646E')
+    g=(B['top'],B['bottom']) if on else ('#868B95','#5F646E')
+    ink=B['ink'] if on else '#FFFFFF'
     if on:
-        end='<path d="M 398 226 V 366"/>'; dot='<circle cx="398" cy="372" r="52" fill="#FFC23D"/>'
+        end='<path d="M 398 226 V 366"/>'; dot='<circle cx="398" cy="372" r="52" fill="%s"/>'%B['terminus']
     else:
         end='<path d="M 398 226 V 262"/>'; dot='<circle cx="398" cy="372" r="37" fill="none" stroke="#FFFFFF" stroke-width="30"/>'
     return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
@@ -19,7 +21,7 @@ def big(on):
     </linearGradient>
   </defs>
   <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#bg)"/>
-  <g fill="none" stroke="#FFFFFF" stroke-width="54" stroke-linecap="round" stroke-linejoin="round">
+  <g fill="none" stroke="{ink}" stroke-width="54" stroke-linecap="round" stroke-linejoin="round">
     <path d="M 114 372 V 226 A 71 71 0 0 1 256 226 V 372"/>
     <path d="M 256 226 A 71 71 0 0 1 398 226"/>
     {end}
@@ -28,14 +30,15 @@ def big(on):
 </svg>
 '''
 def small(on):
-    g='#2E48F0' if on else '#6F747E'
-    if on: end='<path d="M 408 214 V 380"/>'; dot='<circle cx="408" cy="380" r="70" fill="#FFC23D"/>'
+    g=B['base'] if on else '#6F747E'
+    ink=B['ink'] if on else '#FFFFFF'
+    if on: end='<path d="M 408 214 V 380"/>'; dot='<circle cx="408" cy="380" r="70" fill="%s"/>'%B['terminus']
     else: end=''; dot='<circle cx="408" cy="384" r="42" fill="none" stroke="#FFFFFF" stroke-width="44"/>'
     return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   {C}
   <!-- 16–32 像素用：满幅、线更粗、平涂 -->
   <rect width="512" height="512" rx="104" fill="{g}"/>
-  <g fill="none" stroke="#FFFFFF" stroke-width="72" stroke-linecap="round" stroke-linejoin="round">
+  <g fill="none" stroke="{ink}" stroke-width="72" stroke-linecap="round" stroke-linejoin="round">
     <path d="M 104 400 V 214 A 76 76 0 0 1 256 214 V 400"/>
     <path d="M 256 214 A 76 76 0 0 1 408 214"/>
     {end}

@@ -20,6 +20,7 @@ if (-not $SkipTray) {
 }
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$Colors = Get-Content (Join-Path $here '..\..\assets\palette.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 Add-Type -TypeDefinition @'
 using System; using System.Runtime.InteropServices; using System.Text;
 public static class Win {
@@ -63,7 +64,7 @@ function Save-Window([string]$Cmd, [string]$Title, [string]$File) {
     # 出错提示框、简单窗口的标题也一样：看顶部色块在不在，才算真的打开了新窗口
     if (-not $SkipTray) {
         $c = $b.GetPixel([int]($b.Width / 2), 45)
-        if ([Math]::Abs($c.B - 0xF0) -gt 12 -or [Math]::Abs($c.G - 0x48) -gt 12) { throw "$File 顶部颜色不对（$c）：打开的不是新窗口" }
+        if ([Math]::Abs($c.R - $Head.R) -gt 12 -or [Math]::Abs($c.G - $Head.G) -gt 12 -or [Math]::Abs($c.B - $Head.B) -gt 12) { throw "$File 顶部颜色不对（$c）：打开的不是新窗口" }
         Write-Host "::notice::$File $($b.Width)x$($b.Height)"
     }
     $g.Dispose(); $b.Dispose()
@@ -87,6 +88,7 @@ if (-not (Test-Path $core)) { [IO.File]::WriteAllText($core, 'stub') } # 导入�
 $theme = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
 New-Item -Path $theme -Force -ErrorAction SilentlyContinue | Out-Null
 foreach ($t in 'light', 'dark') {
+    $Head = [System.Drawing.ColorTranslator]::FromHtml($Colors.$t.head)
     Set-ItemProperty -Path $theme -Name AppsUseLightTheme -Type DWord -Value $(if ($t -eq 'light') { 1 } else { 0 })
     Save-Window 'custom-node.cmd' $(if ($SkipTray) { '自建节点 · 自己的 IP / 服务器' } else { '自建节点' }) "node-$t.png"
     [System.Windows.Forms.Clipboard]::SetText("https://sub.example.com/api/v1/client/subscribe?token=0123456789abcdef`r`nvless://00000000-0000-4000-8000-000000000001@192.0.2.1:443?security=tls&sni=a.example.com#香港 01`r`ntrojan://sample@192.0.2.2:443?sni=b.example.com#US-01")
