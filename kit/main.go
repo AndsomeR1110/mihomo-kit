@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -178,6 +179,9 @@ func commands() []command {
 	return []command{
 		{"open", "打开首页（不带任何参数也是这个）", (*cli).open},
 		{"status", "代理开没开、走哪个节点、有没有新版", (*cli).status},
+		{"quota", "订阅还剩多少流量、哪天到期", (*cli).quota},
+		{"usage [范围] [--all|--direct]", "流量花在哪：today、yesterday、7d、30d、month、2026-12-01、2026-12-01..2026-12-07", (*cli).usage},
+		{"timeline [哪天]", "某天每个小时干了什么", (*cli).timeline},
 		{"update [--check]", "更新套件到最新版；--check 只查不更", (*cli).update},
 		{"autostart on|off", "助手要不要随登录启动", (*cli).autostart},
 		{"stop", "停掉助手（不影响上网）", (*cli).stopHelper},
@@ -278,6 +282,96 @@ func (c *cli) status([]string) error {
 	}
 	if u := s.Update; u != nil && u.Available {
 		c.say("有新版 %s：kit update", u.Latest)
+	}
+	return nil
+}
+
+func humanBytes(n int64) string {
+	f, i := float64(n), 0
+	for f >= 1000 && i < 4 {
+		f /= 1024
+		i++
+	}
+	unit := []string{"B", "KB", "MB", "GB", "TB"}[i]
+	if i == 0 || f >= 100 {
+		return fmt.Sprintf("%.0f %s", f, unit)
+	}
+	return fmt.Sprintf("%.1f %s", f, unit)
+}
+
+func (c *cli) quota([]string) error {
+	var v struct{ Subscriptions []QuotaItem }
+	if done, err := c.call("POST", "/api/quota/refresh", nil, &v); done || err != nil {
+		return err
+	}
+	if len(v.Subscriptions) == 0 {
+		c.say("没有在线订阅，看不到剩余流量")
+	}
+	for _, s := range v.Subscriptions {
+		if s.Level == "unknown" {
+			c.say("%s：订阅没有报用量 %s", s.Title, s.Error)
+			continue
+		}
+		line := s.Title + "：已用 " + humanBytes(s.Used)
+		if s.Total > 0 {
+			line += "，共 " + humanBytes(s.Total) + "，还剩 " + humanBytes(s.Left)
+		}
+		if !s.Expire.IsZero() {
+			line += "，" + s.Expire.Format("2006-01-02") + " 到期或重置"
+		}
+		c.say("%s", line)
+	}
+	return nil
+}
+
+func usageQuery(args []string) string {
+	q := url.Values{"range": {"today"}}
+	for _, a := range args {
+		switch a {
+		case "--all":
+			q.Set("via", "all")
+		case "--direct":
+			q.Set("via", "direct")
+		default:
+			q.Set("range", a)
+		}
+	}
+	return "?" + q.Encode()
+}
+
+func (c *cli) usage(args []string) error {
+	var r usageReport
+	if done, err := c.call("GET", "/api/usage"+usageQuery(args), nil, &r); done || err != nil {
+		return err
+	}
+	c.say("%s 到 %s：走代理 %s，直连 %s", r.From, r.To, humanBytes(r.Proxy), humanBytes(r.Direct))
+	for i, s := range r.Services {
+		if i == 20 {
+			break
+		}
+		c.say("  %5.1f%%  %9s  %s", s.Share*100, humanBytes(s.Bytes), s.Label)
+	}
+	return nil
+}
+
+func (c *cli) timeline(args []string) error {
+	var r struct{ Hours []usageMoment }
+	if done, err := c.call("GET", "/api/usage/timeline"+usageQuery(args), nil, &r); done || err != nil {
+		return err
+	}
+	for _, h := range r.Hours {
+		var parts []string
+		for i, it := range h.Items {
+			if i == 4 {
+				break
+			}
+			name := it.Label
+			if len(it.Apps) > 0 {
+				name += "（" + it.Apps[0] + "）"
+			}
+			parts = append(parts, name+" "+humanBytes(it.Bytes))
+		}
+		c.say("%02d 点  %9s  %s", h.Hour, humanBytes(h.Bytes), strings.Join(parts, "，"))
 	}
 	return nil
 }

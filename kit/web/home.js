@@ -1,4 +1,6 @@
-import { h, api, live, plain } from './core.js';
+import { h, api, act, live, plain, bytes } from './core.js';
+import { bars, categoryBar, quotaCard } from './charts.js';
+import { liveStrip } from './traffic.js';
 import { updateCard } from './update.js';
 
 function route(k) {
@@ -17,10 +19,20 @@ function route(k) {
 }
 
 export async function home(page) {
+  const top = h('.stack', { style: { gap: '18px' } }), usage = h('.cols');
   const draw = async () => {
     const s = await api('GET', '/api/status');
-    page.replaceChildren(...[updateCard(s.update, draw), route(s.kernel)].filter(Boolean));
+    top.replaceChildren(...[updateCard(s.update, draw), route(s.kernel)].filter(Boolean));
   };
-  await draw();
+  const drawUsage = async (refresh) => {
+    const [q, l, u] = await Promise.all([refresh ? api('POST', '/api/quota/refresh') : api('GET', '/api/quota'), api('GET', '/api/live'), api('GET', '/api/usage?range=today')]);
+    usage.replaceChildren(...[...q.subscriptions.map((s) => quotaCard(s, act(() => drawUsage(true)))), liveStrip(l),
+      h('section.card', null, h('header', null, h('h2', null, '今天的流量去了哪'), h('a.small', { href: '#/traffic' }, '看全部')),
+        u.bytes ? [h('p.figure', null, h('small', null, '走代理 '), bytes(u.bytes)), h('div', { style: { height: '10px' } }), categoryBar(u.categories), h('div', { style: { height: '16px' } }), bars(u.services, { tight: true, limit: 5 })]
+          : h('p.quiet', null, '今天还没有走代理的流量'))].filter(Boolean));
+  };
+  page.replaceChildren(top, usage);
+  await Promise.all([draw(), drawUsage()]);
   live(5000, draw);
+  live(4000, () => drawUsage());
 }
