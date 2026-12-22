@@ -128,7 +128,7 @@ func (q *Quota) get(ctx context.Context, u string) (http.Header, error) {
 				return fmt.Errorf("连不上订阅服务器")
 			}
 			defer resp.Body.Close()
-			if resp.StatusCode != 200 {
+			if resp.StatusCode != 200 && resp.StatusCode != 204 {
 				return fmt.Errorf("订阅服务器返回 %d", resp.StatusCode)
 			}
 			hdr = resp.Header

@@ -103,6 +103,7 @@ func newRig(t *testing.T, config func(r *rig, socks int, sub string) string) *ri
 		w.Header().Set("Subscription-Userinfo", r.userinfo)
 		w.Header().Set("Profile-Title", "base64:5a6J54S255qE6IqC54K5")
 		if q.URL.Path == "/sub/tok/usage" {
+			w.WriteHeader(204) // 和 node-console 一样：只有响应头
 			return
 		}
 		r.pulls++
