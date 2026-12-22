@@ -4,9 +4,9 @@ name: macOS
 
 on:
   push:
-    paths: ['macos/**', 'config/**', '.github/**', 'scripts/trusted-assets.sha256', 'scripts/verify-asset.sh', 'tests/shell-contracts.sh', 'tests/import-lib.test.js', 'tests/custom-nodes.test.js', 'tests/custom-nodes-cases.json', 'tests/panel-branding.test.js', 'scripts/panel-branding.ps1', 'panel-icon.*']
+    paths: ['macos/**', 'config/**', '.github/**', 'scripts/trusted-assets.sha256', 'scripts/verify-asset.sh', 'tests/shell-contracts.sh', 'tests/import-lib.test.js', 'tests/custom-nodes.test.js', 'tests/custom-nodes-cases.json', 'tests/panel-branding.test.js', 'scripts/panel-branding.ps1', 'panel-icon.*', 'assets/**', 'tray/MihomoTray.cs', 'scripts/kit-ui.ps1']
   pull_request:
-    paths: ['macos/**', 'config/**', '.github/**', 'scripts/trusted-assets.sha256', 'scripts/verify-asset.sh', 'tests/shell-contracts.sh', 'tests/import-lib.test.js', 'tests/custom-nodes.test.js', 'tests/custom-nodes-cases.json', 'tests/panel-branding.test.js', 'scripts/panel-branding.ps1', 'panel-icon.*']
+    paths: ['macos/**', 'config/**', '.github/**', 'scripts/trusted-assets.sha256', 'scripts/verify-asset.sh', 'tests/shell-contracts.sh', 'tests/import-lib.test.js', 'tests/custom-nodes.test.js', 'tests/custom-nodes-cases.json', 'tests/panel-branding.test.js', 'scripts/panel-branding.ps1', 'panel-icon.*', 'assets/**', 'tray/MihomoTray.cs', 'scripts/kit-ui.ps1']
   workflow_dispatch:
 
 permissions:
@@ -30,6 +30,8 @@ jobs:
         run: node tests/custom-nodes.test.js
       - name: 面板外观预置脚本（kit-preset.js）
         run: node tests/panel-branding.test.js
+      - name: 各处界面的颜色和 assets/palette.json 一致
+        run: python3 assets/palette.py --check
       - name: bash 3.2 中文变量陷阱
         # macOS 自带 bash 3.2 会把紧跟在 $var 后面的中文字节当成变量名的一部分（输出乱码、值丢失），必须写成 ${var}
         run: |

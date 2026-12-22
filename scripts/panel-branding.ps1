@@ -8,7 +8,7 @@
 $PanelPresetJs = @'
 // mihomo-kit：第一次打开面板时套用套件的主题和语言（zashboard 官方设置键），之后你在面板里改的都保留
 (function () {
-  var VERSION = '1';
+  var VERSION = '2';
   try {
     var ls = window.localStorage;
     if (ls.getItem('mihomo-kit/preset') === VERSION) return;
@@ -21,17 +21,17 @@ $PanelPresetJs = @'
       return t;
     }
     var light = theme('mihomo-kit', 'light', {
-      'base-100': '#ffffff', 'base-200': '#f5f7fb', 'base-300': '#e6ebf2', 'base-content': '#18202e',
-      'primary': '#0d9488', 'primary-content': '#f0fdfa', 'secondary': '#6366f1', 'secondary-content': '#eef2ff',
-      'accent': '#0ea5e9', 'accent-content': '#f0f9ff', 'neutral': '#1e293b', 'neutral-content': '#e2e8f0',
-      'info': '#3b82f6', 'info-content': '#eff6ff', 'success': '#16a34a', 'success-content': '#f0fdf4',
-      'warning': '#d97706', 'warning-content': '#fffbeb', 'error': '#dc2626', 'error-content': '#fef2f2' });
+      'base-100': '#ffffff', 'base-200': '#f3f4f6', 'base-300': '#e2e4e9', 'base-content': '#17181c',
+      'primary': '#b8430a', 'primary-content': '#ffffff', 'secondary': '#ff7a1a', 'secondary-content': '#2b1200',
+      'accent': '#b8430a', 'accent-content': '#ffffff', 'neutral': '#26282e', 'neutral-content': '#f1f2f4',
+      'info': '#b8430a', 'info-content': '#ffffff', 'success': '#117a57', 'success-content': '#ffffff',
+      'warning': '#985900', 'warning-content': '#ffffff', 'error': '#c9372d', 'error-content': '#ffffff' });
     var dark = theme('mihomo-kit-dark', 'dark', {
-      'base-100': '#111724', 'base-200': '#161d2c', 'base-300': '#1f2839', 'base-content': '#e6ebf2',
-      'primary': '#2dd4bf', 'primary-content': '#042f2e', 'secondary': '#818cf8', 'secondary-content': '#1e1b4b',
-      'accent': '#38bdf8', 'accent-content': '#082f49', 'neutral': '#0b1020', 'neutral-content': '#cbd5e1',
-      'info': '#60a5fa', 'info-content': '#0b1d3a', 'success': '#4ade80', 'success-content': '#052e16',
-      'warning': '#fbbf24', 'warning-content': '#3b2503', 'error': '#f87171', 'error-content': '#450a0a' });
+      'base-100': '#1d1e22', 'base-200': '#27292e', 'base-300': '#383b43', 'base-content': '#f1f2f4',
+      'primary': '#ff8a36', 'primary-content': '#2b1200', 'secondary': '#ff7a1a', 'secondary-content': '#2b1200',
+      'accent': '#ff8a36', 'accent-content': '#2b1200', 'neutral': '#141518', 'neutral-content': '#d5d8df',
+      'info': '#ff8a36', 'info-content': '#2b1200', 'success': '#4cc38a', 'success-content': '#06281a',
+      'warning': '#f5b544', 'warning-content': '#2e1d00', 'error': '#ff7f75', 'error-content': '#3b0703' });
     var list = [];
     try { list = JSON.parse(ls.getItem('config/custom-themes') || '[]') || []; } catch (e) { list = []; }
     list = list.filter(function (t) { return t && t.name !== 'mihomo-kit' && t.name !== 'mihomo-kit-dark'; });

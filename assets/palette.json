@@ -1,0 +1,6 @@
+{
+  "about": "整套界面的颜色，只在这里改。改完运行 python3 assets/palette.py，会写进托盘、窗口、菜单栏、面板主题并重画图标。base 底色，ink 压在底色上的字和线，terminus 终点站，onTerminus 压在它上面的字；accent 强调文字，fill 按钮和开关，onFill 压在 fill 上的字，head 顶部色块，panel / onPanel 网页面板主色和压在上面的字。",
+  "brand": { "base": "#1F2126", "top": "#33363E", "bottom": "#15161A", "ink": "#FFFFFF", "terminus": "#FF7A1A", "onTerminus": "#2B1200" },
+  "light": { "accent": "#B8430A", "fill": "#1F2126", "onFill": "#FFFFFF", "head": "#1F2126", "panel": "#B8430A", "onPanel": "#FFFFFF" },
+  "dark":  { "accent": "#FF9A52", "fill": "#FF7A1A", "onFill": "#231000", "head": "#0D0E10", "panel": "#FF8A36", "onPanel": "#2B1200" }
+}

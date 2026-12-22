@@ -5,15 +5,17 @@
 // 相比 v2（PowerShell）的变化：
 //   · 进程 PerMonitorV2 DPI 感知（manifest），不再被系统位图拉伸 → 175% 下锐利
 //   · 自绘弹出菜单：所有尺寸按目标显示器 DPI 精确换算，96dpi 基准行高 24px
-//   · 暗色主题、Win11 圆角 + 细边框 + 阴影；图标用 Segoe Fluent Icons 统一对齐
-//   · 状态行右侧显示当前出口节点（从 external-controller API 读取，secret 取自 .url）
-//   · 功能契约与 v2 一致：7 项菜单、双击开面板、气泡、免 UAC 启停（失败回退 UAC）
+//   · 深浅两套配色、Win11 圆角 + 细边框 + 阴影
+//   · 当前出口节点从 external-controller API 读取，secret 取自 .url
+//   · 功能契约与 v2 一致：双击开面板、气泡、免 UAC 启停（失败回退 UAC）
 // v3.1：代理模式热切换（规则 / 全局 / 直连，调 scripts\proxy-mode.ps1）与「DNS 覆写」开关（scripts\dns-override.ps1）
 // v3.2：菜单里直接切节点（每个 select 分组一行，点开是节点列表 + 延迟，可测速）；子菜单 / 长列表滚动；
 //       「导入订阅 / 节点」（scripts\import-subscription.ps1）与「更新面板」（scripts\update-panel.ps1）入口
 // v3.3：「订阅」菜单——已用 / 总量 / 到期（内核读订阅响应头 subscription-userinfo）、立即更新订阅、打开面板成员页
 // v3.4：「自建节点…」（自己的 IP / 家宽落地，可选前置；scripts\custom-node.ps1 的窗口）；新配色与图标；
 //       菜单顶部显示当前出口的延迟；导入 / 自建节点改为热加载（不弹管理员）
+// v4.0：「线路图」外观——顶部色块写明流量从哪出去、经过哪几站，启停是一个开关，代理模式是一排分段，
+//       常用入口是一排方格；图标全部自绘（不再依赖 Segoe Fluent Icons）；国旗显示成地区小标
 
 using System;
 using System.Collections.Generic;
@@ -35,8 +37,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("mihomo 托盘管家")]
 [assembly: AssemblyProduct("mihomo 托盘管家")]
-[assembly: AssemblyVersion("3.4.0.0")]
-[assembly: AssemblyFileVersion("3.4.0.0")]
+[assembly: AssemblyVersion("4.0.0.0")]
+[assembly: AssemblyFileVersion("4.0.0.0")]
 
 namespace MihomoTray
 {
@@ -129,8 +131,8 @@ namespace MihomoTray
         readonly NotifyIcon tray = new NotifyIcon();
         readonly PopupMenu menu = new PopupMenu();
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
-        readonly Row header, startRow, stopRow, restartRow, panelRow, reportRow, quitRow;
-        readonly Row modeRow, dnsRow, importRow, customRow, updatePanelRow, moreRow, nodesLabel, testAllRow, subRow;
+        readonly Row header, restartRow, panelRow, reportRow, quitRow;
+        readonly Row modeRow, dnsRow, importRow, customRow, updatePanelRow, moreRow, tilesRow, nodesLabel, subRow;
         List<Row> groupRows = new List<Row>();
         SubscriptionStatus sub;  // 主订阅的流量 / 到期（内核读订阅响应头得来）；内核没在运行时为 null
         bool subMode;            // config\private\subscription.txt 里有订阅链接
@@ -143,6 +145,7 @@ namespace MihomoTray
         string busyText;
         string exitName;
         string exitRaw;  // 出口节点在内核里的原名（查延迟用）
+        List<string> chain = new List<string>(); // 从规则指向的分组一路到出口节点，画线路条用
         string mode;     // 运行中的代理模式：rule / global / direct；内核没在运行时为 null
         string dnsState; // DNS 覆写：on / off / custom / missing；读不到为 null
         ProxySnapshot proxies; // 最近一次读到的分组与节点；内核没在运行时为 null
@@ -154,26 +157,26 @@ namespace MihomoTray
 
         public TrayApp()
         {
-            // 字形：Segoe Fluent Icons / MDL2 码位；无图标字体时回退到 Unicode 符号
             header     = Row.Header();
+            header.Click = ToggleService;
+            modeRow    = Row.Group(RowKind.Segments, ModePart("rule", "规则"), ModePart("global", "全局"), ModePart("direct", "直连"));
             nodesLabel = Row.Label("节点");
-            testAllRow = Row.Cmd("\uE916", "⏱", "全部测速", null, TestAll);
-            startRow   = Row.Cmd("\uE768", "▶", "启动代理", null, DoStart);
-            stopRow    = Row.Cmd("\uE71A", "■", "停止代理", "完全直连", DoStop);
-            restartRow = Row.Cmd("\uE72C", "↻", "重启代理", null, DoRestart);
-            modeRow    = Row.Cmd("\uE8AB", "⇄", "代理模式", null, null);
-            modeRow.Submenu = ModeRows;
-            dnsRow     = Row.Cmd("\uE72E", "◆", "DNS 覆写（防泄露）", null, ToggleDns);
-            importRow  = Row.Cmd("\uE896", "＋", "导入订阅 / 节点", "链接、订阅都行", OpenImport);
-            customRow  = Row.Cmd("\uE968", "⌂", "自建节点…", "自己的 IP / 落地", OpenCustomNodes);
-            subRow     = Row.Cmd("\uE753", "☁", "订阅", null, null);
+            nodesLabel.Glyph = "bolt";
+            nodesLabel.Click = TestAll;
+            nodesLabel.KeepOpen = true;
+            subRow     = Row.Cmd("cloud", "订阅", null, null);
             subRow.Submenu = SubRows;
-            panelRow   = Row.Cmd("\uE774", "◈", "打开面板", "双击图标", OpenPanel);
-            updatePanelRow = Row.Cmd("\uE895", "⟳", "更新面板", "拉取 zashboard 最新版", UpdatePanel);
-            reportRow  = Row.Cmd("\uE946", "☰", "详细状态报告", null, OpenReport);
-            moreRow    = Row.Cmd("\uE712", "…", "更多", null, null);
-            moreRow.Submenu = delegate { return new List<Row> { updatePanelRow, reportRow }; };
-            quitRow    = Row.Cmd("\uE711", "✕", "退出托盘", "内核不受影响", ExitApp);
+            dnsRow     = Row.Cmd("shield", "DNS 覆写（防泄露）", null, ToggleDns);
+            panelRow   = Row.Cmd("panel", "打开面板", null, OpenPanel);
+            importRow  = Row.Cmd("import", "导入", null, OpenImport);
+            customRow  = Row.Cmd("server", "自建节点", null, OpenCustomNodes);
+            restartRow = Row.Cmd("restart", "重启代理", null, DoRestart);
+            updatePanelRow = Row.Cmd("update", "更新面板", "拉取 zashboard 最新版", UpdatePanel);
+            reportRow  = Row.Cmd("report", "详细状态报告", null, OpenReport);
+            quitRow    = Row.Cmd("quit", "退出托盘", "内核不受影响", ExitApp);
+            moreRow    = Row.Cmd("more", "更多", null, null);
+            moreRow.Submenu = delegate { return new List<Row> { restartRow, updatePanelRow, reportRow, Row.Separator(), quitRow }; };
+            tilesRow   = Row.Group(RowKind.Tiles, panelRow, importRow, customRow, moreRow);
 
             subMode = SubscriptionMeta.HasSubscription();
             RebuildRows();
@@ -196,33 +199,34 @@ namespace MihomoTray
             UpdateUi();
         }
 
-        // 菜单结构：状态 / 节点（每个可手选的分组一行，点开是节点列表）/ 模式与 DNS / 导入与面板 / 启停 / 更多
+        Row ModePart(string key, string text)
+        {
+            Row r = Row.Cmd(null, text, null, delegate { SetMode(key); });
+            r.Key = key;
+            r.KeepOpen = true;
+            return r;
+        }
+
+        // 菜单结构：线路（出口 + 开关）/ 模式 / 节点（每个可手选的分组一行，点开是节点列表）/ 订阅与 DNS / 一排常用入口
         void RebuildRows()
         {
-            List<Row> rows = new List<Row> { header, Row.Separator() };
+            List<Row> rows = new List<Row> { header };
+            if (state == ServiceState.Running) rows.Add(modeRow);
             if (groupRows.Count > 0)
             {
                 rows.Add(nodesLabel);
                 rows.AddRange(groupRows);
-                rows.Add(testAllRow);
                 rows.Add(Row.Separator());
             }
-            rows.Add(modeRow);
+            if (subMode) rows.Add(subRow);
             rows.Add(dnsRow);
             rows.Add(Row.Separator());
-            if (subMode) rows.Add(subRow);
-            rows.Add(importRow);
-            rows.Add(customRow);
-            rows.Add(panelRow);
-            rows.Add(Row.Separator());
-            rows.Add(startRow);
-            rows.Add(stopRow);
-            rows.Add(restartRow);
-            rows.Add(Row.Separator());
-            rows.Add(moreRow);
-            rows.Add(quitRow);
+            rows.Add(tilesRow);
             menu.SetRows(rows);
         }
+
+        // 子菜单开着时不重排（会把它收掉），下次打开菜单再换
+        void RebuildIfIdle() { if (!menu.HasOpenChild) RebuildRows(); }
 
         // ── 状态 ──────────────────────────────────────────
         void Poll()
@@ -247,6 +251,7 @@ namespace MihomoTray
             if (state != ServiceState.Running) { exitName = null; mode = null; sub = null; ApplySnapshot(null); }
             exitAt = DateTime.MinValue; // 状态一变就尽快刷新出口
             UpdateUi();
+            RebuildIfIdle();
         }
 
         void NotifyStable(ServiceState s)
@@ -259,91 +264,83 @@ namespace MihomoTray
         {
             bool running = state == ServiceState.Running;
             bool starting = state == ServiceState.Starting;
-            string title;
-            Dot dot = Dot.Muted;
+            string status, title;
+            bool pending = false;
 
-            if (busy) { title = busyText; dot = Dot.Pending; }
+            if (busy) { status = "请稍候"; title = busyText; pending = true; }
             else
             {
                 switch (state)
                 {
-                    case ServiceState.Running:  title = "运行中"; dot = Dot.Accent; break;
-                    case ServiceState.Stopped:  title = "已停止（直连）"; break;
-                    case ServiceState.Starting: title = "启动中…"; dot = Dot.Pending; break;
-                    case ServiceState.Stopping: title = "停止中…"; dot = Dot.Pending; break;
-                    case ServiceState.Missing:  title = "未找到服务 " + Config.ServiceName; dot = Dot.Pending; break;
-                    default:                    title = "状态未知"; break;
+                    case ServiceState.Running:  status = "运行中"; title = exitName ?? "正在读取出口"; break;
+                    case ServiceState.Stopped:  status = "代理没在运行"; title = "直连"; break;
+                    case ServiceState.Starting: status = "请稍候"; title = "启动中…"; pending = true; break;
+                    case ServiceState.Stopping: status = "请稍候"; title = "停止中…"; pending = true; break;
+                    case ServiceState.Missing:  status = "先运行套件里的 install.cmd"; title = "未找到服务 " + Config.ServiceName; pending = true; break;
+                    default:                    status = "读不到服务状态"; title = "状态未知"; break;
                 }
             }
 
-            header.Text = title;
-            header.DotKind = dot;
-            header.Hint = running && !busy ? ExitHint() : null;
-
-            startRow.Enabled   = !busy && !running && !starting;
-            stopRow.Enabled    = !busy && (running || starting);
+            header.Hint = status;
+            header.Text = KitArt.SplitRegion(title, out header.Code);
+            header.Pending = pending;
+            header.Live = running && !busy;
+            header.Stops = RouteStops(header.Live);
+            header.Toggle = state == ServiceState.Missing ? Toggle.None : running || starting ? Toggle.On : Toggle.Off;
+            header.Enabled = !busy;
             restartRow.Enabled = !busy && running;
 
-            modeRow.Enabled = !busy && running;
-            modeRow.Hint = running ? ModeName(mode) : null;
+            foreach (Row p in modeRow.Parts) { p.Enabled = !busy && running; p.Selected = running && mode == p.Key; }
+            dnsRow.Toggle = dnsState == "on" ? Toggle.On : dnsState == "off" ? Toggle.Off : Toggle.None;
             dnsRow.Hint = DnsHint(dnsState);
             dnsRow.Enabled = !busy;
             importRow.Enabled = !busy;
             customRow.Enabled = !busy;
             updatePanelRow.Enabled = !busy;
-            subRow.Hint = sub != null && sub.HasUsage ? SubUsage.ShortHint(sub) : null;
-            subRow.Tone = sub != null && sub.HasUsage ? SubUsage.HintTone(sub, DateTime.Now) : Tone.Dim;
+            bool usage = sub != null && sub.HasUsage;
+            subRow.Hint = usage ? SubUsage.ShortHint(sub) : null;
+            subRow.Tone = usage ? SubUsage.HintTone(sub, DateTime.Now) : Tone.Dim;
+            subRow.Meter = usage && sub.Total > 0 ? (float)((double)sub.Used / sub.Total) : -1;
 
             bool canPick = !busy && running && proxies != null;
             foreach (Row r in groupRows)
             {
                 r.Enabled = canPick;
                 ProxyGroupInfo g = proxies == null ? null : proxies.Group(r.Key);
-                r.Hint = g == null ? null : MihomoApi.Friendly(g.Now);
+                r.Hint = g == null ? null : KitArt.SplitRegion(MihomoApi.Friendly(g.Now), out r.HintCode);
             }
-            testAllRow.Enabled = canPick && !testing;
-            testAllRow.Text = testing ? "测速中…" : "全部测速";
+            nodesLabel.Enabled = canPick && !testing;
+            nodesLabel.Hint = testing ? "测速中…" : "全部测速";
 
             Icon want = running ? iconOn : iconOff;
             if (want != null && tray.Icon != want) tray.Icon = want;
 
-            string tip = "mihomo · " + title;
+            string tip = "mihomo · " + (busy || !running ? title : status);
             if (running && !busy && !string.IsNullOrEmpty(exitName)) tip += " · " + exitName;
             tray.Text = Truncate(tip, 63);
 
             menu.Repaint();
         }
 
-        List<Row> ModeRows()
+        // 线路条的站名：本机 → 分组 → … → 出口（最后一站写延迟，出口名已经是大标题了）
+        string[] RouteStops(bool live)
         {
-            List<Row> list = new List<Row>();
-            string[] keys = { "rule", "global", "direct" };
-            string[] hints = { "按规则分流", "全走默认出口", "全部不走代理" };
-            for (int i = 0; i < keys.Length; i++)
-            {
-                string k = keys[i];
-                bool current = mode == k;
-                Row r = Row.Cmd(current ? "\uE73E" : "", current ? "✓" : "", ModeName(k), hints[i], delegate { SetMode(k); });
-                r.Enabled = !busy && state == ServiceState.Running;
-                list.Add(r);
-            }
-            return list;
-        }
-
-        // 顶部状态行右侧：出口节点 + 最近一次测速的延迟
-        string ExitHint()
-        {
-            if (string.IsNullOrEmpty(exitName)) return null;
+            List<string> stops = new List<string> { "本机" };
+            if (!live) { stops.Add("不经过代理"); return stops.ToArray(); }
+            for (int i = 0; i < chain.Count - 1; i++) stops.Add(KitText.Plain(MihomoApi.Friendly(chain[i])));
+            while (stops.Count > 3) stops.RemoveAt(2); // 放不下：留第一个和最后一个分组
+            if (chain.Count > 3) stops.Add(KitText.Plain(MihomoApi.Friendly(chain[chain.Count - 2])));
             int d = proxies != null && exitRaw != null ? proxies.Delay(exitRaw) : -1;
-            return d > 0 ? exitName + " · " + d + " ms" : exitName;
+            stops.Add(d > 0 ? d + " ms" : d == 0 ? "超时" : "出口");
+            return stops.ToArray();
         }
 
         static string DnsHint(string s)
         {
             switch (s)
             {
-                case "on":      return "已开启";
-                case "off":     return "已关闭";
+                case "on":
+                case "off":     return null; // 开关本身就说明了
                 case "custom":  return "自定义";
                 case "missing": return "缺少 dns 段";
                 default:        return "读不到配置";
@@ -375,6 +372,7 @@ namespace MihomoTray
             if (Interlocked.CompareExchange(ref fetching, 1, 0) != 0) return;
             exitAt = DateTime.UtcNow;
             bool wantSub = subMode;
+            List<string> hops = new List<string>();
             ThreadPool.QueueUserWorkItem(delegate
             {
                 string name = null;
@@ -382,7 +380,7 @@ namespace MihomoTray
                 ProxySnapshot snap = null;
                 SubscriptionStatus subSnap = null;
                 bool ok = true;
-                try { name = MihomoApi.ResolveExit(out liveMode); }
+                try { name = MihomoApi.ResolveExit(out liveMode, hops); }
                 catch { ok = false; }
                 if (ok) { try { snap = MihomoApi.Snapshot(); } catch { snap = null; } }
                 if (ok && wantSub) { try { subSnap = MihomoApi.Provider(Config.SubscriptionProvider); } catch { subSnap = null; } }
@@ -393,6 +391,7 @@ namespace MihomoTray
                     if (state != ServiceState.Running) return;
                     exitName = MihomoApi.Friendly(name);
                     exitRaw = name;
+                    chain = hops;
                     mode = liveMode;
                     sub = subSnap;
                     if (snap != null) ApplySnapshot(snap);
@@ -414,12 +413,12 @@ namespace MihomoTray
             foreach (string n in names)
             {
                 string g = n;
-                Row r = Row.Cmd("", "", g, null, null);
+                Row r = Row.Cmd(null, g, null, null);
                 r.Key = g;
                 r.Submenu = delegate { return NodeRows(g); };
                 groupRows.Add(r);
             }
-            if (!menu.Visible) RebuildRows(); // 菜单开着时不重排，下次打开再换
+            RebuildIfIdle();
         }
 
         // 某个分组的节点列表：当前节点打勾，右侧是最近一次测速的延迟
@@ -428,19 +427,24 @@ namespace MihomoTray
             List<Row> list = new List<Row>();
             ProxyGroupInfo g = proxies == null ? null : proxies.Group(group);
             if (g == null) { list.Add(Row.Label("读不到「" + group + "」，稍后再试")); return list; }
-            Row test = Row.Cmd("\uE916", "⏱", testing ? "测速中…" : "测速", group, delegate { TestGroup(group); });
-            test.Enabled = !testing;
-            list.Add(test);
-            list.Add(Row.Separator());
+            Row head = Row.Label(group);
+            head.Glyph = "bolt";
+            head.Hint = testing ? "测速中…" : "测速";
+            head.Enabled = !testing;
+            head.KeepOpen = true;
+            head.Click = delegate { TestGroup(group); };
+            list.Add(head);
             foreach (string n in g.All)
             {
                 string node = n;
                 bool current = node == g.Now;
                 int delay = proxies.Delay(node);
-                Row r = Row.Cmd(current ? "\uE73E" : "", current ? "✓" : "", MihomoApi.Friendly(node), DelayText(delay),
-                                delegate { SelectNode(group, node); });
-                r.Tone = DelayTone(delay);
-                if (proxies.Group(node) != null) r.Hint = "分组 · " + MihomoApi.Friendly(proxies.Group(node).Now);
+                Row r = Row.Cmd(current ? "check" : "", null, null, delegate { SelectNode(group, node); });
+                r.Text = KitArt.SplitRegion(MihomoApi.Friendly(node), out r.Code);
+                r.Selected = current;
+                ProxyGroupInfo inner = proxies.Group(node);
+                if (inner != null) r.Hint = KitArt.SplitRegion(MihomoApi.Friendly(inner.Now), out r.HintCode);
+                else { r.Value = DelayText(delay); r.Tone = DelayTone(delay); }
                 list.Add(r);
             }
             return list;
@@ -488,32 +492,33 @@ namespace MihomoTray
             if (title != null) list.Add(Row.Label(title));
             if (sub != null && sub.HasUsage)
             {
-                list.Add(Row.Cmd("\uE9D9", "▤", SubUsage.UsedLine(sub), SubUsage.LeftHint(sub), null));
+                list.Add(Row.Cmd("gauge", SubUsage.UsedLine(sub), SubUsage.LeftHint(sub), null));
                 string exp = SubUsage.ExpireLine(sub, DateTime.Now);
                 if (exp != null)
                 {
-                    Row er = Row.Cmd("\uE787", "▦", exp, SubUsage.DaysHint(sub, DateTime.Now), null);
+                    Row er = Row.Cmd("calendar", exp, SubUsage.DaysHint(sub, DateTime.Now), null);
                     er.Tone = SubUsage.ExpireTone(sub, DateTime.Now);
                     list.Add(er);
                 }
             }
             else
             {
-                list.Add(Row.Cmd("\uE946", "ⓘ", running ? "订阅没有提供流量信息" : "代理没在运行，读不到流量", null, null));
+                list.Add(Row.Cmd("info", running ? "订阅没有提供流量信息" : "代理没在运行，读不到流量", null, null));
             }
             if (sub != null && sub.UpdatedAt > DateTime.MinValue)
-                list.Add(Row.Cmd("\uE823", "◷", "上次更新", sub.UpdatedAt.ToString("MM-dd HH:mm"), null));
+                list.Add(Row.Cmd("clock", "上次更新", sub.UpdatedAt.ToString("MM-dd HH:mm"), null));
             int iv = SubscriptionMeta.IntervalSec();
-            if (iv > 0) list.Add(Row.Cmd("\uE895", "⟳", "自动更新", "每 " + SubUsage.IntervalText(iv), null));
+            if (iv > 0) list.Add(Row.Cmd("update", "自动更新", "每 " + SubUsage.IntervalText(iv), null));
             list.Add(Row.Separator());
-            Row upd = Row.Cmd("\uE72C", "↻", refreshingSub ? "更新中…" : "立即更新订阅", "重新拉节点和流量", RefreshSubscription);
+            Row upd = Row.Cmd("restart", refreshingSub ? "更新中…" : "立即更新订阅", "重新拉节点和流量", RefreshSubscription);
             upd.Enabled = running && !busy && !refreshingSub;
+            upd.KeepOpen = true;
             list.Add(upd);
             string web = SubscriptionMeta.WebPage();
             if (web != null)
             {
                 Uri wu = new Uri(web);
-                list.Add(Row.Cmd("\uE774", "◈", "打开成员页", wu.Host, delegate { Launch(web, null, null); }));
+                list.Add(Row.Cmd("external", "打开成员页", wu.Host, delegate { Launch(web, null, null); }));
             }
             return list;
         }
@@ -523,6 +528,7 @@ namespace MihomoTray
         {
             if (refreshingSub || busy || state != ServiceState.Running) return;
             refreshingSub = true;
+            menu.RefreshChild();
             ThreadPool.QueueUserWorkItem(delegate
             {
                 string err = null;
@@ -538,6 +544,7 @@ namespace MihomoTray
                     else Balloon("订阅已更新", st != null && st.HasUsage ? SubUsage.UsedLine(st) : "节点已重新拉取", ToolTipIcon.Info);
                     exitAt = DateTime.MinValue;
                     UpdateUi();
+                    menu.RefreshChild();
                     Poll();
                 });
             });
@@ -598,6 +605,11 @@ namespace MihomoTray
         // ── 菜单动作 ──────────────────────────────────────────
         void DoStart()   { RunService("启动中…", ServiceOps.Start, false); }
         void DoStop()    { RunService("停止中…", ServiceOps.Stop, false); }
+        void ToggleService()
+        {
+            if (state == ServiceState.Running || state == ServiceState.Starting) DoStop();
+            else DoStart();
+        }
         void DoRestart() { RunService("重启中…", ServiceOps.Restart, true); }
 
         void RunService(string text, Func<string> op, bool isRestart)
@@ -632,6 +644,7 @@ namespace MihomoTray
                     if (state != ServiceState.Running) { exitName = null; ApplySnapshot(null); }
                     exitAt = DateTime.MinValue;
                     UpdateUi();
+                    RebuildIfIdle();
                     Poll();
                 });
             });
@@ -1371,22 +1384,24 @@ namespace MihomoTray
         static DateTime matchAt = DateTime.MinValue;
 
         // 解析当前“默认出口”：MATCH 规则指向的组 → 沿 now 一路展开到具体节点
-        public static string ResolveExit(out string mode)
+        public static string ResolveExit(out string mode, List<string> hops)
         {
             ApiEndpoint ep = PanelLink.ReadApi();
             mode = Str(Get(ep, "/configs"), "mode").ToLowerInvariant();
-            if (mode == "direct") return "DIRECT";
+            if (mode == "direct") { hops.Add("DIRECT"); return "DIRECT"; }
 
             string start = Config.ExitGroup;
             if (string.IsNullOrEmpty(start)) start = mode == "global" ? "GLOBAL" : MatchGroup(ep);
             if (string.IsNullOrEmpty(start)) return null;
 
             string name = start;
+            hops.Add(name);
             for (int depth = 0; depth < 8; depth++)
             {
                 string now = Str(Get(ep, "/proxies/" + Uri.EscapeDataString(name)), "now");
                 if (now.Length == 0 || now == name) break;
                 name = now;
+                hops.Add(name);
             }
             return name;
         }
@@ -1902,92 +1917,338 @@ namespace MihomoTray
     }
 
     // ═══════════════════════════ 外观 ═══════════════════════════
+    // >>> kit-art >>>
+    // 「线路图」外观的公用部分：配色、图标、线路条、地区小标。
+    // 托盘（tray\MihomoTray.cs）和脚本窗口（scripts\kit-ui.ps1）各带一份，两份必须一字不差（tests\Run-Tests.ps1 会比对）。
     sealed class Palette
     {
-        public Color Back, Hover, Text, TextDim, TextDisabled, Separator, Border, Accent, Muted, Pending, Bad;
+        public Color Back, Field, Hover, Text, TextDim, TextDisabled, Separator, Border, Accent, Fill, Muted, Good, Pending, Bad;
+        public Color HeadOn, HeadOff, Terminus; // 顶部色块：运行中 / 停止；终点站（出口）
+        public Color HeadInk, OnFill;           // 压在 HeadOn、Fill 上面的字和线
+        public bool IsDark;
+
+        // 图标的底、线、终点
+        public static readonly Color LogoOn = C(0x1F2126), LogoInk = C(0xFFFFFF), LogoDot = C(0xFF7A1A);
 
         static Color C(int rgb)
         {
             return Color.FromArgb(255, (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
         }
 
-        // 配色跟新图标走：青绿（#2DD4BF / #0D9488）为主色，靛蓝（#6366F1）为辅，底色带一点蓝
-        public Color Brand1, Brand2;
-
         public static Palette Dark()
         {
             Palette p = new Palette();
-            p.Back = C(0x161C28);         p.Hover = C(0x232C3D);
-            p.Text = C(0xEEF2F7);         p.TextDim = C(0x92A0B5);      p.TextDisabled = C(0x586274);
-            p.Separator = C(0x262F40);    p.Border = C(0x323D52);
-            p.Accent = C(0x2DD4BF);       p.Muted = C(0x7D889B);        p.Pending = C(0xF5B54A);
-            p.Bad = C(0xF27474);
-            p.Brand1 = C(0x2DD4BF);       p.Brand2 = C(0x6366F1);
+            p.IsDark = true;
+            p.Back = C(0x1D1E22);         p.Field = C(0x27292E);        p.Hover = C(0x2D2F36);
+            p.Text = C(0xF1F2F4);         p.TextDim = C(0xA3A7B1);      p.TextDisabled = C(0x656973);
+            p.Separator = C(0x303239);    p.Border = C(0x41444D);
+            p.Accent = C(0xFF9A52);       p.Fill = C(0xFF7A1A);         p.Muted = C(0x7A7F8A);
+            p.Good = C(0x4CC38A);         p.Pending = C(0xF5B544);      p.Bad = C(0xFF7F75);
+            p.HeadOn = C(0x0D0E10);       p.HeadOff = C(0x34363D);      p.Terminus = C(0xFF7A1A);
+            p.HeadInk = C(0xFFFFFF);      p.OnFill = C(0x231000);
             return p;
         }
 
         public static Palette Light()
         {
             Palette p = new Palette();
-            p.Back = C(0xFBFCFE);         p.Hover = C(0xEAF0F7);
-            p.Text = C(0x18202E);         p.TextDim = C(0x5E6B7E);      p.TextDisabled = C(0xA9B3C1);
-            p.Separator = C(0xE4E9F0);    p.Border = C(0xD3DBE6);
-            p.Accent = C(0x0D9488);       p.Muted = C(0x94A0B2);        p.Pending = C(0xC2810F);
-            p.Bad = C(0xD0453B);
-            p.Brand1 = C(0x14B8A6);       p.Brand2 = C(0x6366F1);
+            p.Back = C(0xFFFFFF);         p.Field = C(0xF3F4F6);        p.Hover = C(0xEEF0F4);
+            p.Text = C(0x17181C);         p.TextDim = C(0x5F646E);      p.TextDisabled = C(0xA9ADB6);
+            p.Separator = C(0xE6E7EB);    p.Border = C(0xCDD0D7);
+            p.Accent = C(0xB8430A);       p.Fill = C(0x1F2126);         p.Muted = C(0x8A8F9A);
+            p.Good = C(0x117A57);         p.Pending = C(0xA96400);      p.Bad = C(0xC9372D);
+            p.HeadOn = C(0x1F2126);       p.HeadOff = C(0x5F646E);      p.Terminus = C(0xFF7A1A);
+            p.HeadInk = C(0xFFFFFF);      p.OnFill = C(0xFFFFFF);
             return p;
         }
 
-        public static Palette Current()
+        // key：SystemUsesLightTheme（任务栏，托盘菜单用）或 AppsUseLightTheme（窗口用）
+        public static Palette ForWindows(string theme, string key)
         {
-            string mode = Config.Theme.ToLowerInvariant();
+            string mode = (theme ?? "").ToLowerInvariant();
             if (mode == "light") return Light();
-            if (mode == "auto" && SystemUsesLight()) return Light();
-            return Dark();
+            if (mode == "dark") return Dark();
+            return ReadsLight(key) ? Light() : Dark();
         }
 
-        static bool SystemUsesLight()
+        static bool ReadsLight(string key)
         {
             try
             {
                 using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
                 {
-                    object v = k == null ? null : k.GetValue("SystemUsesLightTheme");
-                    return v is int && (int)v == 1;
+                    object v = k == null ? null : k.GetValue(key);
+                    // 任务栏没写过这个值时是深色；窗口没写过时是浅色
+                    return v is int ? (int)v == 1 : key == "AppsUseLightTheme";
                 }
             }
-            catch { return false; }
+            catch { return key == "AppsUseLightTheme"; }
         }
     }
 
-    enum RowKind { Header, Item, Separator, Label }
-    enum Dot { Muted, Accent, Pending }
+    static class KitArt
+    {
+        // 图标画在 20×20 的格子里，1.5 粗的圆头线。M/L/C/Z 同 SVG（绝对坐标），O = 圆圈，D = 实心圆点。
+        // 自己画而不用 Segoe Fluent Icons：Win10 / Win11 / 精简系统上长得都一样
+        public static string Path(string name)
+        {
+            switch (name)
+            {
+                case "panel":    return "M 5 4 L 15 4 C 16.1 4 17 4.9 17 6 L 17 14 C 17 15.1 16.1 16 15 16 L 5 16 C 3.9 16 3 15.1 3 14 L 3 6 C 3 4.9 3.9 4 5 4 Z M 3 7.8 L 17 7.8 M 7.8 7.8 L 7.8 16";
+                case "import":   return "M 10 3 L 10 12 M 6.5 8.6 L 10 12.1 L 13.5 8.6 M 3.4 12.8 L 3.4 14.6 C 3.4 15.9 4.3 16.8 5.6 16.8 L 14.4 16.8 C 15.7 16.8 16.6 15.9 16.6 14.6 L 16.6 12.8";
+                case "server":   return "M 5 3.5 L 15 3.5 C 15.9 3.5 16.6 4.2 16.6 5.1 L 16.6 7.6 C 16.6 8.5 15.9 9.2 15 9.2 L 5 9.2 C 4.1 9.2 3.4 8.5 3.4 7.6 L 3.4 5.1 C 3.4 4.2 4.1 3.5 5 3.5 Z M 5 10.8 L 15 10.8 C 15.9 10.8 16.6 11.5 16.6 12.4 L 16.6 14.9 C 16.6 15.8 15.9 16.5 15 16.5 L 5 16.5 C 4.1 16.5 3.4 15.8 3.4 14.9 L 3.4 12.4 C 3.4 11.5 4.1 10.8 5 10.8 Z D 6.6 6.35 0.95 D 6.6 13.65 0.95";
+                case "shield":   return "M 10 2.8 L 16 5 L 16 9.8 C 16 13.4 13.6 16 10 17.3 C 6.4 16 4 13.4 4 9.8 L 4 5 Z M 7.3 9.9 L 9.3 11.9 L 12.8 7.9";
+                case "cloud":    return "M 5.8 15.6 C 3.8 15.6 2.5 14.2 2.5 12.4 C 2.5 10.7 3.7 9.4 5.3 9.2 C 5.7 6.6 7.7 4.8 10.2 4.8 C 12.7 4.8 14.6 6.5 15 8.8 C 16.6 9 17.6 10.3 17.6 12 C 17.6 14.1 16.2 15.6 14.2 15.6 Z";
+                case "bolt":     return "M 11.2 2.8 L 4.9 11.3 L 9.6 11.3 L 8.8 17.2 L 15.1 8.7 L 10.4 8.7 Z";
+                case "more":     return "D 4.7 10 1.25 D 10 10 1.25 D 15.3 10 1.25";
+                case "restart":  return "M 16 11.2 C 15.4 14.1 13 16.2 10 16.2 C 6.6 16.2 3.8 13.4 3.8 10 C 3.8 6.6 6.6 3.8 10 3.8 C 12.2 3.8 14.1 4.9 15.2 6.6 M 15.6 3.2 L 15.6 6.9 L 11.9 6.9";
+                case "update":   return "O 10 10 6.8 M 10 13.3 L 10 6.9 M 7.3 9.5 L 10 6.8 L 12.7 9.5";
+                case "report":   return "M 5.6 2.9 L 11.8 2.9 L 15.4 6.5 L 15.4 15.6 C 15.4 16.5 14.8 17.1 13.9 17.1 L 5.6 17.1 C 4.9 17.1 4.4 16.6 4.4 15.9 L 4.4 4.1 C 4.4 3.4 4.9 2.9 5.6 2.9 Z M 7.4 9.6 L 12.4 9.6 M 7.4 12.8 L 11 12.8";
+                case "quit":     return "M 10 2.9 L 10 9.4 M 6.3 5.1 C 4.7 6.3 3.6 8.2 3.6 10.4 C 3.6 13.9 6.5 16.7 10 16.7 C 13.5 16.7 16.4 13.9 16.4 10.4 C 16.4 8.2 15.3 6.3 13.7 5.1";
+                case "check":    return "M 4.4 10.6 L 8.3 14.3 L 15.6 6.2";
+                case "chevron":  return "M 8 5.8 L 12.2 10 L 8 14.2";
+                case "down":     return "M 5.8 8 L 10 12.2 L 14.2 8";
+                case "external": return "M 8.2 4.4 L 5.4 4.4 C 4.2 4.4 3.4 5.2 3.4 6.4 L 3.4 14.6 C 3.4 15.8 4.2 16.6 5.4 16.6 L 13.6 16.6 C 14.8 16.6 15.6 15.8 15.6 14.6 L 15.6 11.8 M 11.4 3.4 L 16.6 3.4 L 16.6 8.6 M 16.2 3.8 L 9.6 10.4";
+                case "clock":    return "O 10 10 6.8 M 10 6.2 L 10 10.2 L 12.8 11.8";
+                case "calendar": return "M 5 4.4 L 15 4.4 C 16 4.4 16.6 5 16.6 6 L 16.6 15 C 16.6 16 16 16.6 15 16.6 L 5 16.6 C 4 16.6 3.4 16 3.4 15 L 3.4 6 C 3.4 5 4 4.4 5 4.4 Z M 3.4 8.2 L 16.6 8.2 M 7 2.8 L 7 5.6 M 13 2.8 L 13 5.6";
+                case "gauge":    return "M 4.6 14.8 C 3.5 13.5 2.9 11.9 2.9 10.4 C 2.9 6.4 6.1 3.4 10 3.4 C 13.9 3.4 17.1 6.4 17.1 10.4 C 17.1 11.9 16.5 13.5 15.4 14.8 M 10 11 L 13.2 7.4 D 10 11.2 1.3";
+                case "info":     return "O 10 10 6.8 M 10 9.4 L 10 13.4 D 10 6.8 0.95";
+                case "plus":     return "M 10 4 L 10 16 M 4 10 L 16 10";
+                case "trash":    return "M 3.8 5.6 L 16.2 5.6 M 7.6 5.4 L 7.6 3.4 L 12.4 3.4 L 12.4 5.4 M 5.2 5.8 L 6 15.6 C 6.1 16.3 6.6 16.8 7.3 16.8 L 12.7 16.8 C 13.4 16.8 13.9 16.3 14 15.6 L 14.8 5.8";
+                case "paste":    return "M 7.4 4.2 L 5.6 4.2 C 4.7 4.2 4.2 4.7 4.2 5.6 L 4.2 15.6 C 4.2 16.5 4.7 17 5.6 17 L 14.4 17 C 15.3 17 15.8 16.5 15.8 15.6 L 15.8 5.6 C 15.8 4.7 15.3 4.2 14.4 4.2 L 12.6 4.2 M 7.6 2.8 L 12.4 2.8 L 12.4 5.8 L 7.6 5.8 Z";
+                default:         return "";
+            }
+        }
+
+        public static void Glyph(Graphics g, string name, RectangleF box, Color c)
+        {
+            string d = Path(name);
+            if (d.Length == 0) return;
+            float side = Math.Min(box.Width, box.Height), k = side / 20f;
+            float ox = box.Left + (box.Width - side) / 2f, oy = box.Top + (box.Height - side) / 2f;
+            string[] t = d.Split(' ');
+            SmoothingMode old = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath path = new GraphicsPath())
+            using (SolidBrush dot = new SolidBrush(c))
+            using (Pen pen = new Pen(c, Math.Max(1.2f, 1.5f * k)))
+            {
+                pen.StartCap = pen.EndCap = LineCap.Round;
+                pen.LineJoin = LineJoin.Round;
+                PointF cur = PointF.Empty;
+                for (int i = 0; i < t.Length; )
+                {
+                    string op = t[i++];
+                    if (op == "Z") { path.CloseFigure(); continue; }
+                    int n = op == "C" ? 6 : op == "O" || op == "D" ? 3 : 2;
+                    float[] v = new float[n];
+                    for (int j = 0; j < n; j++) v[j] = float.Parse(t[i++], System.Globalization.CultureInfo.InvariantCulture) * k;
+                    if (op == "O" || op == "D")
+                    {
+                        RectangleF e = new RectangleF(ox + v[0] - v[2], oy + v[1] - v[2], v[2] * 2, v[2] * 2);
+                        if (op == "D") g.FillEllipse(dot, e); else g.DrawEllipse(pen, e);
+                        continue;
+                    }
+                    PointF p = new PointF(ox + v[n - 2], oy + v[n - 1]);
+                    if (op == "M") path.StartFigure();
+                    else if (op == "L") path.AddLine(cur, p);
+                    else path.AddBezier(cur, new PointF(ox + v[0], oy + v[1]), new PointF(ox + v[2], oy + v[3]), p);
+                    cur = p;
+                }
+                g.DrawPath(pen, path);
+            }
+            g.SmoothingMode = old;
+        }
+
+        // 应用图标的矢量版：和 assets\icon\app.svg 同一组坐标（512 网格）
+        public static void Logo(Graphics g, RectangleF b, bool on)
+        {
+            SmoothingMode old = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            float k = b.Width / 512f;
+            using (GraphicsPath tile = Round(new RectangleF(b.Left + 8 * k, b.Top + 8 * k, 496 * k, 496 * k), 112 * k))
+            using (SolidBrush bg = new SolidBrush(on ? Palette.LogoOn : Color.FromArgb(255, 0x6F, 0x74, 0x7E)))
+                g.FillPath(bg, tile);
+            using (GraphicsPath m = new GraphicsPath())
+            using (Pen pen = new Pen(on ? Palette.LogoInk : Color.White, 60 * k))
+            {
+                pen.StartCap = pen.EndCap = LineCap.Round;
+                pen.LineJoin = LineJoin.Round;
+                float x = b.Left, y = b.Top;
+                m.AddLine(x + 114 * k, y + 372 * k, x + 114 * k, y + 226 * k);
+                m.AddArc(x + 114 * k, y + 155 * k, 142 * k, 142 * k, 180, 180);
+                m.AddLine(x + 256 * k, y + 226 * k, x + 256 * k, y + 372 * k);
+                m.StartFigure();
+                m.AddArc(x + 256 * k, y + 155 * k, 142 * k, 142 * k, 180, 180);
+                m.AddLine(x + 398 * k, y + 226 * k, x + 398 * k, y + (on ? 366 : 262) * k);
+                g.DrawPath(pen, m);
+                float r = 52 * k;
+                using (SolidBrush t = new SolidBrush(on ? Palette.LogoDot : Color.White))
+                    g.FillEllipse(t, x + 398 * k - r, y + 372 * k - r, r * 2, r * 2);
+            }
+            g.SmoothingMode = old;
+        }
+
+        // 线路条：从左到右一条线，每站一个点，站名在线下面；最后一站是出口（实心）。
+        // live = false 时画成虚线、终点空心，表示没有接通。
+        public static void Route(Graphics g, Rectangle box, string[] stops, Font font, Color line, Color text, Color textStrong,
+                                 Color back, Color terminus, bool live, float scale)
+        {
+            int n = stops.Length;
+            if (n < 2) return;
+            SmoothingMode old = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            float r = 4f * scale, rEnd = 5.5f * scale, y = box.Top + rEnd + 1f;
+            float x0 = box.Left + r, x1 = box.Right - rEnd;
+            using (Pen pen = new Pen(line, 2.5f * scale))
+            {
+                if (!live) pen.DashPattern = new float[] { 1.6f, 1.6f };
+                g.DrawLine(pen, x0, y, x1, y);
+            }
+            const TextFormatFlags tf = TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix |
+                                       TextFormatFlags.Top | TextFormatFlags.EndEllipsis;
+            float step = (x1 - x0) / (n - 1);
+            int ly = (int)Math.Round(y + rEnd + 4f * scale), lh = box.Bottom - ly;
+            for (int i = 0; i < n; i++)
+            {
+                float x = x0 + step * i;
+                bool end = i == n - 1;
+                float rr = end ? rEnd : r;
+                using (SolidBrush halo = new SolidBrush(back)) g.FillEllipse(halo, x - rr - 2f * scale, y - rr - 2f * scale, (rr + 2f * scale) * 2, (rr + 2f * scale) * 2);
+                RectangleF e = new RectangleF(x - rr, y - rr, rr * 2, rr * 2);
+                if (end && live) using (SolidBrush b = new SolidBrush(terminus)) g.FillEllipse(b, e);
+                else
+                {
+                    e.Inflate(-1f * scale, -1f * scale);
+                    using (Pen ring = new Pen(line, 2f * scale)) g.DrawEllipse(ring, e);
+                }
+                int w = (int)(i == 0 || end ? step * 0.62f : step * 0.94f);
+                if (n == 2) w = (int)(step * 0.5f);
+                Rectangle lr = i == 0 ? new Rectangle(box.Left, ly, w, lh)
+                             : end ? new Rectangle(box.Right - w, ly, w, lh)
+                             : new Rectangle((int)x - w / 2, ly, w, lh);
+                TextRenderer.DrawText(g, stops[i], font, lr, end ? textStrong : text,
+                    tf | (i == 0 ? TextFormatFlags.Left : end ? TextFormatFlags.Right : TextFormatFlags.HorizontalCenter));
+            }
+            g.SmoothingMode = old;
+        }
+
+        // 节点名开头的国旗 emoji：Windows 的字体没有国旗，会显示成两个小字母。拆出来画成地区小标
+        public static string SplitRegion(string name, out string code)
+        {
+            code = null;
+            if (string.IsNullOrEmpty(name) || name.Length < 4) return name;
+            char[] c = new char[2];
+            for (int i = 0; i < 2; i++)
+            {
+                if (!char.IsSurrogatePair(name, i * 2)) return name;
+                int cp = char.ConvertToUtf32(name, i * 2) - 0x1F1E6;
+                if (cp < 0 || cp > 25) return name;
+                c[i] = (char)('A' + cp);
+            }
+            string rest = name.Substring(4).Trim();
+            if (rest.Length == 0) return name;
+            code = new string(c);
+            return rest;
+        }
+
+        public static void Chip(Graphics g, string code, Rectangle r, Font font, Color fill, Color text)
+        {
+            FillRound(g, r, r.Height * 0.28f, fill);
+            TextRenderer.DrawText(g, code, font, r, text, TextFormatFlags.SingleLine | TextFormatFlags.NoPadding |
+                TextFormatFlags.NoPrefix | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        }
+
+        public static void Switch(Graphics g, RectangleF r, bool on, Color track, Color knob, Color outline)
+        {
+            FillRound(g, r, r.Height / 2f, track);
+            if (outline.A > 0)
+                using (GraphicsPath p = Round(RectangleF.Inflate(r, -0.75f, -0.75f), r.Height / 2f - 0.75f))
+                using (Pen pen = new Pen(outline, 1.5f)) Smooth(g, delegate { g.DrawPath(pen, p); });
+            float m = r.Height * 0.2f, d = r.Height - m * 2;
+            using (SolidBrush b = new SolidBrush(knob))
+                Smooth(g, delegate { g.FillEllipse(b, on ? r.Right - m - d : r.Left + m, r.Top + m, d, d); });
+        }
+
+        static void Smooth(Graphics g, Action draw)
+        {
+            SmoothingMode old = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            draw();
+            g.SmoothingMode = old;
+        }
+
+        public static GraphicsPath Round(RectangleF r, float radius)
+        {
+            float d = Math.Max(1f, Math.Min(radius * 2, Math.Min(r.Width, r.Height)));
+            GraphicsPath path = new GraphicsPath();
+            path.AddArc(r.Left, r.Top, d, d, 180, 90);
+            path.AddArc(r.Right - d, r.Top, d, d, 270, 90);
+            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            path.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+
+        public static void FillRound(Graphics g, RectangleF r, float radius, Color c)
+        {
+            if (r.Width <= 0 || r.Height <= 0) return;
+            using (GraphicsPath path = Round(r, radius))
+            using (SolidBrush b = new SolidBrush(c))
+                Smooth(g, delegate { g.FillPath(b, path); });
+        }
+
+        // TextRenderer 不支持半透明字，按底色先混好
+        public static Color Mix(Color over, Color back, float a)
+        {
+            return Color.FromArgb(255, (int)(over.R * a + back.R * (1 - a)), (int)(over.G * a + back.G * (1 - a)), (int)(over.B * a + back.B * (1 - a)));
+        }
+    }
+    // <<< kit-art <<<
+
+    enum RowKind { Header, Item, Separator, Label, Segments, Tiles }
     enum Tone { Dim, Good, Warn, Bad }
+    enum Toggle { None, Off, On }
 
     sealed class Row
     {
         public RowKind Kind;
-        public string Glyph;     // 图标字体码位
-        public string AltGlyph;  // 无图标字体时的回退符号
+        public string Glyph;     // KitArt.Path 里的图标名；空 = 不画
         public string Text;
+        public string Code;      // 文字前的地区小标（HK / US…）
         public string Hint;      // 右侧弱化说明
-        public Tone Tone;        // 右侧说明的颜色（延迟：绿 / 黄 / 红）
+        public string HintCode;  // 说明前的地区小标
+        public string Value;     // 最右侧的数值（延迟），颜色跟 Tone
+        public Tone Tone;        // Value 的颜色；没有 Value 时是 Hint 的颜色
         public bool Enabled = true;
+        public bool Selected;    // 分段里选中的那一段；节点列表里当前的节点
+        public bool KeepOpen;    // 点了不收菜单（开关、分段、测速：结果就在菜单里看）
+        public Toggle Toggle;    // 右侧画开关
+        public float Meter = -1; // 0..1：文字下面画一条用量
         public Action Click;
         public Func<List<Row>> Submenu; // 有子菜单时点击（或悬停）展开，右侧画 ›
         public string Key;       // 调用方自用（分组行 = 分组名）
-        public Dot DotKind;      // 仅 Header
+        public List<Row> Parts;  // Segments / Tiles 里并排的几格
+        // 仅 Header：小字状态、线路条、是否接通、是否正在处理
+        public string[] Stops;
+        public bool Live, Pending;
 
-        public static Row Cmd(string glyph, string alt, string text, string hint, Action click)
+        public static Row Cmd(string glyph, string text, string hint, Action click)
         {
             Row r = new Row();
-            r.Kind = RowKind.Item; r.Glyph = glyph; r.AltGlyph = alt; r.Text = text; r.Hint = hint; r.Click = click;
+            r.Kind = RowKind.Item; r.Glyph = glyph; r.Text = text; r.Hint = hint; r.Click = click;
             return r;
         }
 
         public static Row Separator() { Row r = new Row(); r.Kind = RowKind.Separator; return r; }
-        public static Row Header() { Row r = new Row(); r.Kind = RowKind.Header; r.Text = ""; return r; }
+        public static Row Header() { Row r = new Row(); r.Kind = RowKind.Header; r.Text = ""; r.KeepOpen = true; return r; }
         public static Row Label(string text) { Row r = new Row(); r.Kind = RowKind.Label; r.Text = text; return r; }
+        public static Row Group(RowKind kind, params Row[] parts)
+        {
+            Row r = new Row();
+            r.Kind = kind; r.Parts = new List<Row>(parts);
+            return r;
+        }
     }
 
     // ═══════════════════════════ 自绘弹出菜单 ═══════════════════════════
@@ -1999,22 +2260,20 @@ namespace MihomoTray
         const int WM_DPICHANGED = 0x02E0;
 
         // 96dpi 基准尺寸
-        const float PadOuter = 5f, RowH = 28f, HeaderH = 42f, SepH = 11f, LabelH = 24f, Radius = 6f;
-        const float GlyphX = 6f, GlyphW = 24f, TextX = 34f, PadRight = 12f, HintGap = 20f, ChevronW = 14f;
-        const float MinInnerW = 220f;
-        const float TextPt = 9f, LabelPt = 8f, GlyphPx = 12f;
+        const float RootW = 316f, ChildMinW = 216f, ChildMaxW = 380f, Pad = 6f;
+        const float HeaderH = 108f, RowH = 32f, MeterRowH = 44f, SegH = 46f, TileH = 66f, SepH = 9f, LabelH = 30f;
+        const float Inset = 10f, GlyphW = 18f, TextX = 38f, ChevronW = 16f, Gap = 14f, ChipW = 24f, Radius = 6f;
+        const float TextPt = 9f, SmallPt = 8f, TitlePt = 13.5f, ChipPt = 6.75f;
 
         const TextFormatFlags TF = TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix |
                                    TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
 
         // 中文为主，直接用 YaHei UI（其西文字形即 Segoe UI），避免字体链接造成的基线跳动
         static readonly string TextFontName = FontProbe.First("Microsoft YaHei UI", "Segoe UI") ?? "Segoe UI";
-        static readonly string IconFontName = FontProbe.First("Segoe Fluent Icons", "Segoe MDL2 Assets");
 
         readonly PopupMenu parent;
-        readonly float maxInnerW;
         PopupMenu child;
-        int childOf = -1;          // 当前子菜单属于哪一行
+        int childOf = -1, childPart = -1;   // 当前子菜单属于哪一行、哪一格
         Func<List<Row>> childSource;
         readonly System.Windows.Forms.Timer hoverTimer = new System.Windows.Forms.Timer();
 
@@ -2023,18 +2282,18 @@ namespace MihomoTray
         Palette pal = Palette.Dark();
         float scale = 1f;
         int dpiNow = 96;
-        Font textFont, labelFont, glyphFont, headerFont;
-        int hot = -1;
+        Font textFont, boldFont, smallFont, smallBold, titleFont, chipFont;
+        int hot = -1, hotPart = -1;
         int scrollY, contentH;
+        Point anchor;
         bool pressed, dwmRounded;
         DateTime hiddenAt = DateTime.MinValue;
 
-        public PopupMenu() : this(null, 300f) { }
+        public PopupMenu() : this(null) { }
 
-        PopupMenu(PopupMenu parentMenu, float maxWidth)
+        PopupMenu(PopupMenu parentMenu)
         {
             parent = parentMenu;
-            maxInnerW = maxWidth;
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
@@ -2045,7 +2304,12 @@ namespace MihomoTray
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             hoverTimer.Interval = 280;
-            hoverTimer.Tick += delegate { hoverTimer.Stop(); if (Visible && hot >= 0 && rows[hot].Submenu != null && hot != childOf) OpenChild(hot); };
+            hoverTimer.Tick += delegate
+            {
+                hoverTimer.Stop();
+                Row r = Target(hot, hotPart);
+                if (Visible && r != null && r.Submenu != null && !IsChildOpen(hot, hotPart)) OpenChild(hot, hotPart);
+            };
             Relayout(96);
         }
 
@@ -2060,15 +2324,20 @@ namespace MihomoTray
             }
         }
 
+        public bool HasOpenChild { get { return child != null && child.Visible; } }
+
+        // 菜单开着时换内容：按原来的锚点重新摆放（启停之后分组行会出现 / 消失）
         public void SetRows(List<Row> list)
         {
             rows = list;
-            Relayout(dpiNow);
+            hot = hotPart = -1;
+            if (Visible) { CloseChild(); Bounds = Place(); Invalidate(); }
+            else Relayout(dpiNow);
         }
 
         public void Repaint()
         {
-            if (!Actionable(hot)) hot = -1;
+            if (!Actionable(hot, hotPart)) hot = hotPart = -1;
             if (Visible) Invalidate();
         }
 
@@ -2078,43 +2347,49 @@ namespace MihomoTray
             if (child == null || !child.Visible || childSource == null) return;
             child.rows = childSource();
             child.Relayout(child.dpiNow);
+            child.ScrollTo(child.scrollY);
             child.Invalidate();
         }
 
         // ── 弹出 / 收起 ──────────────────────────────
-        public void ShowAt(Point anchor)
+        public void ShowAt(Point at)
         {
             if (Visible) { CloseMenu(); return; }
             if ((DateTime.UtcNow - hiddenAt).TotalMilliseconds < 250) return; // 菜单开着时再点图标 = 关闭，不立即重开
 
-            pal = Palette.Current();
-            dpiNow = Dpi.At(anchor);
+            pal = Palette.ForWindows(Config.Theme, "SystemUsesLightTheme");
+            dpiNow = Dpi.At(at);
+            anchor = at;
+            ShowBounds(Place());
+        }
+
+        // 方向自适应：优先在光标右上方展开，越界则翻转，并夹在工作区（避开任务栏）内
+        Rectangle Place()
+        {
             Size size = Relayout(dpiNow);
             Rectangle wa = Screen.FromPoint(anchor).WorkingArea;
             size = FitHeight(size, wa);
-
-            // 方向自适应：优先在光标右上方展开，越界则翻转，并夹在工作区（避开任务栏）内
             int x = anchor.X;
             if (x + size.Width > wa.Right) x = anchor.X - size.Width;
             x = Math.Max(wa.Left, Math.Min(x, wa.Right - size.Width));
             int y = anchor.Y - size.Height;
             if (y < wa.Top) y = anchor.Y;
             y = Math.Max(wa.Top, Math.Min(y, wa.Bottom - size.Height));
-            ShowBounds(new Rectangle(x, y, size.Width, size.Height));
+            return new Rectangle(x, y, size.Width, size.Height);
         }
 
         // 子菜单：贴着父菜单那一行的右边（放不下就左边），顶部和那一行对齐
-        void ShowBeside(Rectangle rowScreen, Palette p, int dpi)
+        void ShowBeside(Rectangle rowScreen, Rectangle menuScreen, Palette p, int dpi)
         {
             pal = p;
             dpiNow = dpi;
             Size size = Relayout(dpi);
             Rectangle wa = Screen.FromPoint(rowScreen.Location).WorkingArea;
             size = FitHeight(size, wa);
-            int x = rowScreen.Right + S(2);
-            if (x + size.Width > wa.Right) x = rowScreen.Left - size.Width - S(2);
+            int x = menuScreen.Right + S(3);
+            if (x + size.Width > wa.Right) x = menuScreen.Left - size.Width - S(3);
             x = Math.Max(wa.Left, Math.Min(x, wa.Right - size.Width));
-            int y = rowScreen.Top - S(PadOuter);
+            int y = rowScreen.Top - S(Pad);
             y = Math.Max(wa.Top, Math.Min(y, wa.Bottom - size.Height));
             ShowBounds(new Rectangle(x, y, size.Width, size.Height));
         }
@@ -2129,7 +2404,7 @@ namespace MihomoTray
 
         void ShowBounds(Rectangle b)
         {
-            hot = -1;
+            hot = hotPart = -1;
             pressed = false;
             Bounds = b;
             ApplyDwm();
@@ -2145,29 +2420,32 @@ namespace MihomoTray
             if (!Visible) return;
             Hide();
             hiddenAt = DateTime.UtcNow;
-            hot = -1;
+            hot = hotPart = -1;
             pressed = false;
         }
 
-        void OpenChild(int i)
+        bool IsChildOpen(int i, int part) { return childOf >= 0 && childOf == i && childPart == part; }
+
+        void OpenChild(int i, int part)
         {
-            Func<List<Row>> src = rows[i].Submenu;
-            if (src == null || !Actionable(i)) return;
+            Row owner = Target(i, part);
+            if (owner == null || owner.Submenu == null || !Actionable(i, part)) return;
             CloseChild();
-            if (child == null) child = new PopupMenu(this, 380f);
-            childSource = src;
+            if (child == null) child = new PopupMenu(this);
+            childSource = owner.Submenu;
             childOf = i;
-            child.rows = src();
-            Rectangle r = rects[i];
+            childPart = part;
+            child.rows = owner.Submenu();
+            Rectangle r = part >= 0 ? PartRect(i, part) : rects[i];
             r.Offset(0, -scrollY);
-            child.ShowBeside(RectangleToScreen(r), pal, dpiNow);
+            child.ShowBeside(RectangleToScreen(r), Bounds, pal, dpiNow);
             Invalidate();
         }
 
         void CloseChild()
         {
             if (child != null && child.Visible) child.CloseMenu();
-            childOf = -1;
+            childOf = childPart = -1;
             childSource = null;
         }
 
@@ -2216,45 +2494,57 @@ namespace MihomoTray
         // ── 布局 ──────────────────────────────
         int S(float v) { return (int)Math.Round(v * scale); }
 
+        Font MakeFont(float pt, FontStyle style) { return new Font(TextFontName, pt * dpiNow / 72f, style, GraphicsUnit.Pixel); }
+
+        void DisposeFonts()
+        {
+            foreach (Font f in new Font[] { textFont, boldFont, smallFont, smallBold, titleFont, chipFont }) if (f != null) f.Dispose();
+        }
+
         Size Relayout(int dpi)
         {
             scale = dpi / 96f;
-            if (textFont != null) textFont.Dispose();
-            if (labelFont != null) labelFont.Dispose();
-            if (glyphFont != null) glyphFont.Dispose();
-            if (headerFont != null) headerFont.Dispose();
-            textFont = new Font(TextFontName, TextPt * dpi / 72f, FontStyle.Regular, GraphicsUnit.Pixel);
-            headerFont = new Font(TextFontName, (TextPt + 0.5f) * dpi / 72f, FontStyle.Bold, GraphicsUnit.Pixel);
-            labelFont = new Font(TextFontName, LabelPt * dpi / 72f, FontStyle.Bold, GraphicsUnit.Pixel);
-            glyphFont = IconFontName != null
-                ? new Font(IconFontName, GlyphPx * scale, FontStyle.Regular, GraphicsUnit.Pixel)
-                : new Font("Segoe UI Symbol", TextPt * dpi / 72f, FontStyle.Regular, GraphicsUnit.Pixel);
+            dpiNow = dpi;
+            DisposeFonts();
+            textFont = MakeFont(TextPt, FontStyle.Regular);
+            boldFont = MakeFont(TextPt, FontStyle.Bold);
+            smallFont = MakeFont(SmallPt, FontStyle.Regular);
+            smallBold = MakeFont(SmallPt, FontStyle.Bold);
+            titleFont = MakeFont(TitlePt, FontStyle.Bold);
+            chipFont = MakeFont(ChipPt, FontStyle.Bold);
 
-            int inner = S(MinInnerW);
-            foreach (Row r in rows)
+            int width = S(RootW);
+            if (parent != null)
             {
-                if (r.Kind == RowKind.Separator) continue;
-                int w = S(TextX) + Measure(r.Text, r.Kind == RowKind.Header ? headerFont : textFont) + S(PadRight);
-                if (!string.IsNullOrEmpty(r.Hint)) w += S(HintGap) + Measure(r.Hint);
-                if (r.Submenu != null) w += S(ChevronW);
-                inner = Math.Max(inner, w);
+                int inner = S(ChildMinW);
+                foreach (Row r in rows) if (r.Kind != RowKind.Separator) inner = Math.Max(inner, RowWidth(r));
+                width = Math.Min(inner, S(ChildMaxW)) + S(Pad) * 2;
             }
-            inner = Math.Min(inner, S(maxInnerW));
 
-            int pad = S(PadOuter), y = pad;
+            int pad = S(Pad), y = rows.Count > 0 && rows[0].Kind == RowKind.Header ? 0 : pad;
             rects = new Rectangle[rows.Count];
             for (int i = 0; i < rows.Count; i++)
             {
                 RowKind k = rows[i].Kind;
-                int h = k == RowKind.Separator ? S(SepH) : k == RowKind.Label ? S(LabelH) : k == RowKind.Header ? S(HeaderH) : S(RowH);
-                rects[i] = new Rectangle(pad, y, inner, h);
+                int h = S(k == RowKind.Separator ? SepH : k == RowKind.Label ? LabelH : k == RowKind.Header ? HeaderH :
+                          k == RowKind.Segments ? SegH : k == RowKind.Tiles ? TileH : rows[i].Meter >= 0 ? MeterRowH : RowH);
+                rects[i] = k == RowKind.Header ? new Rectangle(0, y, width, h) : new Rectangle(pad, y, width - pad * 2, h);
                 y += h;
+                if (k == RowKind.Header) y += S(4);
             }
             contentH = y + pad;
-            return new Size(inner + pad * 2, contentH);
+            return new Size(width, contentH);
         }
 
-        int Measure(string s) { return Measure(s, textFont); }
+        int RowWidth(Row r)
+        {
+            int w = S(r.Glyph != null ? TextX : Inset + 2) + Measure(r.Text, boldFont) + S(Inset);
+            if (r.Code != null) w += S(ChipW + 6);
+            if (!string.IsNullOrEmpty(r.Hint)) w += S(Gap) + Measure(r.Hint, textFont) + (r.HintCode != null ? S(ChipW + 6) : 0);
+            if (!string.IsNullOrEmpty(r.Value)) w += S(Gap) + Measure(r.Value, textFont);
+            if (r.Submenu != null) w += S(ChevronW);
+            return w;
+        }
 
         int Measure(string s, Font f)
         {
@@ -2263,11 +2553,38 @@ namespace MihomoTray
                 TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Width;
         }
 
+        // 分段 / 方格里第 p 格的位置（未减滚动）
+        Rectangle PartRect(int i, int p)
+        {
+            Rectangle rc = rects[i];
+            int n = rows[i].Parts.Count;
+            if (rows[i].Kind == RowKind.Segments)
+            {
+                Rectangle track = SegTrack(rc);
+                int a = track.Left + track.Width * p / n, b = track.Left + track.Width * (p + 1) / n;
+                return Rectangle.FromLTRB(a, track.Top, b, track.Bottom);
+            }
+            int l = rc.Left + rc.Width * p / n, r = rc.Left + rc.Width * (p + 1) / n;
+            return Rectangle.FromLTRB(l, rc.Top + S(2), r, rc.Bottom);
+        }
+
+        Rectangle SegTrack(Rectangle rc) { return Rectangle.FromLTRB(rc.Left + S(4), rc.Top + S(8), rc.Right - S(4), rc.Bottom - S(6)); }
+
+        Rectangle HeaderSwitch(Rectangle rc) { return new Rectangle(rc.Right - S(16) - S(42), rc.Top + S(23), S(42), S(23)); }
+
+        // 「节点 …… 测速」这种小标题行，右侧能点的那一截
+        Rectangle LabelAction(int i)
+        {
+            Rectangle rc = rects[i];
+            int w = Measure(rows[i].Hint, smallFont) + S(14 + 5 + 16);
+            return new Rectangle(rc.Right - w, rc.Top + S(4), w, rc.Height - S(6));
+        }
+
         Color ToneColor(Tone t, Color dim)
         {
             switch (t)
             {
-                case Tone.Good: return pal.Accent;
+                case Tone.Good: return pal.Good;
                 case Tone.Warn: return pal.Pending;
                 case Tone.Bad:  return pal.Bad;
                 default:        return dim;
@@ -2282,67 +2599,20 @@ namespace MihomoTray
 
             for (int i = 0; i < rows.Count && i < rects.Length; i++)
             {
-                Row r = rows[i];
                 Rectangle rc = rects[i];
                 rc.Offset(0, -scrollY);
                 if (rc.Bottom < 0 || rc.Top > Height) continue;
-
-                if (r.Kind == RowKind.Separator)
+                switch (rows[i].Kind)
                 {
-                    using (SolidBrush b = new SolidBrush(pal.Separator))
-                        g.FillRectangle(b, rc.Left + S(8), rc.Top + rc.Height / 2, rc.Width - S(16), 1);
-                    continue;
-                }
-                if (r.Kind == RowKind.Label)
-                {
-                    Rectangle lr = Rectangle.FromLTRB(rc.Left + S(10), rc.Top + S(4), rc.Right - S(PadRight), rc.Bottom);
-                    TextRenderer.DrawText(g, r.Text, labelFont, lr, pal.TextDim, TF | TextFormatFlags.Left);
-                    continue;
-                }
-
-                bool disabled = r.Kind == RowKind.Item && !r.Enabled;
-                Color fg = disabled ? pal.TextDisabled : pal.Text;
-                Color dim = disabled ? pal.TextDisabled : pal.TextDim;
-
-                if ((i == hot || i == childOf) && Actionable(i))
-                {
-                    FillRound(g, rc, S(Radius), pal.Hover);
-                    // 左侧一小条主色，和 Win11 菜单的选中指示一样
-                    int barH = Math.Max(S(10), rc.Height - S(14));
-                    FillRound(g, new Rectangle(rc.Left + S(1), rc.Top + (rc.Height - barH) / 2, S(3), barH), S(1.5f), pal.Accent);
-                }
-
-                Rectangle glyphRc = new Rectangle(rc.Left + S(GlyphX), rc.Top, S(GlyphW), rc.Height);
-                if (r.Kind == RowKind.Header) DrawBadge(g, glyphRc, r.DotKind);
-                else
-                {
-                    string glyph = IconFontName != null ? r.Glyph : r.AltGlyph;
-                    TextRenderer.DrawText(g, glyph, glyphFont, glyphRc, fg, TF | TextFormatFlags.HorizontalCenter);
-                }
-
-                int right = rc.Right - S(PadRight);
-                if (r.Submenu != null)
-                {
-                    Rectangle chev = Rectangle.FromLTRB(right - S(ChevronW) + S(6), rc.Top, right + S(6), rc.Bottom);
-                    string cg = IconFontName != null ? "\uE76C" : "›";
-                    TextRenderer.DrawText(g, cg, glyphFont, chev, dim, TF | TextFormatFlags.HorizontalCenter);
-                    right -= S(ChevronW);
-                }
-
-                Rectangle textRc = Rectangle.FromLTRB(rc.Left + S(TextX), rc.Top, right, rc.Bottom);
-                int hintW = string.IsNullOrEmpty(r.Hint) ? 0 : Math.Min(Measure(r.Hint), textRc.Width / 2);
-                bool isHeader = r.Kind == RowKind.Header;
-                Font tf = isHeader ? headerFont : textFont;
-                int labelW = Math.Min(Measure(r.Text, tf), textRc.Width - (hintW > 0 ? hintW + S(HintGap) : 0));
-                Rectangle labelRc = new Rectangle(textRc.Left, textRc.Top, Math.Max(0, labelW), textRc.Height);
-                TextRenderer.DrawText(g, r.Text, tf, labelRc, fg, TF | TextFormatFlags.Left);
-                if (isHeader && hintW > 0 && r.DotKind == Dot.Accent) r.Tone = Tone.Good; // 运行中：出口节点用主色
-
-                if (hintW > 0)
-                {
-                    Rectangle hintRc = Rectangle.FromLTRB(textRc.Left + labelW + S(HintGap), rc.Top, textRc.Right, rc.Bottom);
-                    if (hintRc.Width > S(16))
-                        TextRenderer.DrawText(g, r.Hint, textFont, hintRc, disabled ? dim : ToneColor(r.Tone, dim), TF | TextFormatFlags.Right);
+                    case RowKind.Separator:
+                        using (SolidBrush b = new SolidBrush(pal.Separator))
+                            g.FillRectangle(b, rc.Left + S(Inset), rc.Top + rc.Height / 2, rc.Width - S(Inset) * 2, Math.Max(1, S(1)));
+                        break;
+                    case RowKind.Header:   PaintHeader(g, rows[i], rc, i == hot); break;
+                    case RowKind.Label:    PaintLabel(g, i, rc); break;
+                    case RowKind.Segments: PaintSegments(g, i); break;
+                    case RowKind.Tiles:    PaintTiles(g, i); break;
+                    default:               PaintItem(g, i, rc); break;
                 }
             }
 
@@ -2353,101 +2623,227 @@ namespace MihomoTray
                     g.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
         }
 
+        // 顶部色块：小字状态、出口名、开关，下面是「本机 → 分组 → 出口」的线路条
+        void PaintHeader(Graphics g, Row r, Rectangle rc, bool isHot)
+        {
+            Color back = r.Live ? pal.HeadOn : pal.HeadOff;
+            using (SolidBrush b = new SolidBrush(back)) g.FillRectangle(b, rc);
+            Color ink = r.Live ? pal.HeadInk : Color.White;
+            Color soft = KitArt.Mix(ink, back, 0.80f), line = KitArt.Mix(ink, back, r.Live ? 0.92f : 0.55f);
+            int x = rc.Left + S(16), right = rc.Right - S(16);
+
+            if (r.Toggle != Toggle.None)
+            {
+                Rectangle sw = HeaderSwitch(rc);
+                bool on = r.Toggle == Toggle.On;
+                if (isHot && r.Enabled) KitArt.FillRound(g, Rectangle.Inflate(sw, S(4), S(4)), S(16), KitArt.Mix(ink, back, 0.20f));
+                Color track = on ? (r.Enabled ? ink : soft) : KitArt.Mix(ink, back, 0.16f);
+                KitArt.Switch(g, sw, on, track, on ? back : soft, on ? Color.Empty : KitArt.Mix(ink, back, 0.55f));
+                right = sw.Left - S(12);
+            }
+
+            int sx = x;
+            if (r.Pending)
+            {
+                KitArt.FillRound(g, new RectangleF(x, rc.Top + S(17), S(8), S(8)), S(4), pal.Terminus);
+                sx += S(14);
+            }
+            TextRenderer.DrawText(g, r.Hint ?? "", smallFont, Rectangle.FromLTRB(sx, rc.Top + S(12), right, rc.Top + S(30)), soft, TF | TextFormatFlags.Left);
+            int tx = x;
+            Rectangle tr = Rectangle.FromLTRB(x, rc.Top + S(31), right, rc.Top + S(57));
+            if (r.Code != null)
+            {
+                KitArt.Chip(g, r.Code, new Rectangle(x, tr.Top + (tr.Height - S(18)) / 2 + S(1), S(28), S(18)), smallBold, KitArt.Mix(ink, back, 0.22f), ink);
+                tx += S(36);
+            }
+            TextRenderer.DrawText(g, r.Text, titleFont, Rectangle.FromLTRB(tx, tr.Top, right, tr.Bottom), ink, TF | TextFormatFlags.Left);
+
+            if (r.Stops != null)
+                KitArt.Route(g, Rectangle.FromLTRB(x, rc.Top + S(69), rc.Right - S(16), rc.Bottom - S(4)), r.Stops, smallFont,
+                             line, soft, ink, back, pal.Terminus, r.Live, scale);
+        }
+
+        void PaintLabel(Graphics g, int i, Rectangle rc)
+        {
+            Row r = rows[i];
+            int right = rc.Right - S(Inset);
+            if (r.Click != null)
+            {
+                Rectangle a = LabelAction(i);
+                a.Offset(0, -scrollY);
+                if (i == hot && r.Enabled) KitArt.FillRound(g, a, S(Radius), pal.Hover);
+                Color c = r.Enabled ? pal.Accent : pal.TextDisabled;
+                KitArt.Glyph(g, r.Glyph, new RectangleF(a.Left + S(8), a.Top, S(14), a.Height), c);
+                TextRenderer.DrawText(g, r.Hint, smallFont, Rectangle.FromLTRB(a.Left + S(8 + 14 + 5), a.Top, a.Right, a.Bottom), c, TF | TextFormatFlags.Left);
+                right = a.Left - S(6);
+            }
+            TextRenderer.DrawText(g, r.Text, smallBold, Rectangle.FromLTRB(rc.Left + S(Inset), rc.Top + S(4), right, rc.Bottom - S(2)), pal.TextDim, TF | TextFormatFlags.Left);
+        }
+
+        void PaintSegments(Graphics g, int i)
+        {
+            Rectangle track = SegTrack(rects[i]);
+            track.Offset(0, -scrollY);
+            KitArt.FillRound(g, track, S(8), pal.IsDark ? Color.FromArgb(255, 0x14, 0x15, 0x18) : pal.Hover);
+            for (int p = 0; p < rows[i].Parts.Count; p++)
+            {
+                Row r = rows[i].Parts[p];
+                Rectangle pr = PartRect(i, p);
+                pr.Offset(0, -scrollY);
+                Rectangle plate = Rectangle.Inflate(pr, -S(3), -S(3));
+                bool isHot = i == hot && p == hotPart;
+                if (r.Selected)
+                {
+                    if (!pal.IsDark) KitArt.FillRound(g, new Rectangle(plate.Left, plate.Top + 1, plate.Width, plate.Height), S(6), pal.Border);
+                    KitArt.FillRound(g, plate, S(6), pal.IsDark ? Color.FromArgb(255, 0x3A, 0x3D, 0x46) : Color.White);
+                }
+                else if (isHot && r.Enabled) KitArt.FillRound(g, plate, S(6), pal.IsDark ? pal.Hover : pal.Separator);
+                TextRenderer.DrawText(g, r.Text, r.Selected ? boldFont : textFont, plate,
+                    r.Selected ? pal.Text : r.Enabled ? pal.TextDim : pal.TextDisabled, TF | TextFormatFlags.HorizontalCenter);
+            }
+        }
+
+        void PaintTiles(Graphics g, int i)
+        {
+            for (int p = 0; p < rows[i].Parts.Count; p++)
+            {
+                Row r = rows[i].Parts[p];
+                Rectangle pr = PartRect(i, p);
+                pr.Offset(0, -scrollY);
+                Rectangle plate = Rectangle.Inflate(pr, -S(2), -S(2));
+                if (((i == hot && p == hotPart) || IsChildOpen(i, p)) && r.Enabled) KitArt.FillRound(g, plate, S(8), pal.Hover);
+                KitArt.Glyph(g, r.Glyph, new RectangleF(plate.Left, plate.Top + S(9), plate.Width, S(20)), r.Enabled ? pal.Accent : pal.TextDisabled);
+                TextRenderer.DrawText(g, r.Text, smallFont, Rectangle.FromLTRB(plate.Left, plate.Top + S(33), plate.Right, plate.Bottom - S(6)),
+                    r.Enabled ? pal.Text : pal.TextDisabled, TF | TextFormatFlags.HorizontalCenter);
+            }
+        }
+
+        void PaintItem(Graphics g, int i, Rectangle rc)
+        {
+            Row r = rows[i];
+            Color fg = r.Enabled ? pal.Text : pal.TextDisabled;
+            Color dim = r.Enabled ? pal.TextDim : pal.TextDisabled;
+            if ((i == hot || IsChildOpen(i, -1)) && Actionable(i, -1)) KitArt.FillRound(g, rc, S(Radius), pal.Hover);
+
+            int x = rc.Left + S(Inset), right = rc.Right - S(Inset);
+            Rectangle line = r.Meter >= 0 ? new Rectangle(rc.Left, rc.Top + S(3), rc.Width, rc.Height - S(14)) : rc;
+            if (r.Glyph != null)
+            {
+                if (r.Glyph.Length > 0) KitArt.Glyph(g, r.Glyph, new RectangleF(x, line.Top, S(GlyphW), line.Height), r.Selected ? pal.Accent : dim);
+                x = rc.Left + S(TextX);
+            }
+            int meterL = x;
+
+            if (r.Toggle != Toggle.None)
+            {
+                Rectangle sw = new Rectangle(right - S(32), line.Top + (line.Height - S(18)) / 2, S(32), S(18));
+                bool on = r.Toggle == Toggle.On;
+                Color edge = r.Enabled ? pal.Muted : pal.TextDisabled, fill = r.Enabled ? pal.Fill : KitArt.Mix(pal.Fill, pal.Back, 0.35f);
+                KitArt.Switch(g, sw, on, on ? fill : pal.Back, on ? pal.OnFill : edge, on ? Color.Empty : edge);
+                right = sw.Left - S(Gap);
+            }
+            if (r.Submenu != null)
+            {
+                KitArt.Glyph(g, "chevron", new RectangleF(right - S(ChevronW) + S(3), line.Top, S(ChevronW), line.Height), dim);
+                right -= S(ChevronW);
+            }
+            if (!string.IsNullOrEmpty(r.Value))
+            {
+                int vw = Measure(r.Value, textFont);
+                TextRenderer.DrawText(g, r.Value, textFont, Rectangle.FromLTRB(right - vw - S(2), line.Top, right, line.Bottom), r.Enabled ? ToneColor(r.Tone, dim) : dim, TF | TextFormatFlags.Right);
+                right -= vw + S(string.IsNullOrEmpty(r.Hint) ? Gap : 10);
+            }
+
+            if (r.Code != null)
+            {
+                KitArt.Chip(g, r.Code, new Rectangle(x, line.Top + (line.Height - S(16)) / 2, S(ChipW), S(16)), chipFont, ChipBack(i == hot), dim);
+                x += S(ChipW + 7);
+            }
+            Font tf = r.Selected ? boldFont : textFont;
+            bool hasHint = !string.IsNullOrEmpty(r.Hint);
+            int chipW = hasHint && r.HintCode != null ? S(ChipW + 6) : 0;
+            int hintW = hasHint ? Measure(r.Hint, textFont) + chipW : 0;
+            int room = right - x;
+            int labelW = Math.Min(Measure(r.Text, tf) + S(1), hasHint ? Math.Max(room - hintW - S(Gap), room * 45 / 100) : room);
+            TextRenderer.DrawText(g, r.Text, tf, new Rectangle(x, line.Top, Math.Max(0, labelW), line.Height), r.Selected ? pal.Accent : fg, TF | TextFormatFlags.Left);
+            if (hasHint)
+            {
+                int hl = Math.Max(x + labelW + S(Gap), right - hintW - S(1));
+                if (chipW > 0)
+                {
+                    KitArt.Chip(g, r.HintCode, new Rectangle(hl, line.Top + (line.Height - S(16)) / 2, S(ChipW), S(16)), chipFont, ChipBack(i == hot), dim);
+                    hl += chipW;
+                }
+                Color hc = r.Enabled && string.IsNullOrEmpty(r.Value) ? ToneColor(r.Tone, dim) : dim;
+                TextRenderer.DrawText(g, r.Hint, textFont, Rectangle.FromLTRB(hl, line.Top, right, line.Bottom), hc, TF | TextFormatFlags.Right);
+            }
+            if (r.Meter >= 0)
+            {
+                RectangleF bar = new RectangleF(meterL, rc.Bottom - S(13), rc.Right - S(Inset) - meterL, S(4));
+                KitArt.FillRound(g, bar, bar.Height / 2f, pal.IsDark ? pal.Border : pal.Separator);
+                bar.Width = Math.Max(bar.Height, bar.Width * Math.Min(1f, r.Meter));
+                KitArt.FillRound(g, bar, bar.Height / 2f, r.Tone == Tone.Dim ? pal.Fill : ToneColor(r.Tone, pal.Fill));
+            }
+        }
+
+        Color ChipBack(bool isHot) { return isHot ? pal.Border : pal.IsDark ? pal.Separator : pal.Hover; }
+
         void DrawScrollBar(Graphics g)
         {
-            int track = Height - S(PadOuter) * 2;
+            int track = Height - S(Pad) * 2;
             int thumb = Math.Max(S(24), track * Height / contentH);
             int maxScroll = contentH - Height;
-            int top = S(PadOuter) + (maxScroll <= 0 ? 0 : (track - thumb) * scrollY / maxScroll);
-            Rectangle bar = new Rectangle(Width - S(5), top, S(3), thumb);
-            FillRound(g, bar, S(1.5f), pal.Separator);
-        }
-
-        // 菜单顶部的小徽标：和托盘图标同一个「M 形线路」，运行中是品牌渐变，停止是灰色，处理中是琥珀色
-        void DrawBadge(Graphics g, Rectangle box, Dot kind)
-        {
-            int size = S(24);
-            Rectangle b = new Rectangle(box.Left + (box.Width - size) / 2, box.Top + (box.Height - size) / 2, size, size);
-            SmoothingMode old = g.SmoothingMode;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            Color c1, c2;
-            if (kind == Dot.Accent) { c1 = pal.Brand1; c2 = pal.Brand2; }
-            else if (kind == Dot.Pending) { c1 = pal.Pending; c2 = Color.FromArgb(255, 0xE0, 0x7B, 0x39); }
-            else { c1 = Color.FromArgb(255, 0x9C, 0xA3, 0xAF); c2 = Color.FromArgb(255, 0x5B, 0x64, 0x74); }
-            using (GraphicsPath path = RoundPath(b, S(7)))
-            using (LinearGradientBrush lg = new LinearGradientBrush(b, c1, c2, 45f))
-                g.FillPath(lg, path);
-            // M 形线路（512 网格里的 132,352 → 180,168 → 256,292 → 332,168 → 380,352），缩到徽标里
-            float k = size / 512f;
-            Func<float, float, PointF> P = delegate(float x, float y) { return new PointF(b.Left + x * k, b.Top + y * k); };
-            using (Pen pen = new Pen(Color.White, 50f * k))
-            {
-                pen.LineJoin = LineJoin.Round;
-                pen.StartCap = LineCap.Round;
-                pen.EndCap = LineCap.Round;
-                g.DrawLines(pen, new PointF[] { P(132, 352), P(180, 168), P(256, 292), P(332, 168), P(380, 352) });
-            }
-            using (SolidBrush w = new SolidBrush(Color.White))
-            {
-                float r = 40f * k;
-                g.FillEllipse(w, b.Left + 132 * k - r, b.Top + 352 * k - r, r * 2, r * 2);
-                g.FillEllipse(w, b.Left + 380 * k - r, b.Top + 352 * k - r, r * 2, r * 2);
-            }
-            g.SmoothingMode = old;
-        }
-
-        static GraphicsPath RoundPath(Rectangle r, int radius)
-        {
-            int d = Math.Max(2, radius * 2);
-            GraphicsPath path = new GraphicsPath();
-            path.AddArc(r.Left, r.Top, d, d, 180, 90);
-            path.AddArc(r.Right - d, r.Top, d, d, 270, 90);
-            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-            path.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
-            path.CloseFigure();
-            return path;
-        }
-
-        static void FillRound(Graphics g, Rectangle r, int radius, Color c)
-        {
-            int d = Math.Max(2, radius * 2);
-            using (GraphicsPath path = new GraphicsPath())
-            using (SolidBrush b = new SolidBrush(c))
-            {
-                path.AddArc(r.Left, r.Top, d, d, 180, 90);
-                path.AddArc(r.Right - d, r.Top, d, d, 270, 90);
-                path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-                path.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
-                path.CloseFigure();
-                SmoothingMode old = g.SmoothingMode;
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.FillPath(b, path);
-                g.SmoothingMode = old;
-            }
+            int top = S(Pad) + (maxScroll <= 0 ? 0 : (track - thumb) * scrollY / maxScroll);
+            KitArt.FillRound(g, new Rectangle(Width - S(5), top, S(3), thumb), S(1.5f), pal.Border);
         }
 
         // ── 鼠标 / 键盘 ──────────────────────────────
-        bool Actionable(int i)
+        Row Target(int i, int part)
         {
-            return i >= 0 && i < rows.Count && rows[i].Kind == RowKind.Item && rows[i].Enabled;
+            if (i < 0 || i >= rows.Count) return null;
+            Row r = rows[i];
+            if (r.Parts == null) return r;
+            return part >= 0 && part < r.Parts.Count ? r.Parts[part] : null;
         }
 
-        int HitTest(Point p)
+        bool Actionable(int i, int part)
         {
-            p.Offset(0, scrollY);
+            Row r = Target(i, part);
+            if (r == null || !r.Enabled || r.Kind == RowKind.Separator) return false;
+            if (r.Kind == RowKind.Header) return r.Toggle != Toggle.None && r.Click != null;
+            return r.Click != null || r.Submenu != null;
+        }
+
+        int HitTest(Point pt, out int part)
+        {
+            part = -1;
+            pt.Offset(0, scrollY);
             for (int i = 0; i < rects.Length && i < rows.Count; i++)
-                if (rects[i].Contains(p) && Actionable(i)) return i;
+            {
+                if (!rects[i].Contains(pt)) continue;
+                Row r = rows[i];
+                if (r.Parts != null)
+                {
+                    for (int p = 0; p < r.Parts.Count; p++)
+                        if (PartRect(i, p).Contains(pt)) { part = p; break; }
+                }
+                else if (r.Kind == RowKind.Header && !Rectangle.Inflate(HeaderSwitch(rects[i]), S(8), S(8)).Contains(pt)) return -1;
+                else if (r.Kind == RowKind.Label && (r.Click == null || !LabelAction(i).Contains(pt))) return -1;
+                return Actionable(i, part) ? i : -1;
+            }
             return -1;
         }
 
-        void SetHot(int i)
+        void SetHot(int i, int part)
         {
-            if (!Actionable(i)) i = -1;
-            if (i == hot) return;
+            if (!Actionable(i, part)) i = part = -1;
+            if (i == hot && part == hotPart) return;
             hot = i;
+            hotPart = part;
             hoverTimer.Stop();
-            if (i >= 0 && rows[i].Submenu != null && i != childOf) hoverTimer.Start();          // 悬停一会儿展开子菜单
-            else if (i >= 0 && rows[i].Submenu == null && childOf >= 0) { CloseChild(); Activate(); } // 移到别的行就收起子菜单
+            Row r = Target(i, part);
+            if (r != null && r.Submenu != null && !IsChildOpen(i, part)) hoverTimer.Start();                 // 悬停一会儿展开子菜单
+            else if (r != null && r.Submenu == null && childOf >= 0) { CloseChild(); Activate(); } // 移到别的行就收起子菜单
             Invalidate();
         }
 
@@ -2461,8 +2857,15 @@ namespace MihomoTray
         void EnsureVisible(int i)
         {
             if (i < 0 || i >= rects.Length || contentH <= Height) return;
-            if (rects[i].Top - scrollY < S(PadOuter)) ScrollTo(rects[i].Top - S(PadOuter));
-            else if (rects[i].Bottom - scrollY > Height - S(PadOuter)) ScrollTo(rects[i].Bottom - Height + S(PadOuter));
+            if (rects[i].Top - scrollY < S(Pad)) ScrollTo(rects[i].Top - S(Pad));
+            else if (rects[i].Bottom - scrollY > Height - S(Pad)) ScrollTo(rects[i].Bottom - Height + S(Pad));
+        }
+
+        void HotFromMouse(Point p)
+        {
+            int part;
+            int i = HitTest(p, out part);
+            SetHot(i, part);
         }
 
         protected override void OnMouseWheel(MouseEventArgs e)
@@ -2470,11 +2873,11 @@ namespace MihomoTray
             base.OnMouseWheel(e);
             if (contentH <= Height) return;
             ScrollTo(scrollY - e.Delta / 120 * S(RowH) * 3);
-            SetHot(HitTest(e.Location));
+            HotFromMouse(e.Location);
         }
 
-        protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); SetHot(HitTest(e.Location)); }
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); if (childOf < 0) SetHot(-1); }
+        protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); HotFromMouse(e.Location); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); if (childOf < 0) SetHot(-1, -1); }
         protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); pressed = true; }
 
         protected override void OnMouseUp(MouseEventArgs e)
@@ -2482,27 +2885,43 @@ namespace MihomoTray
             base.OnMouseUp(e);
             bool wasPressed = pressed;
             pressed = false;
-            int i = HitTest(e.Location);
-            if (wasPressed && i >= 0) RunRow(i);
+            int part;
+            int i = HitTest(e.Location, out part);
+            if (wasPressed && i >= 0) RunRow(i, part);
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            Row r = Target(hot, hotPart);
+            bool inParts = hot >= 0 && hot < rows.Count && rows[hot].Parts != null;
             switch (keyData)
             {
                 case Keys.Up: MoveHot(-1); return true;
                 case Keys.Down:
                 case Keys.Tab: MoveHot(1); return true;
-                case Keys.Right: if (hot >= 0 && rows[hot].Submenu != null) { OpenChild(hot); if (child != null) child.MoveHot(1); } return true;
-                case Keys.Left: if (parent != null) { CloseMenu(); parent.Activate(); } return true;
+                case Keys.Right:
+                    if (inParts && MovePart(1)) return true;
+                    if (r != null && r.Submenu != null) { OpenChild(hot, hotPart); if (child != null) child.MoveHot(1); }
+                    return true;
+                case Keys.Left:
+                    if (inParts && MovePart(-1)) return true;
+                    if (parent != null) { CloseMenu(); parent.Activate(); }
+                    return true;
                 case Keys.Enter:
-                case Keys.Space: if (hot >= 0) RunRow(hot); return true;
+                case Keys.Space: if (hot >= 0) RunRow(hot, hotPart); return true;
                 case Keys.Escape:
                     if (parent != null) { CloseMenu(); parent.Activate(); }
                     else CloseMenu();
                     return true;
             }
             return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        bool MovePart(int dir)
+        {
+            for (int p = hotPart + dir; p >= 0 && p < rows[hot].Parts.Count; p += dir)
+                if (Actionable(hot, p)) { SetHot(hot, p); return true; }
+            return false;
         }
 
         void MoveHot(int dir)
@@ -2515,23 +2934,33 @@ namespace MihomoTray
                 i += dir;
                 if (i >= n) i = 0;
                 if (i < 0) i = n - 1;
-                if (Actionable(i)) { SetHot(i); EnsureVisible(i); return; }
+                int part = -1;
+                if (rows[i].Parts != null)
+                {
+                    // 分段落在选中的那一段，方格落在第一格
+                    part = Math.Max(0, rows[i].Parts.FindIndex(delegate(Row p) { return p.Selected; }));
+                    while (part < rows[i].Parts.Count && !Actionable(i, part)) part++;
+                }
+                if (Actionable(i, part)) { SetHot(i, part); EnsureVisible(i); return; }
             }
         }
 
-        void RunRow(int i)
+        void RunRow(int i, int part)
         {
-            if (rows[i].Submenu != null)
+            Row r = Target(i, part);
+            if (r == null) return;
+            if (r.Submenu != null)
             {
-                if (childOf == i) { CloseChild(); Activate(); Invalidate(); }
-                else OpenChild(i);
+                if (IsChildOpen(i, part)) { CloseChild(); Activate(); Invalidate(); }
+                else OpenChild(i, part);
                 return;
             }
-            Action act = rows[i].Click;
+            Action act = r.Click;
+            if (act == null) return;
             PopupMenu root = this;
             while (root.parent != null) root = root.parent;
-            root.CloseMenu(); // 先把整串菜单收起，再执行动作
-            if (act != null) root.BeginInvoke(act);
+            if (!r.KeepOpen) root.CloseMenu(); // 先把整串菜单收起，再执行动作
+            root.BeginInvoke(act);
         }
 
         protected override void Dispose(bool disposing)
@@ -2540,16 +2969,19 @@ namespace MihomoTray
             {
                 hoverTimer.Dispose();
                 if (child != null) child.Dispose();
-                if (textFont != null) textFont.Dispose();
-                if (labelFont != null) labelFont.Dispose();
-                if (glyphFont != null) glyphFont.Dispose();
-                if (headerFont != null) headerFont.Dispose();
+                DisposeFonts();
             }
             base.Dispose(disposing);
         }
     }
 
     // ═══════════════════════════ 工具 ═══════════════════════════
+    static class KitText
+    {
+        // 去掉开头的国旗，只留名字
+        public static string Plain(string name) { string code; return KitArt.SplitRegion(name, out code); }
+    }
+
     static class FontProbe
     {
         public static string First(params string[] candidates)

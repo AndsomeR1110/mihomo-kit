@@ -152,7 +152,7 @@ ok "登录自启：$AGENT_PLIST"
 
 title '5/5 启动'
 if launchctl bootstrap "gui/$UID" "$AGENT_PLIST" 2>/dev/null || open "$APP"; then
-    ok '菜单栏右上角出现小环图标即成功：点击展开菜单，⌥ + 点击直接打开面板'
+    ok '菜单栏右上角出现 m 形线路图标即成功：点击展开菜单，⌥ + 点击直接打开面板'
 else
     die "启动失败，可手动双击 $APP"
 fi

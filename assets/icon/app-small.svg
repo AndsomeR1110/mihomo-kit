@@ -1,14 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <!-- mihomo-kit 图标：圆角方块 + 「M 形线路」（两端是出发点和落地点，中间是中转）。原创设计，可自由用于本项目 -->
-  <defs>
-    <linearGradient id="bg" x1="8" y1="8" x2="504" y2="504" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#2DD4BF"/>
-      <stop offset="0.5" stop-color="#0EA5E9"/>
-      <stop offset="1" stop-color="#6366F1"/>
-    </linearGradient>
-  </defs>
-  <rect x="8" y="8" width="496" height="496" rx="104" fill="url(#bg)"/>
-  <path d="M 116 370 L 170 150 L 256 300 L 342 150 L 396 370" fill="none" stroke="#FFFFFF" stroke-width="70" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="116" cy="370" r="44" fill="#FFFFFF"/>
-  <circle cx="396" cy="370" r="44" fill="#FFFFFF"/>
+  <!-- mihomo-kit 图标「线路图」：一条线路画出 m，中间分流，右边走到终点站（出口）。原创设计，可自由用于本项目 -->
+  <!-- 16–32 像素用：满幅、线更粗、平涂 -->
+  <rect width="512" height="512" rx="104" fill="#1F2126"/>
+  <g fill="none" stroke="#FFFFFF" stroke-width="72" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 104 400 V 214 A 76 76 0 0 1 256 214 V 400"/>
+    <path d="M 256 214 A 76 76 0 0 1 408 214"/>
+    <path d="M 408 214 V 380"/>
+  </g>
+  <circle cx="408" cy="380" r="70" fill="#FF7A1A"/>
 </svg>

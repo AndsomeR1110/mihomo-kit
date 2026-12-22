@@ -38,8 +38,50 @@ if (-not (Test-Path (Join-Path $kitRoot 'panel.cmd'))) {
 . "$PSScriptRoot\common.ps1"
 Start-RunLog 'import-subscription'
 
-# 多行粘贴窗口（InputBox 只能单行）。取消返回 $null。
+# 粘贴窗口：新外观的窗口编译不出来（系统策略拦了、文件缺了…）就用系统默认样式的，不挡导入。取消返回 $null。
 function Show-ImportDialog {
+    try { . "$PSScriptRoot\kit-ui.ps1"; Initialize-KitUi } catch {
+        Write-Info ('新外观的窗口打不开，改用简单窗口（' + (Protect-LogLine $_.Exception.Message) + '）')
+        return (Show-PlainImportDialog)
+    }
+    $win = New-ImportWindow
+    try {
+        if ($win.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return $null }
+        return $win.Content
+    } finally { $win.Dispose() }
+}
+
+function New-ImportWindow {
+    $win = New-Object MihomoKit.ImportWindow((Join-Path $kitRoot 'panel-icon.ico'))
+    $win.OnInspect = { param($t) return [string[]](Get-ImportInspection $t) }
+    try {
+        $clip = [System.Windows.Forms.Clipboard]::GetText()
+        if ($clip -and $clip.Length -lt 200000 -and $clip -match '://|^proxies\s*:') { $win.Content = $clip }
+    } catch { }
+    return $win
+}
+
+# 粘贴时当场告诉人认出了什么：返回 数量, 说明。只看内容，不联网、不写文件
+function Get-ImportInspection([string]$Text) {
+    if ($Text.Length -gt 200000) { return @('', '内容很长，点「导入」后再识别') }
+    $p = ConvertFrom-ImportText $Text
+    $nodes = 0
+    if ($p.Yaml.Count -gt 0) { $nodes = @(Get-ImportNodeNames ([pscustomobject]@{ Links = @(); Yaml = $p.Yaml })).Count }
+    $total = $p.Subscriptions.Count + $p.Links.Count + $nodes
+    $parts = @()
+    if ($p.Subscriptions.Count -gt 0) { $parts += ('{0} 个订阅' -f $p.Subscriptions.Count) }
+    if ($p.Links.Count -gt 0) {
+        $byType = $p.Links | Group-Object { Get-UrlScheme $_ } | ForEach-Object { '{0} × {1}' -f $_.Name, $_.Count }
+        $parts += ('{0} 条分享链接（{1}）' -f $p.Links.Count, ($byType -join '，'))
+    }
+    if ($nodes -gt 0) { $parts += ('Clash 配置里的 {0} 个节点' -f $nodes) }
+    $msg = $(if ($parts.Count -gt 0) { '认出 ' + ($parts -join '、') } else { '还没认出可以导入的内容' })
+    $skip = $p.Unsupported.Count + $p.Unknown.Count
+    if ($skip -gt 0) { $msg += ('。另有 {0} 行认不出或不支持，会跳过' -f $skip) }
+    return @([string]$total, $msg)
+}
+
+function Show-PlainImportDialog {
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
     [System.Windows.Forms.Application]::EnableVisualStyles()

@@ -1616,6 +1616,78 @@ Invoke-Test 'Invoke-Api sends a JSON body with PATCH (proxy-mode hot switch)' {
 }
 
 # =====================================================================
+# 4b. 界面：窗口的 C# 能编译、字段读写正确；公用画法两份一致；粘贴预览
+# =====================================================================
+Write-Host ''
+Write-Host '== 4b. Windows UI (kit-ui.ps1)' -ForegroundColor Cyan
+
+Invoke-Test 'kit-art block is identical in tray/MihomoTray.cs and scripts/kit-ui.ps1' {
+    $re = '(?s)// >>> kit-art >>>.*?// <<< kit-art <<<'
+    $a = [regex]::Match([IO.File]::ReadAllText((Join-Path $RepoRoot 'tray\MihomoTray.cs'), [Text.Encoding]::UTF8), $re).Value
+    $b = [regex]::Match([IO.File]::ReadAllText((Join-Path $RepoRoot 'scripts\kit-ui.ps1'), [Text.Encoding]::UTF8), $re).Value
+    Assert-True ($a.Length -gt 5000) 'kit-art block not found in tray'
+    Assert-True ($a -ceq $b) 'kit-art 两份不一致：改了一边要同步另一边'
+}
+
+Invoke-Test 'kit-ui.ps1 compiles; node window reads and writes fields, hides the ones a type does not use' {
+    . (Join-Path $RepoRoot 'scripts\kit-ui.ps1')
+    Initialize-KitUi 'light'
+    $none = [string[]]@()
+    $w = New-Object MihomoKit.NodeWindow('t', (Join-Path $RepoRoot 'panel-icon.ico'))
+    try {
+        $w.AddType('ss', 'Shadowsocks', [string[]]@('password'))
+        $w.AddType('socks5', 'SOCKS5', [string[]]@('username', 'tls'))
+        foreach ($k in 'name', 'type', 'server', 'port') { $w.AddField($k, $k, $(if ($k -eq 'type') { 'list' } else { 'text' }), $false, $none, '') }
+        $w.AddField('password', 'p', 'text', $true, $none, '')
+        $w.AddField('username', 'u', 'text', $false, $none, '')
+        $w.AddField('tls', 'tls', 'check', $false, $none, '')
+        $w.AddField('dialer', 'd', 'combo', $false, $none, '')
+        $w.SetWide('dialer', 'help')
+        $w.Build('不用前置', 'empty')
+        $w.CreateControl()
+        Assert-Equal $w.TypeKey 'ss'
+        $w.TypeKey = 'socks5'
+        Assert-Equal $w.TypeKey 'socks5'
+        $w.SetText('name', '🇭🇰 香港家宽'); $w.SetText('server', '198.51.100.9'); $w.SetText('port', '1080')
+        $w.SetChecked('tls', $true)
+        Assert-Equal $w.GetText('name') '🇭🇰 香港家宽'
+        Assert-True $w.GetChecked('tls')
+        $w.SetDialers([string[]]@('香港组'))
+        $w.SetText('dialer', '')
+        Assert-Equal $w.GetText('dialer') '' '「不用前置」读出来是空'
+        $w.SetText('dialer', '香港组')
+        Assert-Equal $w.GetText('dialer') '香港组'
+        $w.ClearNodes(); $w.AddNode('a', 'SOCKS5 · x:1', '142 ms', 'good'); $w.SelectedNode = 0
+        $w.SetEditing($true, '142 ms'); $w.SetStatus('ok', 'good')
+        $S = @{ Saved = 0 }
+        $w.OnSave = { $S.Saved++ }
+        $w.OnSave.Invoke()
+        Assert-Equal $S.Saved 1 'callback'
+    } finally { $w.Dispose() }
+}
+
+Invoke-Test 'Import window: live preview tells what was recognised, never blocks' {
+    . (Join-Path $RepoRoot 'scripts\kit-ui.ps1')
+    Initialize-KitUi 'dark'
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'scripts\import-subscription.ps1'), [ref]$null, [ref]$null)
+    foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-ImportInspection' }, $true)) { . ([scriptblock]::Create($f.Extent.Text)) }
+    $r = @(Get-ImportInspection "https://sub.example.com/s?token=1`nvless://00000000-0000-4000-8000-000000000001@192.0.2.1:443#A`ntrojan://p@192.0.2.2:443#B`nhello")
+    Assert-Equal $r[0] '3'
+    Assert-True ($r[1].Contains('1 个订阅') -and $r[1].Contains('2 条分享链接') -and $r[1].Contains('1 行认不出')) $r[1]
+    $r = @(Get-ImportInspection 'hello')
+    Assert-Equal $r[0] '0'
+    $w = New-Object MihomoKit.ImportWindow('')
+    try {
+        $w.OnInspect = { param($t) return [string[]](Get-ImportInspection $t) }
+        $w.Content = 'trojan://p@192.0.2.2:443#B'
+        Assert-Equal $w.Content 'trojan://p@192.0.2.2:443#B'
+        $w.OnInspect = { param($t) throw 'boom' }
+        $w.Content = 'trojan://q@192.0.2.2:443#B'
+        Assert-Equal $w.Content 'trojan://q@192.0.2.2:443#B' '预览出错不影响内容'
+    } finally { $w.Dispose() }
+}
+
+# =====================================================================
 # 5. tray/MihomoTray.cs 编译验证与安全助手反射测试
 # =====================================================================
 Write-Host ''

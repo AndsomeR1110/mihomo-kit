@@ -61,7 +61,7 @@ apply_nodes() {
     out="$TMP/config.yaml"
     if ! report="$(osascript -l JavaScript "$JS" custom-save "$ROOT" "$in" "$out" 2>"$TMP/err")"; then
         restore
-        APPLY_MSG="$(sed -E 's/^.*Error: //' "$TMP/err")"
+        APPLY_MSG="$(sed -E 's/^.*Error: //; s/ \(-[0-9]+\)$//' "$TMP/err")"
         return 1
     fi
     replace_config_file "$out" || { restore; APPLY_MSG='写不进 config/config.yaml，已退回'; return 1; }
@@ -258,7 +258,7 @@ while :; do
                     next="$(jxa '(function (a) { a[+argv[1]] = JSON.parse(argv[2]); return JSON.stringify(a); })(JSON.parse(argv[0]))' "$arr" "$idx" "$NODE_JSON")"
                     save_list "$next" || true ;;
                 测速)
-                    if ! api_get /version 2 >/dev/null; then note '代理没在运行，没法测速。先在菜单栏「启动代理」。' bad; continue; fi
+                    if ! api_get /version 2 >/dev/null; then note '代理没在运行，没法测速。先在菜单栏打开代理。' bad; continue; fi
                     ms="$(node_delay "$name")"
                     if [ "${ms:-0}" -gt 0 ] 2>/dev/null; then note "「${name}」延迟 ${ms} ms。"
                     else note "「${name}」连不上：检查地址、端口、密码，以及服务器防火墙；用了前置的话，先确认前置能用。" bad; fi ;;

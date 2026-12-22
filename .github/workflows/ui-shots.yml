@@ -1,0 +1,59 @@
+# 界面截图：在真实的 Windows / macOS 上打开托盘菜单、窗口和面板并截图，存成这次运行的附件（Artifacts）。
+# 只在改到界面时跑；只产图，不判断好坏。
+name: UI shots
+
+on:
+  pull_request:
+    paths: ['tray/**', 'scripts/kit-ui.ps1', 'scripts/custom-node.ps1', 'scripts/import-subscription.ps1', 'scripts/panel-branding.ps1', 'macos/menubar/**', 'panel-icon*', 'assets/**', '.github/ci/*shots*', '.github/ci/TrayPreview.cs', '.github/ci/MenuPreview.swift', '.github/workflows/ui-shots.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 连着推几次时只留最后一次
+concurrency:
+  group: ui-shots-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: 托盘菜单、自建节点窗口、导入窗口
+        shell: cmd
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .github\ci\ui-shots.ps1 -Kit . -Out shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-windows
+          path: shots
+
+  panel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: 网页面板（zashboard + 套件外观）
+        run: bash .github/ci/panel-shots.sh scripts/panel-branding.ps1 shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-panel
+          path: shots
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: prepare（内核用来校验配置）
+        run: bash macos/scripts/prepare.sh --no-pause; bash .github/ci/fill-dummy-private.sh
+      - name: 菜单栏、自建节点窗口、导入窗口
+        run: bash .github/ci/menubar-shots.sh shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-macos
+          path: shots

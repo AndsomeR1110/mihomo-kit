@@ -169,352 +169,120 @@ if ($List -or $Stdin -or $Remove) {
 }
 
 # ═══════════════════════ 管理窗口 ═══════════════════════
-# 整个窗口放在函数里：WinForms 的类型到调用时才解析（命令行用法不加载它们）
+# 界面在 kit-ui.ps1 的 NodeWindow（C#）里，这里只管字段定义、校验、保存和测速，用回调连起来
 function Show-CustomNodeWindow {
-    Add-Type -AssemblyName System.Windows.Forms
-    Add-Type -AssemblyName System.Drawing
-    [System.Windows.Forms.Application]::EnableVisualStyles()
-
-    # 和托盘一致的配色
-    $Ui = @{
-        Accent  = [System.Drawing.Color]::FromArgb(255, 0x14, 0xB8, 0xA6)
-        Ink     = [System.Drawing.Color]::FromArgb(255, 0x1B, 0x1E, 0x2B)
-        Dim     = [System.Drawing.Color]::FromArgb(255, 0x6B, 0x70, 0x80)
-        Back    = [System.Drawing.Color]::FromArgb(255, 0xF7, 0xF8, 0xFB)
-        Good    = [System.Drawing.Color]::FromArgb(255, 0x16, 0x9B, 0x62)
-        Bad     = [System.Drawing.Color]::FromArgb(255, 0xD0, 0x45, 0x3B)
-        Font    = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
-        Bold    = New-Object System.Drawing.Font('Microsoft YaHei UI', 10, [System.Drawing.FontStyle]::Bold)
-        Mono    = New-Object System.Drawing.Font('Consolas', 9.5)
-    }
+    . "$PSScriptRoot\kit-ui.ps1"
+    Initialize-KitUi
 
     # 窗口状态放进一个哈希表里，事件处理里改它不用管作用域
     $S = @{
         Nodes   = New-Object System.Collections.Generic.List[object]
         Editing = -1          # 正在编辑第几台；-1 = 新建
         Delays  = @{}
-        Fields  = @{}         # 字段名 → 控件
-        Rows    = @{}         # 字段名 → 标签和控件（换类型时显示 / 隐藏）
-        Busy    = $false
     }
     foreach ($n in (Read-CustomNodes)) { $S.Nodes.Add((ConvertTo-CleanCustomNode $n)) }
 
-    $FieldDefs = @(
-        @{ Key = 'uuid';           Label = 'UUID';                Kind = 'text';   Secret = $true }
-        @{ Key = 'username';       Label = '用户名';              Kind = 'text' }
-        @{ Key = 'password';       Label = '密码';                Kind = 'text';   Secret = $true }
-        @{ Key = 'cipher';         Label = '加密方式';            Kind = 'list';   Items = $CustomSsCiphers }
-        @{ Key = 'tls';            Label = 'TLS';                 Kind = 'check';  Text = '启用 TLS' }
-        @{ Key = 'sni';            Label = 'SNI（伪装域名）';     Kind = 'text' }
-        @{ Key = 'insecure';       Label = '证书';                Kind = 'check';  Text = '跳过证书校验（自签证书才勾）' }
-        @{ Key = 'flow';           Label = '流控 flow';           Kind = 'combo';  Items = @('', 'xtls-rprx-vision') }
-        @{ Key = 'realityKey';     Label = 'Reality 公钥';        Kind = 'text' }
-        @{ Key = 'realityShortId'; Label = 'Reality Short ID';    Kind = 'text' }
-        @{ Key = 'fingerprint';    Label = 'TLS 指纹';            Kind = 'combo';  Items = @('', 'chrome', 'firefox', 'safari', 'edge', 'ios', 'random') }
-        @{ Key = 'network';        Label = '传输方式';            Kind = 'list';   Items = @('tcp', 'ws', 'grpc') }
-        @{ Key = 'path';           Label = '路径 / gRPC 服务名';  Kind = 'text' }
-        @{ Key = 'hostHeader';     Label = 'WS Host';             Kind = 'text' }
-        @{ Key = 'obfsPassword';   Label = '混淆密码（可空）';    Kind = 'text';   Secret = $true }
-        @{ Key = 'wgPrivateKey';   Label = '本机私钥';            Kind = 'text';   Secret = $true }
-        @{ Key = 'wgPublicKey';    Label = '对端公钥';            Kind = 'text' }
-        @{ Key = 'wgPresharedKey'; Label = '预共享密钥（可空）';  Kind = 'text';   Secret = $true }
-        @{ Key = 'wgIp';           Label = '本机地址';            Kind = 'text' }
-        @{ Key = 'wgIpv6';         Label = '本机 IPv6（可空）';   Kind = 'text' }
-        @{ Key = 'mtu';            Label = 'MTU（可空）';         Kind = 'text' }
-    )
+    $win = New-Object MihomoKit.NodeWindow('自建节点', (Join-Path $Root 'panel-icon.ico'))
+    foreach ($k in $CustomNodeTypes.Keys) { $win.AddType($k, $CustomNodeTypes[$k], [string[]]@($CustomNodeFields[$k])) }
 
-    function New-UiLabel([string]$Text, [System.Drawing.Color]$Color) {
-        $l = New-Object System.Windows.Forms.Label
-        $l.Text = $Text
-        $l.AutoSize = $true
-        $l.ForeColor = $Color
-        $l.Margin = New-Object System.Windows.Forms.Padding(0, 7, 10, 0)
-        return $l
-    }
-
-    function New-UiButton([string]$Text, [int]$Width, [bool]$Primary) {
-        $b = New-Object System.Windows.Forms.Button
-        $b.Text = $Text
-        $b.Width = $Width
-        $b.Height = 30
-        $b.FlatStyle = 'Flat'
-        $b.Margin = New-Object System.Windows.Forms.Padding(0, 0, 8, 0)
-        if ($Primary) {
-            $b.BackColor = $Ui.Accent; $b.ForeColor = [System.Drawing.Color]::White
-            $b.FlatAppearance.BorderSize = 0
-        } else {
-            $b.BackColor = [System.Drawing.Color]::White; $b.ForeColor = $Ui.Ink
-            $b.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(255, 0xD5, 0xD8, 0xE0)
-        }
-        return $b
-    }
-
-    $form = New-Object System.Windows.Forms.Form
-    $form.Text = '自建节点 · 自己的 IP / 服务器'
-    $form.StartPosition = 'CenterScreen'
-    $form.Size = New-Object System.Drawing.Size(940, 660)
-    $form.MinimumSize = New-Object System.Drawing.Size(820, 560)
-    $form.Font = $Ui.Font
-    $form.BackColor = $Ui.Back
-    $iconPath = Join-Path $Root 'panel-icon.ico'
-    if (Test-Path -LiteralPath $iconPath) { try { $form.Icon = New-Object System.Drawing.Icon($iconPath) } catch { } }
-
-    $intro = New-Object System.Windows.Forms.Label
-    $intro.Dock = 'Top'
-    $intro.Height = 52
-    $intro.Padding = New-Object System.Windows.Forms.Padding(14, 10, 14, 0)
-    $intro.ForeColor = $Ui.Dim
-    $intro.Text = "把你自己的服务器、家宽 IP、落地 IP 填在这里。保存后马上生效，不用重启，也不用管理员。`n" +
-                  "想让流量先经过某个节点再从这台出去（家宽落地常这样），在「前置」里选那个分组或节点。已有分享链接或订阅？点左下「导入链接」。"
-
-    # ── 左侧：列表 ──
-    $left = New-Object System.Windows.Forms.Panel
-    $left.Dock = 'Left'
-    $left.Width = 380
-    $left.Padding = New-Object System.Windows.Forms.Padding(14, 4, 8, 8)
-
-    $listView = New-Object System.Windows.Forms.ListView
-    $listView.Dock = 'Fill'
-    $listView.View = 'Details'
-    $listView.FullRowSelect = $true
-    $listView.HideSelection = $false
-    $listView.MultiSelect = $false
-    $listView.BorderStyle = 'FixedSingle'
-    $listView.HeaderStyle = 'Nonclickable'
-    [void]$listView.Columns.Add('名称', 120)
-    [void]$listView.Columns.Add('类型', 72)
-    [void]$listView.Columns.Add('地址', 110)
-    [void]$listView.Columns.Add('延迟', 60)
-
-    $listButtons = New-Object System.Windows.Forms.FlowLayoutPanel
-    $listButtons.Dock = 'Bottom'
-    $listButtons.Height = 40
-    $listButtons.Padding = New-Object System.Windows.Forms.Padding(0, 8, 0, 0)
-    $btnNew = New-UiButton '＋ 新建' 76 $false
-    $btnDelete = New-UiButton '删除' 60 $false
-    $btnTest = New-UiButton '测速' 60 $false
-    $btnUse = New-UiButton '设为当前出口' 108 $false
-    $listButtons.Controls.AddRange(@($btnNew, $btnDelete, $btnTest, $btnUse))
-    $left.Controls.Add($listView)
-    $left.Controls.Add($listButtons)
-
-    # ── 右侧：表单 ──
-    $right = New-Object System.Windows.Forms.Panel
-    $right.Dock = 'Fill'
-    $right.Padding = New-Object System.Windows.Forms.Padding(8, 4, 14, 8)
-
-    $formTitle = New-Object System.Windows.Forms.Label
-    $formTitle.Dock = 'Top'
-    $formTitle.Height = 28
-    $formTitle.Font = $Ui.Bold
-    $formTitle.ForeColor = $Ui.Ink
-    $formTitle.Text = '新建节点'
-
-    $grid = New-Object System.Windows.Forms.TableLayoutPanel
-    $grid.Dock = 'Fill'
-    $grid.AutoScroll = $true
-    $grid.ColumnCount = 2
-    [void]$grid.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute', 136)))
-    [void]$grid.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent', 100)))
-    $grid.Padding = New-Object System.Windows.Forms.Padding(0, 0, 18, 0)
-
-    function Add-GridRow([string]$Key, [string]$LabelText, $Control) {
-        $lbl = New-UiLabel $LabelText $Ui.Ink
-        $Control.Margin = New-Object System.Windows.Forms.Padding(0, 3, 0, 3)
-        if ($Control -is [System.Windows.Forms.TextBox] -or $Control -is [System.Windows.Forms.ComboBox]) { $Control.Dock = 'Fill' }
-        $grid.RowCount = $grid.RowCount + 1
-        [void]$grid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('AutoSize')))
-        $grid.Controls.Add($lbl, 0, $grid.RowCount - 1)
-        $grid.Controls.Add($Control, 1, $grid.RowCount - 1)
-        $S.Fields[$Key] = $Control
-        $S.Rows[$Key] = @($lbl, $Control)
-    }
-
-    function New-TextField([bool]$Secret) {
-        $t = New-Object System.Windows.Forms.TextBox
-        if ($Secret) { $t.UseSystemPasswordChar = $true; $t.Tag = 'secret' }
-        return $t
-    }
-
-    function New-ComboField($Items, [bool]$Editable) {
-        $c = New-Object System.Windows.Forms.ComboBox
-        $c.DropDownStyle = $(if ($Editable) { 'DropDown' } else { 'DropDownList' })
-        foreach ($i in $Items) { [void]$c.Items.Add($i) }
-        return $c
-    }
-
-    $typeBox = New-ComboField @($CustomNodeTypes.Values) $false
-    Add-GridRow 'name' '名称' (New-TextField $false)
-    Add-GridRow 'type' '类型' $typeBox
-    Add-GridRow 'server' '地址（IP 或域名）' (New-TextField $false)
-    Add-GridRow 'port' '端口' (New-TextField $false)
-    foreach ($d in $FieldDefs) {
-        switch ($d.Kind) {
-            'text'  { $ctl = New-TextField ([bool]$d.Secret) }
-            'list'  { $ctl = New-ComboField $d.Items $false }
-            'combo' { $ctl = New-ComboField $d.Items $true }
-            'check' { $ctl = New-Object System.Windows.Forms.CheckBox; $ctl.Text = $d.Text; $ctl.AutoSize = $true }
-        }
-        Add-GridRow $d.Key $d.Label $ctl
-    }
-    $dialerBox = New-ComboField @() $true
-    Add-GridRow 'dialer' '前置（链式）' $dialerBox
-    $showSecrets = New-Object System.Windows.Forms.CheckBox
-    $showSecrets.Text = '显示密码和密钥'
-    $showSecrets.AutoSize = $true
-    Add-GridRow '_show' '' $showSecrets
-    $S.Fields.Remove('_show')
-    $S.Fields['server'].Font = $Ui.Mono
-    $S.Fields['port'].Font = $Ui.Mono
-
-    $DialerNone = '（不用前置，直接连这台）'
-
-    # ── 底部：状态 + 保存 ──
-    $bottom = New-Object System.Windows.Forms.Panel
-    $bottom.Dock = 'Bottom'
-    $bottom.Height = 92
-    $bottom.Padding = New-Object System.Windows.Forms.Padding(14, 6, 14, 10)
-    $status = New-Object System.Windows.Forms.Label
-    $status.Dock = 'Fill'
-    $status.ForeColor = $Ui.Dim
-    $status.Text = '填好后点「保存并生效」。'
-    $actions = New-Object System.Windows.Forms.FlowLayoutPanel
-    $actions.Dock = 'Bottom'
-    $actions.Height = 34
-    $actions.FlowDirection = 'RightToLeft'
-    $btnClose = New-UiButton '关闭' 80 $false
-    $btnSave = New-UiButton '保存并生效' 120 $true
-    $btnImport = New-UiButton '导入链接…' 96 $false
-    $actions.Controls.AddRange(@($btnClose, $btnSave))
-    $importWrap = New-Object System.Windows.Forms.FlowLayoutPanel
-    $importWrap.Dock = 'Left'
-    $importWrap.Width = 120
-    $importWrap.Controls.Add($btnImport)
-    $actionsRow = New-Object System.Windows.Forms.Panel
-    $actionsRow.Dock = 'Bottom'
-    $actionsRow.Height = 34
-    $actionsRow.Controls.Add($actions)
-    $actionsRow.Controls.Add($importWrap)
-    $bottom.Controls.Add($status)
-    $bottom.Controls.Add($actionsRow)
-
-    $right.Controls.Add($grid)
-    $right.Controls.Add($formTitle)
-    $form.Controls.Add($right)
-    $form.Controls.Add($left)
-    $form.Controls.Add($bottom)
-    $form.Controls.Add($intro)
+    # 键、标签、种类（text / list / combo / check）、是否密码、可选值、灰字提示
+    $none = [string[]]@()
+    $win.AddField('name', '名称', 'text', $false, $none, '比如：香港家宽')
+    $win.AddField('type', '类型', 'list', $false, $none, '')
+    $win.AddField('server', '地址（IP 或域名）', 'text', $false, $none, '198.51.100.9')
+    $win.AddField('port', '端口', 'text', $false, $none, '443')
+    $win.AddField('uuid', 'UUID', 'text', $true, $none, '')
+    $win.AddField('username', '用户名', 'text', $false, $none, '')
+    $win.AddField('password', '密码', 'text', $true, $none, '')
+    $win.AddField('cipher', '加密方式', 'list', $false, [string[]]@($CustomSsCiphers), '')
+    $win.AddField('sni', 'SNI（伪装域名）', 'text', $false, $none, '')
+    $win.AddField('flow', '流控 flow', 'combo', $false, [string[]]@('', 'xtls-rprx-vision'), '')
+    $win.AddField('realityKey', 'Reality 公钥', 'text', $false, $none, '')
+    $win.AddField('realityShortId', 'Reality Short ID', 'text', $false, $none, '')
+    $win.AddField('fingerprint', 'TLS 指纹', 'combo', $false, [string[]]@('', 'chrome', 'firefox', 'safari', 'edge', 'ios', 'random'), '')
+    $win.AddField('network', '传输方式', 'list', $false, [string[]]@('tcp', 'ws', 'grpc'), '')
+    $win.AddField('path', '路径 / gRPC 服务名', 'text', $false, $none, '')
+    $win.AddField('hostHeader', 'WS Host', 'text', $false, $none, '')
+    $win.AddField('obfsPassword', '混淆密码（可空）', 'text', $true, $none, '')
+    $win.AddField('wgPrivateKey', '本机私钥', 'text', $true, $none, '')
+    $win.AddField('wgPublicKey', '对端公钥', 'text', $false, $none, '')
+    $win.AddField('wgPresharedKey', '预共享密钥（可空）', 'text', $true, $none, '')
+    $win.AddField('wgIp', '本机地址', 'text', $false, $none, '10.0.0.2')
+    $win.AddField('wgIpv6', '本机 IPv6（可空）', 'text', $false, $none, '')
+    $win.AddField('mtu', 'MTU（可空）', 'text', $false, $none, '')
+    $win.AddField('tls', '启用 TLS', 'check', $false, $none, '')
+    $win.AddField('insecure', '跳过证书校验（自签证书才开）', 'check', $false, $none, '')
+    $win.AddField('dialer', '前置（先经过谁）', 'combo', $false, $none, '')
+    $win.SetWide('dialer', '想让流量先走某个节点、再从这台出去时选。家宽落地一般选同地区的分组；普通服务器不用选。')
+    $win.Build('不用前置，直接连这台', "还没有自建节点。`n`n把自己的服务器、家宽 IP 或落地 IP 填在右边，保存后马上生效，不用重启，也不用管理员。")
 
     # ── 行为 ──
-    function Get-TypeKeyFromBox {
-        $i = $typeBox.SelectedIndex
-        if ($i -lt 0) { return 'ss' }
-        return @($CustomNodeTypes.Keys)[$i]
+    function Get-DelayTone([int]$Ms) {
+        if ($Ms -eq 0) { return 'bad' }
+        if ($Ms -lt 0) { return 'dim' }
+        if ($Ms -lt 300) { return 'good' }
+        if ($Ms -lt 800) { return 'warn' }
+        return 'bad'
     }
 
-    function Update-FieldVisibility {
-        $type = Get-TypeKeyFromBox
-        $want = @($CustomNodeFields[$type])
-        $grid.SuspendLayout()
-        foreach ($d in $FieldDefs) {
-            $vis = $want -contains $d.Key
-            foreach ($c in $S.Rows[$d.Key]) { $c.Visible = $vis }
-        }
-        $grid.ResumeLayout()
-    }
-
-    function Set-Status([string]$Text, [string]$Tone = 'dim') {
-        $status.Text = $Text
-        $status.ForeColor = $(switch ($Tone) { 'good' { $Ui.Good } 'bad' { $Ui.Bad } default { $Ui.Dim } })
-    }
-
-    function Update-DialerItems([string]$Current) {
-        $dialerBox.Items.Clear()
-        [void]$dialerBox.Items.Add($DialerNone)
-        $groups = @()
-        try { $groups = @(Get-ProxyGroupNamesFromText (Get-ConfigText)) } catch { }
-        foreach ($g in $groups) { if ($g -ne '默认出口') { [void]$dialerBox.Items.Add($g) } }
+    function Update-DialerItems {
+        $names = @()
+        try { $names = @(Get-ProxyGroupNamesFromText (Get-ConfigText) | Where-Object { $_ -ne '默认出口' }) } catch { }
+        $cur = $(if ($S.Editing -ge 0) { Get-CustomNodeString $S.Nodes[$S.Editing] 'name' } else { '' })
         foreach ($n in $S.Nodes) {
             $nm = Get-CustomNodeString $n 'name'
-            $cur = $(if ($S.Editing -ge 0) { Get-CustomNodeString $S.Nodes[$S.Editing] 'name' } else { '' })
-            if ($nm -and $nm -cne $cur -and -not (Get-CustomNodeString $n 'dialer')) { [void]$dialerBox.Items.Add($nm) }
+            if ($nm -and $nm -cne $cur -and -not (Get-CustomNodeString $n 'dialer')) { $names += $nm }
         }
-        if ($Current) { $dialerBox.Text = $Current } else { $dialerBox.SelectedIndex = 0 }
+        $win.SetDialers([string[]]@($names))
     }
 
     function Show-NodeInForm([int]$Index) {
         $S.Editing = $Index
         $n = $(if ($Index -ge 0) { $S.Nodes[$Index] } else { $null })
-        foreach ($k in @($S.Fields.Keys)) {
-            $c = $S.Fields[$k]
-            if ($k -eq 'type' -or $k -eq 'dialer') { continue }
-            $v = $(if ($n) { Get-CustomNodeField $n $k } else { $null })
-            if ($c -is [System.Windows.Forms.CheckBox]) { $c.Checked = Get-CustomNodeBool $n $k }
-            elseif ($c -is [System.Windows.Forms.ComboBox] -and $c.DropDownStyle -eq 'DropDownList') {
-                $c.SelectedIndex = -1
-                if ($v) { $c.SelectedItem = [string]$v }
-                if ($c.SelectedIndex -lt 0 -and $c.Items.Count -gt 0) { $c.SelectedIndex = 0 }
-            } else { $c.Text = $(if ($null -ne $v) { [string]$v } else { '' }) }
+        Update-DialerItems
+        foreach ($k in $win.FieldKeys) {
+            if ($k -eq 'type') { continue }
+            if ($win.IsCheck($k)) { $win.SetChecked($k, [bool]$(if ($n) { Get-CustomNodeBool $n $k } else { $false })) }
+            else { $win.SetText($k, [string]$(if ($n) { Get-CustomNodeString $n $k } else { '' })) }
         }
-        $type = $(if ($n) { Get-CustomNodeString $n 'type' } else { 'ss' })
-        $typeBox.SelectedIndex = [Math]::Max(0, [Array]::IndexOf(@($CustomNodeTypes.Keys), $type))
-        Update-DialerItems $(if ($n) { Get-CustomNodeString $n 'dialer' } else { '' })
-        $formTitle.Text = $(if ($n) { '编辑：' + (Get-CustomNodeString $n 'name') } else { '新建节点' })
-        $btnDelete.Enabled = $Index -ge 0
-        $btnTest.Enabled = $Index -ge 0
-        $btnUse.Enabled = $Index -ge 0
-        Update-FieldVisibility
+        $win.TypeKey = $(if ($n) { Get-CustomNodeString $n 'type' } else { 'ss' })
+        $nm = $(if ($n) { Get-CustomNodeString $n 'name' } else { '' })
+        $win.SelectedNode = $Index
+        $win.SetEditing($Index -ge 0, $(if ($nm -and $S.Delays.ContainsKey($nm)) { Get-DelayText $S.Delays[$nm] } else { '' }))
     }
 
     function Read-NodeFromForm {
-        $o = [ordered]@{ 'type' = (Get-TypeKeyFromBox) }
-        foreach ($k in @($S.Fields.Keys)) {
+        $o = [ordered]@{ 'type' = $win.TypeKey }
+        foreach ($k in $win.FieldKeys) {
             if ($k -eq 'type') { continue }
-            $c = $S.Fields[$k]
-            if ($c -is [System.Windows.Forms.CheckBox]) { $o[$k] = $c.Checked }
-            else { $o[$k] = $c.Text.Trim() }
+            if ($win.IsCheck($k)) { $o[$k] = $win.GetChecked($k) } else { $o[$k] = $win.GetText($k) }
         }
-        if ($o['dialer'] -eq $DialerNone) { $o['dialer'] = '' }
         return (ConvertTo-CleanCustomNode ([pscustomobject]$o))
     }
 
     function Update-NodeList {
-        $listView.BeginUpdate()
-        $listView.Items.Clear()
+        $win.ClearNodes()
         foreach ($n in $S.Nodes) {
             $nm = Get-CustomNodeString $n 'name'
             $srv = Get-CustomNodeString $n 'server'
             if ($srv.Contains(':')) { $srv = "[$srv]" }
-            $it = New-Object System.Windows.Forms.ListViewItem($nm)
-            [void]$it.SubItems.Add((Get-CustomNodeString $n 'type'))
-            [void]$it.SubItems.Add($srv + ':' + (Get-CustomNodeString $n 'port'))
-            $d = $(if ($S.Delays.ContainsKey($nm)) { Get-DelayText $S.Delays[$nm] } else { '' })
-            [void]$it.SubItems.Add($d)
-            if ($S.Delays.ContainsKey($nm) -and $S.Delays[$nm] -eq 0) { $it.ForeColor = $Ui.Bad }
+            $label = [string]$CustomNodeTypes[(Get-CustomNodeString $n 'type')]
+            $sub = ($label -replace '（.*$', '') + ' · ' + $srv + ':' + (Get-CustomNodeString $n 'port')
             $dl = Get-CustomNodeString $n 'dialer'
-            if ($dl) { $it.ToolTipText = "先经过「$dl」再从这台出去" }
-            [void]$listView.Items.Add($it)
+            if ($dl) { $sub += " · 经 $dl" }
+            $known = $S.Delays.ContainsKey($nm)
+            $win.AddNode($nm, $sub, $(if ($known) { Get-DelayText $S.Delays[$nm] } else { '' }), $(if ($known) { Get-DelayTone $S.Delays[$nm] } else { 'dim' }))
         }
-        $listView.EndUpdate()
-        $listView.ShowItemToolTips = $true
-        if ($S.Nodes.Count -eq 0) { Set-Status '还没有自建节点。右边填好后点「保存并生效」。' }
     }
 
     function Invoke-SaveAll([System.Collections.Generic.List[object]]$Nodes, [string]$Focus) {
-        $S.Busy = $true
-        $form.UseWaitCursor = $true
-        $btnSave.Enabled = $false
-        Set-Status '正在保存、校验并让内核加载…'
-        [System.Windows.Forms.Application]::DoEvents()
+        $win.SetStatus('正在保存、校验并让内核加载…', 'dim')
+        $win.SetBusy($true)
         try { $r = Invoke-CustomNodesApply $Nodes.ToArray() }
         catch { $r = [pscustomobject]@{ Ok = $false; Lines = @(Protect-LogLine $_.Exception.Message); Delays = @{}; Reloaded = $false } }
-        finally {
-            $S.Busy = $false
-            $form.UseWaitCursor = $false
-            $btnSave.Enabled = $true
-        }
+        finally { $win.SetBusy($false) }
         if (-not $r.Ok) {
-            Set-Status ('没有保存：' + (@($r.Lines) -join "`n")) 'bad'
+            $win.SetStatus(('没有保存：' + (@($r.Lines) -join "`n")), 'bad')
             return $false
         }
         $S.Nodes.Clear()
@@ -525,95 +293,94 @@ function Show-CustomNodeWindow {
         $tone = 'good'
         if ($Focus -and $r.Delays.ContainsKey($Focus)) {
             $ms = $r.Delays[$Focus]
-            if ($ms -gt 0) { $msg += "`n「$Focus」延迟 $ms ms，可以用了。想让它当出口，点左边「设为当前出口」。" }
+            if ($ms -gt 0) { $msg += "`n「$Focus」延迟 $ms ms，可以用了。想让它当出口，点上面「设为当前出口」。" }
             elseif ($ms -eq 0) {
                 $msg += "`n不过「$Focus」现在连不上：检查地址、端口、密码，以及服务器防火墙有没有放行。"
                 $tone = 'bad'
             }
         }
-        Set-Status $msg $tone
+        $win.SetStatus($msg, $tone)
         return $true
     }
 
-    $typeBox.Add_SelectedIndexChanged({ Update-FieldVisibility })
-    $showSecrets.Add_CheckedChanged({
-        foreach ($c in $S.Fields.Values) { if ($c -is [System.Windows.Forms.TextBox] -and $c.Tag -eq 'secret') { $c.UseSystemPasswordChar = -not $showSecrets.Checked } }
-    })
-    $listView.Add_SelectedIndexChanged({
-        if ($listView.SelectedIndices.Count -gt 0) { Show-NodeInForm $listView.SelectedIndices[0] }
-    })
-    $btnNew.Add_Click({ $listView.SelectedIndices.Clear(); Show-NodeInForm -1; $S.Fields['name'].Focus() })
+    $win.OnPick = { param($i) Show-NodeInForm $i; $win.SetStatus('改好后点「保存并生效」。', 'dim') }
+    $win.OnNew = { Show-NodeInForm -1; $win.SetStatus('填好后点「保存并生效」。', 'dim'); $win.FocusField('name') }
 
-    $btnSave.Add_Click({
-        if ($S.Busy) { return }
+    $win.OnSave = {
         $node = Read-NodeFromForm
         $others = @()
         for ($i = 0; $i -lt $S.Nodes.Count; $i++) { if ($i -ne $S.Editing) { $others += (Get-CustomNodeString $S.Nodes[$i] 'name') } }
         $errs = @(Test-CustomNode $node $others)
-        if ($errs.Count -gt 0) { Set-Status ('还差一点：' + ($errs -join '；')) 'bad'; return }
+        if ($errs.Count -gt 0) { $win.SetStatus(('还差一点：' + ($errs -join '；')), 'bad'); return }
         $next = New-Object System.Collections.Generic.List[object]
         foreach ($n in $S.Nodes) { $next.Add($n) }
         if ($S.Editing -ge 0) { $next[$S.Editing] = $node } else { $next.Add($node) }
         $name = Get-CustomNodeString $node 'name'
         if (Invoke-SaveAll $next $name) {
             for ($i = 0; $i -lt $S.Nodes.Count; $i++) {
-                if ((Get-CustomNodeString $S.Nodes[$i] 'name') -ceq $name) { $listView.Items[$i].Selected = $true; Show-NodeInForm $i; break }
+                if ((Get-CustomNodeString $S.Nodes[$i] 'name') -ceq $name) { Show-NodeInForm $i; break }
             }
         }
-    })
+    }
 
-    $btnDelete.Add_Click({
-        if ($S.Busy -or $S.Editing -lt 0) { return }
+    $win.OnDelete = {
+        if ($S.Editing -lt 0) { return }
         $name = Get-CustomNodeString $S.Nodes[$S.Editing] 'name'
-        $ans = [System.Windows.Forms.MessageBox]::Show("删掉「$name」？正在用它的分组会换回别的节点。", '删除自建节点', 'OKCancel', 'Question')
+        $ans = [System.Windows.Forms.MessageBox]::Show($win, "删掉「$name」？正在用它的分组会换回别的节点。", '删除自建节点', 'OKCancel', 'Question')
         if ($ans -ne 'OK') { return }
         $next = New-Object System.Collections.Generic.List[object]
         for ($i = 0; $i -lt $S.Nodes.Count; $i++) { if ($i -ne $S.Editing) { $next.Add($S.Nodes[$i]) } }
-        if (Invoke-SaveAll $next '') { Show-NodeInForm -1; Set-Status "已删除「$name」。" 'good' }
-    })
+        if (Invoke-SaveAll $next '') { Show-NodeInForm -1; $win.SetStatus("已删除「$name」。", 'good') }
+    }
 
-    $btnTest.Add_Click({
-        if ($S.Busy -or $S.Editing -lt 0) { return }
-        $name = Get-CustomNodeString $S.Nodes[$S.Editing] 'name'
-        Set-Status "正在测「$name」…"
-        [System.Windows.Forms.Application]::DoEvents()
-        $ms = Get-CustomNodeDelay $name
-        if ($ms -lt 0) { Set-Status '代理没在运行，没法测速。先在托盘里「启动代理」。' 'bad'; return }
-        $S.Delays[$name] = $ms
+    $win.OnTest = {
+        if ($S.Editing -lt 0) { return }
         $idx = $S.Editing
+        $name = Get-CustomNodeString $S.Nodes[$idx] 'name'
+        $win.SetStatus("正在测「$name」…", 'dim')
+        $win.SetBusy($true)
+        try { $ms = Get-CustomNodeDelay $name } finally { $win.SetBusy($false) }
+        if ($ms -lt 0) { $win.SetStatus('代理没在运行，没法测速。先在托盘里打开代理。', 'bad'); return }
+        $S.Delays[$name] = $ms
         Update-NodeList
-        if ($idx -ge 0 -and $idx -lt $listView.Items.Count) { $listView.Items[$idx].Selected = $true }
-        if ($ms -gt 0) { Set-Status "「$name」延迟 $ms ms。" 'good' }
-        else { Set-Status "「$name」连不上：检查地址、端口、密码，以及服务器防火墙；用了前置的话，先确认前置能用。" 'bad' }
-    })
+        $win.SelectedNode = $idx
+        $win.SetEditing($true, (Get-DelayText $ms))
+        if ($ms -gt 0) { $win.SetStatus("「$name」延迟 $ms ms。", 'good') }
+        else { $win.SetStatus("「$name」连不上：检查地址、端口、密码，以及服务器防火墙；用了前置的话，先确认前置能用。", 'bad') }
+    }
 
     # 设为当前出口：「全部节点」选中它，「默认出口」选「全部节点」（规则模式下大部分流量就走它了）
-    $btnUse.Add_Click({
-        if ($S.Busy -or $S.Editing -lt 0) { return }
+    $win.OnUse = {
+        if ($S.Editing -lt 0) { return }
         $name = Get-CustomNodeString $S.Nodes[$S.Editing] 'name'
         try {
             Invoke-Api ('/proxies/' + [Uri]::EscapeDataString('全部节点')) -Method 'PUT' -Body (ConvertTo-Json -InputObject @{ name = $name } -Compress) -TimeoutSec 5 | Out-Null
             try { Invoke-Api ('/proxies/' + [Uri]::EscapeDataString('默认出口')) -Method 'PUT' -Body '{"name":"全部节点"}' -TimeoutSec 5 | Out-Null } catch { }
-            Set-Status "已切到「$name」：默认出口 → 全部节点 → $name。AI 规则仍走美国组。" 'good'
+            $win.SetStatus("已切到「$name」：默认出口 → 全部节点 → $name。AI 规则仍走美国组。", 'good')
         } catch {
-            Set-Status ('没切成：' + (Get-ApiErrorMessage $_) + '（代理在运行吗？）') 'bad'
+            $win.SetStatus(('没切成：' + (Get-ApiErrorMessage $_) + '（代理在运行吗？）'), 'bad')
         }
-    })
+    }
 
-    $btnImport.Add_Click({
+    $win.OnImport = {
         $cmd = Join-Path $Root 'import-subscription.cmd'
-        try { Start-Process -FilePath $cmd -WorkingDirectory $Root | Out-Null } catch { Set-Status ('打不开导入窗口：' + $_.Exception.Message) 'bad' }
-    })
-    $btnClose.Add_Click({ $form.Close() })
-    $form.Add_FormClosing({ param($sender2, $closing) if ($S.Busy) { $closing.Cancel = $true } })
+        try { Start-Process -FilePath $cmd -WorkingDirectory $Root | Out-Null } catch { $win.SetStatus(('打不开导入窗口：' + $_.Exception.Message), 'bad') }
+    }
 
     Update-NodeList
-    if ($S.Nodes.Count -gt 0) { $listView.Items[0].Selected = $true } else { Show-NodeInForm -1 }
-    $form.Add_Shown({ $form.Activate() })
-    [void]$form.ShowDialog()
-    $form.Dispose()
+    if ($S.Nodes.Count -gt 0) { Show-NodeInForm 0; $win.SetStatus('改好后点「保存并生效」。', 'dim') }
+    else { Show-NodeInForm -1; $win.SetStatus('填好后点「保存并生效」。', 'dim') }
+    $win.Add_Shown({ $win.Activate() })
+    [void]$win.ShowDialog()
+    $win.Dispose()
 }
 
 Start-RunLog 'custom-node'
-Show-CustomNodeWindow
+try { Show-CustomNodeWindow }
+catch {
+    # 窗口是无控制台打开的：出错也要让人看见
+    Add-Type -AssemblyName System.Windows.Forms
+    [void][System.Windows.Forms.MessageBox]::Show(('打不开自建节点窗口：' + (Protect-LogLine $_.Exception.Message) + "`n`n可以先用 custom-node.cmd -List / -Stdin。"), '自建节点')
+    exit 1
+}
 exit 0
