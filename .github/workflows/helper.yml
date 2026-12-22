@@ -47,9 +47,10 @@ jobs:
           esac
           [ -n "${h:-}" ] || h="$(grep -F " $f" ../scripts/trusted-assets.sha256 | cut -d' ' -f1)"
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/$f" "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.32/$f"
-          (cd "$RUNNER_TEMP" && echo "$h  $f" | if command -v sha256sum >/dev/null; then sha256sum -c; else shasum -a 256 -c; fi)
+          test "$(openssl dgst -sha256 -r "$RUNNER_TEMP/$f" | cut -d' ' -f1)" = "$h"
           if [ "$RUNNER_OS" = Windows ]; then
-            unzip -q -o "$RUNNER_TEMP/$f" -d "$RUNNER_TEMP/core" && mv "$RUNNER_TEMP"/core/*.exe "$RUNNER_TEMP/mihomo.exe"
+            7z x -y -o"$RUNNER_TEMP/core" "$RUNNER_TEMP/$f" >/dev/null
+            mv "$RUNNER_TEMP"/core/*.exe "$RUNNER_TEMP/mihomo.exe"
             echo "MIHOMO_BIN=$RUNNER_TEMP\\mihomo.exe" >> "$GITHUB_ENV"
           else
             gunzip -c "$RUNNER_TEMP/$f" > "$RUNNER_TEMP/mihomo" && chmod +x "$RUNNER_TEMP/mihomo"
