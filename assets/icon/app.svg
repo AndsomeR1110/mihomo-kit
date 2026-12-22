@@ -2,8 +2,8 @@
   <!-- mihomo-kit 图标「线路图」：一条线路画出 m，中间分流，右边走到终点站（出口）。原创设计，可自由用于本项目 -->
   <defs>
     <linearGradient id="bg" x1="0" y1="24" x2="0" y2="488" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#3D5BFF"/>
-      <stop offset="1" stop-color="#2136DB"/>
+      <stop offset="0" stop-color="#33363E"/>
+      <stop offset="1" stop-color="#15161A"/>
     </linearGradient>
   </defs>
   <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#bg)"/>
@@ -12,5 +12,5 @@
     <path d="M 256 226 A 71 71 0 0 1 398 226"/>
     <path d="M 398 226 V 366"/>
   </g>
-  <circle cx="398" cy="372" r="52" fill="#FFC23D"/>
+  <circle cx="398" cy="372" r="52" fill="#FF7A1A"/>
 </svg>

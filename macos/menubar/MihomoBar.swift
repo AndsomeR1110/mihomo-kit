@@ -691,15 +691,15 @@ extension NSColor {
 }
 
 enum Brand {
-    static let on = NSColor(rgb: 0x2E48F0)
+    static let on = NSColor(rgb: 0x1F2126)
     static let ink = NSColor(rgb: 0xFFFFFF)          // 压在 on 上面的字和线
     static let off = NSColor(name: nil) { a in
         return NSColor(rgb: a.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 0x44474F : 0x5F646E)
     }
-    static let terminus = NSColor(rgb: 0xFFC23D)
-    static let fill = dynamic(light: 0x2E48F0, dark: 0x3D56F5)     // 按钮、开关
-    static let onFill = dynamic(light: 0xFFFFFF, dark: 0xFFFFFF)
-    static let accent = dynamic(light: 0x2B45E6, dark: 0x93A6FF)   // 强调文字
+    static let terminus = NSColor(rgb: 0xFF7A1A)
+    static let fill = dynamic(light: 0x1F2126, dark: 0xFF7A1A)     // 按钮、开关
+    static let onFill = dynamic(light: 0xFFFFFF, dark: 0x231000)
+    static let accent = dynamic(light: 0xB8430A, dark: 0xFF9A52)   // 强调文字
 
     private static func dynamic(light: Int, dark: Int) -> NSColor {
         return NSColor(name: nil) { a in NSColor(rgb: a.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light) }
