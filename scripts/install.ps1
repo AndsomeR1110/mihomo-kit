@@ -153,12 +153,17 @@ try {
             & "$PSScriptRoot\make-panel-shortcut.ps1" -NoPause
             if ($LASTEXITCODE -ne 0) { throw "创建桌面快捷方式失败（make-panel-shortcut.ps1 退出码 $LASTEXITCODE）" }
         }
+        # 助手（热更新、流量统计、首页）没装上不影响上网，只提示
+        $global:LASTEXITCODE = 0
+        & "$PSScriptRoot\install-helper.ps1" -NoPause
+        if ($LASTEXITCODE -ne 0) { Write-Warn2 '本机助手没装上，不影响上网；以后双击 install-helper.cmd 可以补装' }
         $exitCode = 0
     }
 
     Write-Host ''
     if ($ok) {
         Write-Ok "安装完成。面板：$(Get-ApiBase)/ui （桌面快捷方式免密直达，或双击 panel.cmd）"
+        Write-Info '首页：双击 kit.cmd，看出口和流量、切国家、更新套件'
         Write-Info '建议：正常使用几天后双击 mark-good.cmd，把当前配置存为「已知可用」版本'
     }
 }

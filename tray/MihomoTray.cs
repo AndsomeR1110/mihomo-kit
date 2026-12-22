@@ -71,6 +71,10 @@ namespace MihomoTray
         public static readonly string ImportScript = Path.Combine(RootDir, @"scripts\import-subscription.ps1");
         public static readonly string UpdatePanelScript = Path.Combine(RootDir, @"scripts\update-panel.ps1");
         public static readonly string CustomNodeScript = Path.Combine(RootDir, @"scripts\custom-node.ps1");
+        public static readonly string HelperCli = Path.Combine(RootDir, @"bin\kit.exe");
+        public static readonly string HelperEndpointFile = Path.Combine(RootDir, @"data\endpoint.json");
+        public static readonly string HelperTokenFile = Path.Combine(RootDir, @"data\token");
+        public const int HelperRefreshSec = 60;
         public static readonly string SubscriptionFile = Path.Combine(RootDir, @"config\private\subscription.txt");
         public static readonly string SubscriptionMetaFile = Path.Combine(RootDir, @"config\private\subscription-meta.json");
         public const string SubscriptionProvider = "nodes"; // 主订阅所在的 proxy-provider
@@ -133,6 +137,11 @@ namespace MihomoTray
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
         readonly Row header, restartRow, panelRow, reportRow, quitRow;
         readonly Row modeRow, dnsRow, importRow, customRow, updatePanelRow, moreRow, tilesRow, nodesLabel, subRow;
+        readonly Row homeRow, newVersionRow;
+        KitUpdate kitUpdate;     // 助手查到的新版；助手没在运行为 null
+        DateTime helperAt = DateTime.MinValue;
+        string toldVersion;      // 已经弹过气泡的版本，每次启动托盘只提醒一次
+        Action balloonClick;
         List<Row> groupRows = new List<Row>();
         SubscriptionStatus sub;  // 主订阅的流量 / 到期（内核读订阅响应头得来）；内核没在运行时为 null
         bool subMode;            // config\private\subscription.txt 里有订阅链接
@@ -175,8 +184,19 @@ namespace MihomoTray
             reportRow  = Row.Cmd("report", "详细状态报告", null, OpenReport);
             quitRow    = Row.Cmd("quit", "退出托盘", "内核不受影响", ExitApp);
             moreRow    = Row.Cmd("more", "更多", null, null);
-            moreRow.Submenu = delegate { return new List<Row> { restartRow, updatePanelRow, reportRow, Row.Separator(), quitRow }; };
-            tilesRow   = Row.Group(RowKind.Tiles, panelRow, importRow, customRow, moreRow);
+            bool helper = File.Exists(Config.HelperCli); // 有助手时第一格是首页，zashboard 面板收进「更多」
+            homeRow    = Row.Cmd("gauge", "首页", null, OpenHome);
+            moreRow.Submenu = delegate
+            {
+                List<Row> rows = new List<Row>();
+                if (helper) rows.Add(panelRow);
+                rows.AddRange(new[] { restartRow, updatePanelRow, reportRow, Row.Separator(), quitRow });
+                return rows;
+            };
+            if (helper) { panelRow.Text = "进阶面板"; panelRow.Hint = "zashboard"; }
+            tilesRow   = Row.Group(RowKind.Tiles, helper ? homeRow : panelRow, importRow, customRow, moreRow);
+            newVersionRow = Row.Cmd("update", "有新版", null, null);
+            newVersionRow.Submenu = NewVersionRows;
 
             subMode = SubscriptionMeta.HasSubscription();
             RebuildRows();
@@ -187,6 +207,7 @@ namespace MihomoTray
             tray.Text = "mihomo";
             tray.MouseUp += OnTrayMouseUp;
             tray.MouseDoubleClick += OnTrayDoubleClick;
+            tray.BalloonTipClicked += delegate { Action a = balloonClick; balloonClick = null; if (a != null) a(); };
             tray.Visible = true;
 
             SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
@@ -211,6 +232,7 @@ namespace MihomoTray
         void RebuildRows()
         {
             List<Row> rows = new List<Row> { header };
+            if (kitUpdate != null && kitUpdate.Notify) rows.Add(newVersionRow);
             if (state == ServiceState.Running) rows.Add(modeRow);
             if (groupRows.Count > 0)
             {
@@ -239,6 +261,79 @@ namespace MihomoTray
             }
             if (state == ServiceState.Running && (DateTime.UtcNow - exitAt).TotalSeconds >= Config.ExitRefreshSec)
                 RefreshExit();
+            if ((DateTime.UtcNow - helperAt).TotalSeconds >= Config.HelperRefreshSec) RefreshHelper();
+        }
+
+        // ── 本机助手：有没有新版 ───────────────────────────────
+        void RefreshHelper()
+        {
+            helperAt = DateTime.UtcNow;
+            if (!File.Exists(Config.HelperEndpointFile)) { SetKitUpdate(null); return; }
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                KitUpdate u = null;
+                try { u = KitHelper.GetUpdate(); } catch { }
+                Post(delegate { SetKitUpdate(u); });
+            });
+        }
+
+        void SetKitUpdate(KitUpdate u)
+        {
+            bool before = kitUpdate != null && kitUpdate.Notify, now = u != null && u.Notify;
+            kitUpdate = u;
+            if (now)
+            {
+                newVersionRow.Text = "有新版 " + u.Latest;
+                newVersionRow.Hint = u.Busy ? "正在更新…" : "现在是 " + u.Current;
+                if (toldVersion != u.Latest)
+                {
+                    toldVersion = u.Latest;
+                    Balloon("mihomo-kit 有新版 " + u.Latest, "点这里看改了什么，更不更新由你选。更新时上网不会断", ToolTipIcon.Info);
+                    balloonClick = OpenHome;
+                }
+            }
+            if (before != now) RebuildIfIdle();
+            menu.Repaint();
+        }
+
+        List<Row> NewVersionRows()
+        {
+            bool idle = kitUpdate != null && !kitUpdate.Busy;
+            Row go = Row.Cmd("update", "现在更新", "上网不会断", delegate { HelperPost("/api/update/apply", null, "正在更新", "一般一两分钟，好了托盘会自己换成新的"); });
+            Row see = Row.Cmd("report", "看看改了什么", null, OpenHome);
+            Row later = Row.Cmd("clock", "三天后再提醒", null, delegate { HelperPost("/api/update/snooze", "{}", null, null); });
+            Row skip = Row.Cmd("chevron", "跳过这一版", null, delegate { HelperPost("/api/update/skip", KitHelper.SkipBody(kitUpdate.Latest), null, null); });
+            foreach (Row r in new[] { go, later, skip }) r.Enabled = idle;
+            return new List<Row> { go, see, Row.Separator(), later, skip };
+        }
+
+        void HelperPost(string path, string json, string title, string text)
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string err = null;
+                try { KitHelper.Post(path, json); } catch (Exception ex) { err = ex.Message; }
+                Post(delegate
+                {
+                    if (err != null) Balloon("没有成功", err, ToolTipIcon.Warning);
+                    else if (title != null) Balloon(title, text, ToolTipIcon.Info);
+                    RefreshHelper();
+                });
+            });
+        }
+
+        // 首页由助手提供；kit.exe open 会先把助手叫起来，再用一次性的链接打开浏览器
+        void OpenHome()
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(Config.HelperCli, "open");
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.WorkingDirectory = Config.RootDir;
+                using (Process.Start(psi)) { }
+            }
+            catch (Exception ex) { Balloon("打不开首页", ex.Message, ToolTipIcon.Warning); }
         }
 
         void OnStateChanged()
@@ -599,7 +694,8 @@ namespace MihomoTray
 
         void OnTrayDoubleClick(object sender, MouseEventArgs e)
         {
-            if (e.Button == MouseButtons.Left) OpenPanel();
+            if (e.Button != MouseButtons.Left) return;
+            if (File.Exists(Config.HelperCli)) OpenHome(); else OpenPanel();
         }
 
         // ── 菜单动作 ──────────────────────────────────────────
@@ -1468,7 +1564,7 @@ namespace MihomoTray
             Send(PanelLink.ReadApi(), "PUT", "/providers/proxies/" + Uri.EscapeDataString(name), null, 30000);
         }
 
-        static void Send(ApiEndpoint ep, string method, string path, string json, int timeoutMs)
+        internal static void Send(ApiEndpoint ep, string method, string path, string json, int timeoutMs)
         {
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(ep.Base + path);
             req.Method = method;
@@ -1499,7 +1595,7 @@ namespace MihomoTray
             }
         }
 
-        static Dictionary<string, object> Get(ApiEndpoint ep, string path)
+        internal static Dictionary<string, object> Get(ApiEndpoint ep, string path)
         {
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(ep.Base + path);
             req.Proxy = null; // 本机 API 绝不走系统代理
@@ -1516,10 +1612,55 @@ namespace MihomoTray
             }
         }
 
-        static string Str(Dictionary<string, object> d, string key)
+        internal static string Str(Dictionary<string, object> d, string key)
         {
             object v;
             return d != null && d.TryGetValue(key, out v) && v != null ? v.ToString() : "";
+        }
+    }
+
+    // ═══════════════════════════ 本机助手（bin\kit.exe）的接口 ═══════════════════════════
+    sealed class KitUpdate
+    {
+        public string Current, Latest;
+        public bool Notify, Busy;
+
+        public static KitUpdate Parse(Dictionary<string, object> d)
+        {
+            if (d == null) return null;
+            KitUpdate u = new KitUpdate();
+            u.Current = MihomoApi.Str(d, "current");
+            u.Latest = MihomoApi.Str(d, "latest");
+            u.Notify = MihomoApi.Str(d, "notify") == "True" && u.Latest.Length > 0;
+            string state = MihomoApi.Str(d, "state");
+            u.Busy = state == "downloading" || state == "applying";
+            return u;
+        }
+    }
+
+    static class KitHelper
+    {
+        static ApiEndpoint Endpoint()
+        {
+            JavaScriptSerializer js = new JavaScriptSerializer();
+            Dictionary<string, object> d = js.DeserializeObject(File.ReadAllText(Config.HelperEndpointFile)) as Dictionary<string, object>;
+            int port;
+            if (!int.TryParse(MihomoApi.Str(d, "port"), out port) || port < 1 || port > 65535) throw new InvalidOperationException("助手没在运行");
+            ApiEndpoint ep = new ApiEndpoint();
+            ep.Base = "http://127.0.0.1:" + port;
+            ep.Secret = File.ReadAllText(Config.HelperTokenFile).Trim();
+            return ep;
+        }
+
+        public static KitUpdate GetUpdate() { return KitUpdate.Parse(MihomoApi.Get(Endpoint(), "/api/update")); }
+
+        public static void Post(string path, string json) { MihomoApi.Send(Endpoint(), "POST", path, json, 10000); }
+
+        public static string SkipBody(string version)
+        {
+            Dictionary<string, object> d = new Dictionary<string, object>();
+            d["version"] = version;
+            return new JavaScriptSerializer().Serialize(d);
         }
     }
 

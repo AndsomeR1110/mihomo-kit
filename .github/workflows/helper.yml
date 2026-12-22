@@ -1,0 +1,82 @@
+# 本机助手（kit/）的检查：三个系统上都真的编译、装、更新、退回一遍；再打一次发布包看能不能装。
+name: Helper
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths: ['kit/**', 'scripts/install-helper.ps1', 'scripts/update.ps1', 'kit.cmd', 'macos/scripts/*helper*', 'macos/scripts/kit.sh', 'macos/scripts/update.sh', '.github/release/**', '.github/workflows/helper.yml', '.github/ci/helper-*', 'CHANGELOG.md', 'VERSION']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: kit
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: kit/go.mod
+          cache: false
+      - name: 格式与静态检查
+        if: runner.os == 'Linux'
+        run: |
+          test -z "$(gofmt -l .)" || { gofmt -d .; exit 1; }
+          for o in linux windows darwin; do GOOS=$o go vet .; done
+          for f in web/*.js; do node --check --input-type=module < "$f"; done
+      - name: 测试（含真的更新一次、装坏了退回一次）
+        run: go test -count=1 ./...
+      - name: 同一套更新流程，带着登录自启再走一遍
+        if: runner.os != 'Linux'
+        env:
+          KIT_TEST_AUTOSTART: '1'
+        run: go test -count=1 -run EndToEnd ./...
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: kit/go.mod
+          cache: false
+      - name: 按发布流程打一次精简包（临时私钥）
+        run: |
+          KIT_SIGNING_KEY="$(bash .github/release/new-signing-key.sh)"
+          export KIT_SIGNING_KEY
+          bash .github/release/build.sh --lite
+          test -s dist/update.json
+          unzip -l dist/*-lite.zip | grep -E 'bin/(kit.exe|mihomo-kit.exe|kit-darwin-arm64|kit-darwin-amd64)$' | wc -l | grep -qx 4
+      - uses: actions/upload-artifact@v4
+        with: { name: lite, path: dist/*-lite.zip, retention-days: 3 }
+
+  install:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: lite, path: pkg }
+      - name: 从发布包安装助手（Windows）
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: .github\ci\helper-smoke.ps1 -Package (Get-ChildItem pkg\*.zip).FullName
+      - name: 从发布包安装助手（macOS）
+        if: runner.os == 'macOS'
+        run: bash .github/ci/helper-smoke.sh pkg/*.zip

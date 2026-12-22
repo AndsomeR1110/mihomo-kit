@@ -22,6 +22,8 @@ $HistoryDir  = Join-Path $BackupDir 'history'
 $MihomoExe   = Join-Path $BinDir 'mihomo.exe'
 $WinSWExe    = Join-Path $BinDir 'mihomo-service.exe'
 $ConfigFile  = Join-Path $ConfDir 'config.yaml'
+$HelperCli   = Join-Path $BinDir 'kit.exe'          # 本机助手的命令行
+$HelperExe   = Join-Path $BinDir 'mihomo-kit.exe'   # 本机助手的后台程序（没有窗口）
 $ServiceName = 'mihomo'
 
 # ---------- 下载文件的 SHA-256 ----------
@@ -591,6 +593,20 @@ function Get-RemoteFile([string]$Url, [string]$OutFile, [string]$Pin = '', [stri
     return $false
 }
 
+# 发布页 SHA256SUMS.txt 里某个文件的摘要。只问 GitHub 本站，不走镜像；拿不到返回 $null
+function Get-ReleaseSha256([string]$SumsUrl, [string]$Name, [string]$Proxy = '') {
+    foreach ($p in @($Proxy, '') | Select-Object -Unique) {
+        $a = @('-sSL', '--fail', '--connect-timeout', '8', '--max-time', '20')
+        if ($p) { $a += @('-x', $p) }
+        $r = Invoke-Native 'curl.exe' ($a + $SumsUrl)
+        if ($r.ExitCode -ne 0) { continue }
+        foreach ($l in @($r.Output)) {
+            if ([string]$l -match '^([0-9A-Fa-f]{64})\s+\*?(\S+)\s*$' -and $Matches[2] -ceq $Name) { return $Matches[1] }
+        }
+    }
+    return $null
+}
+
 # zashboard 上游最新版本号（GitHub 的 releases/latest 跳转到 .../tag/vX.Y.Z）；查不到返回 $null，不影响下载
 function Get-ZashboardLatestTag([string]$Proxy = '') {
     $a = @('-sI', '--connect-timeout', '6', '--max-time', '12')
@@ -1024,6 +1040,18 @@ function Get-MihomoMemoryMB {
 function Test-VergeRunning {
     $names = @('clash-verge', 'verge-mihomo', 'verge-mihomo-alpha')
     return [bool](Get-Process -Name $names -ErrorAction SilentlyContinue)
+}
+
+# ---------- 本机助手 ----------
+# 助手要以普通用户身份跑。提权的脚本里直接启动会让它带着管理员权限，所以交给桌面的 explorer 去开。
+function Start-KitHelper {
+    if (-not (Test-Path -LiteralPath $HelperExe)) { return }
+    if (Test-IsAdmin) { Start-Process -FilePath 'explorer.exe' -ArgumentList (Format-WindowsArgument $HelperExe) }
+    else { Start-Process -FilePath $HelperExe -WorkingDirectory $Root }
+}
+
+function Stop-KitHelper {
+    if (Test-Path -LiteralPath $HelperCli) { [void](Invoke-Native $HelperCli @('stop')) }
 }
 
 # ---------- 系统代理 ----------

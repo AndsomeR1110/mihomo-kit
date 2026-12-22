@@ -10,7 +10,8 @@
 #>
 param(
     [switch]$Commit,
-    [switch]$Rollback
+    [switch]$Rollback,
+    [switch]$Update    # 套件热更新时用：只换程序，不重新创建你删掉的快捷方式，原来没在运行就不启动
 )
 
 $ErrorActionPreference = 'Stop'
@@ -86,6 +87,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 # ── 2. 接管：结束旧托盘 → 替换 exe ──────────────────────────
+$wasRunning = [bool](Get-Process -Name MihomoTray -ErrorAction SilentlyContinue)
 Write-Step '结束旧托盘进程（PowerShell 版 / 旧 exe）'
 Stop-TrayProcesses
 $moved = $false
@@ -102,12 +104,16 @@ for ($attempt = 1; $attempt -le 6; $attempt++) {
 if (-not $moved) { throw "无法替换 $exe" }
 
 # ── 3. 快捷方式 ─────────────────────────────────────────────
-Write-Step '更新快捷方式（开机自启 + 桌面）'
-Set-TrayShortcuts $exe ''
+if (-not $Update) {
+    Write-Step '更新快捷方式（开机自启 + 桌面）'
+    Set-TrayShortcuts $exe ''
+}
 
 # ── 4. 启动 ─────────────────────────────────────────────────
-Write-Step '启动新托盘'
-Start-Process -FilePath $exe -WorkingDirectory $trayDir
+if (-not $Update -or $wasRunning) {
+    Write-Step '启动新托盘'
+    Start-Process -FilePath $exe -WorkingDirectory $trayDir
+}
 
 # ── 5. 可选：提交本地 git ───────────────────────────────────
 if ($Commit) {

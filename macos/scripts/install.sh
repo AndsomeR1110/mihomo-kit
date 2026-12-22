@@ -130,7 +130,11 @@ fi
 ok '守护进程运行中'
 [ "$want_shortcut" = 1 ] && run_as_user /bin/bash "$SCRIPT_DIR/make-panel-shortcut.sh" --no-pause
 
+# 助手（热更新、流量统计、首页）没装上不影响上网，只提示
+run_as_user /bin/bash "$SCRIPT_DIR/install-helper.sh" --no-pause || warn '本机助手没装上，不影响上网；以后双击 install-helper.command 可以补装'
+
 echo ''
 ok "安装完成。面板：$(api_base)/ui （桌面快捷方式免密直达，或双击 panel.command）"
+info '首页：双击 kit.command，看出口和流量、切国家、更新套件'
 info '建议：正常使用几天后双击 mark-good.command，把当前配置存为「已知可用」版本'
 info '可选：双击 macos/menubar/install.command 安装菜单栏图标（一键启停、看出口，需要 Xcode 命令行工具）'

@@ -1875,6 +1875,23 @@ Invoke-Test 'tray/MihomoTray.cs compiles cleanly with .NET Framework csc.exe (an
     }
 }
 
+Invoke-Test 'Get-ReleaseSha256 picks the exact file line; update.ps1 and kit.cmd hand over to the helper' {
+    . (Join-Path $RepoRoot 'scripts\common.ps1')
+    $dir = Join-Path $env:TEMP ('kit-sums-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $dir | Out-Null
+    try {
+        $f = Join-Path $dir 'SHA256SUMS.txt'
+        $a = 'a' * 64; $b = 'b' * 64
+        [IO.File]::WriteAllText($f, "$a  mihomo-kit-1.2.0-offline.zip`n$b  mihomo-kit-1.2.0-lite.zip`n")
+        $url = ([uri]$f).AbsoluteUri
+        Assert-Equal (Get-ReleaseSha256 $url 'mihomo-kit-1.2.0-lite.zip') $b
+        Assert-Equal ([string](Get-ReleaseSha256 $url 'mihomo-kit-1.2.0')) ''
+        Assert-Equal ([string](Get-ReleaseSha256 ($url + '.none') 'mihomo-kit-1.2.0-lite.zip')) ''
+    } finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+    $u = [IO.File]::ReadAllText((Join-Path $RepoRoot 'scripts\update.ps1'), [Text.Encoding]::UTF8)
+    Assert-True ($u -notmatch 'archive/refs/heads/main') 'update.ps1 must not install unsigned main.zip any more'
+}
+
 Write-Host ''
 Write-Host ("== Summary: {0} passed, {1} failed" -f $script:Passed, $script:Failed) -ForegroundColor $(if ($script:Failed -eq 0) { 'Green' } else { 'Red' })
 if ($script:Failed -gt 0) {

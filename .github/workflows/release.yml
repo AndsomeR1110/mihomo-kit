@@ -33,7 +33,22 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "ver=$VER" >> "$GITHUB_OUTPUT"
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: kit/go.mod
+          cache: false
+
+      - name: 检查签名私钥
+        env:
+          KIT_SIGNING_KEY: ${{ secrets.KIT_SIGNING_KEY }}
+        run: |
+          if [ -z "$KIT_SIGNING_KEY" ]; then
+            echo "::error::还没有设置 KIT_SIGNING_KEY。没有它，这一版装出去之后就再也收不到更新。怎么设见 docs/RELEASE.md"; exit 1
+          fi
+
       - name: Build packages
+        env:
+          KIT_SIGNING_KEY: ${{ secrets.KIT_SIGNING_KEY }}
         run: bash .github/release/build.sh
 
       - name: Release notes

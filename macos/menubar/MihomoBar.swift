@@ -44,6 +44,8 @@ enum Config {
     static var customNodeCommand: String { return kitRoot + "/macos/custom-node.command" }
     static var updatePanelCommand: String { return kitRoot + "/macos/update-panel.command" }
     static var scriptsDir: String { return kitRoot + "/macos/scripts" }
+    static var helperBin: String { return kitRoot + "/bin/kit" }
+    static let helperRefreshSec: TimeInterval = 60
     static let delayTestUrl = "https://www.gstatic.com/generate_204"
 }
 
@@ -512,6 +514,57 @@ struct ProxySnapshot {
 // ═══════════════════════════ 订阅：流量 / 到期 / 成员页 ═══════════════════════════
 // 流量和到期是内核每次拉订阅时从响应头 subscription-userinfo 读的（GET /providers/proxies 里各订阅的 subscriptionInfo）；
 // 订阅名称、成员页、更新间隔由 import.command 存在 config/private/<订阅名>.meta.json（import-lib.js）。
+// ═══════════════════════════ 本机助手（bin/kit）的接口 ═══════════════════════════
+struct KitUpdate {
+    var current = "", latest = "", state = "", notify = false
+    var busy: Bool { return state == "downloading" || state == "applying" }
+}
+
+enum KitHelper {
+    static var installed: Bool { return FileManager.default.isExecutableFile(atPath: Config.helperBin) }
+
+    static func endpoint() -> ApiEndpoint? {
+        guard let d = FileManager.default.contents(atPath: Config.kitRoot + "/data/endpoint.json"),
+              let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any], let port = j["port"] as? Int,
+              let tok = try? String(contentsOfFile: Config.kitRoot + "/data/token", encoding: .utf8) else { return nil }
+        return ApiEndpoint(base: "http://127.0.0.1:\(port)", port: "\(port)",
+                           secret: tok.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    // 只在后台线程调用。成功返回 (回包, nil)，否则 (nil, 给人看的原因)
+    static func call(_ method: String, _ path: String, _ json: [String: Any]? = nil) -> ([String: Any]?, String?) {
+        guard let ep = endpoint(), let url = URL(string: ep.base + path) else { return (nil, "助手没在运行") }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.setValue("Bearer " + ep.secret, forHTTPHeaderField: "Authorization")
+        if let j = json {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try? JSONSerialization.data(withJSONObject: j)
+        }
+        let sem = DispatchSemaphore(value: 0)
+        var out: [String: Any]?, err: String?
+        MihomoApi.slowSession.dataTask(with: req) { d, r, e in
+            let j = d.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
+            if let e = e { err = e.localizedDescription }
+            else if (r as? HTTPURLResponse)?.statusCode == 200 { out = j ?? [:] }
+            else { err = (j?["error"] as? [String: Any])?["message"] as? String ?? "助手没有接受" }
+            sem.signal()
+        }.resume()
+        sem.wait()
+        return (out, err)
+    }
+
+    static func update() -> KitUpdate? {
+        guard let j = call("GET", "/api/update").0 else { return nil }
+        var u = KitUpdate()
+        u.current = j["current"] as? String ?? ""
+        u.latest = j["latest"] as? String ?? ""
+        u.state = j["state"] as? String ?? ""
+        u.notify = (j["notify"] as? Bool ?? false) && !u.latest.isEmpty
+        return u
+    }
+}
+
 struct SubInfo {
     let name: String          // proxy-provider 名（sub-xxxxxxxx）
     let title: String
@@ -1476,6 +1529,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var subItem = NSMenuItem()
     var nodesLabel = NSMenuItem(), testAllItem = NSMenuItem(), nodesSep = NSMenuItem.separator()
     var importItem = NSMenuItem(), customItem = NSMenuItem(), updatePanelItem = NSMenuItem()
+    var homeItem = NSMenuItem(), newVersionItem = NSMenuItem()
+    var kitUpdate: KitUpdate?       // 助手查到的新版；助手没在运行为 nil
+    var helperAt = Date.distantPast
+    var toldVersion = ""            // 已经发过通知的版本，每次启动菜单栏只提醒一次
     var groupItems: [NSMenuItem] = []
     var groupKey = "\u{0}"
     var proxies: ProxySnapshot?
@@ -1523,7 +1580,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         header.onToggle = { [weak self] in self?.toggleService() }
         modeItem.view = modeView
         modeView.onPick = { [weak self] m in self?.setMode(m) }
-        panelItem = item("打开面板", "⌥ 点击图标", #selector(openPanel), "macwindow")
+        let helper = KitHelper.installed   // 有助手时先看首页，zashboard 面板收进「更多」
+        homeItem = item("首页", "⌥ 点击图标", #selector(openHome), "gauge")
+        homeItem.isHidden = !helper
+        newVersionItem = item("有新版", nil, nil, "arrow.up.circle.fill")
+        newVersionItem.isHidden = true
+        newVersionItem.submenu = NSMenu()
+        newVersionItem.submenu?.autoenablesItems = false
+        panelItem = helper ? item("进阶面板", "zashboard", #selector(openPanel), "macwindow")
+                           : item("打开面板", "⌥ 点击图标", #selector(openPanel), "macwindow")
         importItem = item("导入订阅 / 节点…", nil, #selector(openImport), "square.and.arrow.down")
         customItem = item("自建节点…", nil, #selector(openCustomNodes), "server.rack")
         restartItem = item("重启代理", nil, #selector(doRestart), "arrow.clockwise")
@@ -1534,7 +1599,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         moreItem.image = Icons.symbol("ellipsis.circle")
         let more = NSMenu()
         more.autoenablesItems = false
-        for it in [restartItem, updatePanelItem, reportItem] { more.addItem(it) }
+        for it in (helper ? [panelItem] : []) + [restartItem, updatePanelItem, reportItem] { more.addItem(it) }
         moreItem.submenu = more
         subItem = NSMenuItem(title: "订阅", action: nil, keyEquivalent: "")
         subItem.image = Icons.symbol("cloud")
@@ -1546,8 +1611,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.autoenablesItems = false
         menu.delegate = self
-        let items: [NSMenuItem] = [headerItem, modeItem, nodesLabel, testAllItem, nodesSep, subItem,
-                                   panelItem, importItem, customItem, moreItem,
+        let items: [NSMenuItem] = [headerItem, modeItem, newVersionItem, nodesLabel, testAllItem, nodesSep, subItem,
+                                   helper ? homeItem : panelItem, importItem, customItem, moreItem,
                                    NSMenuItem.separator(), quitItem]
         for it in items { menu.addItem(it) }
         rebuildGroupItems()
@@ -1766,7 +1831,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     // ── 状态 ──────────────────────────────────────────
+    // ── 本机助手：有没有新版 ─────────────────────────────
+    func refreshHelper() {
+        helperAt = Date()
+        if !KitHelper.installed { return }
+        DispatchQueue.global(qos: .utility).async {
+            let u = KitHelper.update()
+            DispatchQueue.main.async { self.showUpdate(u) }
+        }
+    }
+
+    func showUpdate(_ u: KitUpdate?) {
+        kitUpdate = u
+        guard let u = u, u.notify else { newVersionItem.isHidden = true; return }
+        newVersionItem.isHidden = false
+        setHint(newVersionItem, "有新版 " + u.latest, u.busy ? "正在更新…" : "现在是 " + u.current)
+        if let m = newVersionItem.submenu {
+            m.removeAllItems()
+            let go = item("现在更新", "上网不会断", #selector(updateNow), "arrow.up.circle")
+            let see = item("看看改了什么", nil, #selector(openHome), "doc.text")
+            let later = item("三天后再提醒", nil, #selector(updateLater), "clock")
+            let skip = item("跳过这一版", nil, #selector(updateSkip), "forward.end")
+            for it in [go, later, skip] { it.isEnabled = !u.busy }
+            for it in [go, see, NSMenuItem.separator(), later, skip] { m.addItem(it) }
+        }
+        if toldVersion != u.latest {
+            toldVersion = u.latest
+            Notifier.shared.post("mihomo-kit 有新版 " + u.latest, "点菜单栏图标看改了什么，更不更新由你选。更新时上网不会断")
+        }
+    }
+
+    func helperPost(_ path: String, _ json: [String: Any]? = nil, done: String? = nil) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let err = KitHelper.call("POST", path, json).1
+            DispatchQueue.main.async {
+                if let e = err { Notifier.shared.post("没有成功", e) }
+                else if let d = done { Notifier.shared.post("正在更新", d) }
+                self.refreshHelper()
+            }
+        }
+    }
+
+    @objc func updateNow() { helperPost("/api/update/apply", done: "一般一两分钟，好了菜单栏图标会自己换成新的") }
+    @objc func updateLater() { helperPost("/api/update/snooze", [:]) }
+    @objc func updateSkip() { helperPost("/api/update/skip", ["version": kitUpdate?.latest ?? ""]) }
+
+    // 首页由助手提供；kit open 会先把助手叫起来，再用一次性的链接打开浏览器
+    @objc func openHome() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = Shell.run(Config.helperBin, ["open"])
+            if r.status != 0 { DispatchQueue.main.async { Notifier.shared.post("打不开首页", r.err) } }
+        }
+    }
+
     func poll() {
+        if Date().timeIntervalSince(helperAt) >= Config.helperRefreshSec { refreshHelper() }
         if polling { return }
         polling = true
         DispatchQueue.global(qos: .utility).async {
@@ -1883,7 +2002,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // ── 菜单栏交互 ──────────────────────────────────────────
     @objc func onClick(_ sender: Any?) {
         if let ev = NSApp.currentEvent, ev.type == .leftMouseUp, ev.modifierFlags.contains(.option) {
-            openPanel()
+            if KitHelper.installed { openHome() } else { openPanel() }
             return
         }
         statusItem.menu = menu

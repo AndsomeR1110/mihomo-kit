@@ -9,6 +9,13 @@ while [ $# -gt 0 ]; do
 done
 start_run_log status
 
+if [ -x "$HELPER_BIN" ]; then
+    if "$HELPER_BIN" ping >/dev/null 2>&1; then info '助手：在后台运行（双击 kit.command 打开首页）'
+    else info '助手：没在运行，不影响上网（双击 kit.command 会启动它）'; fi
+else
+    info '助手：没装（双击 install-helper.command 补装，热更新和流量统计靠它）'
+fi
+
 title '守护进程'
 state="$(service_state)"
 if [ "$state" = missing ]; then

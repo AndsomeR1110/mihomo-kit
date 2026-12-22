@@ -1,0 +1,36 @@
+import { h, api, signIn, stopLive } from './core.js';
+import { home } from './home.js';
+import { settings } from './settings.js';
+
+const PAGES = [['', '首页', home], ['settings', '设置', settings]];
+const page = document.getElementById('page');
+const nav = document.getElementById('nav');
+
+async function show() {
+  stopLive();
+  const key = location.hash.replace(/^#\/?/, '').split('?')[0];
+  const [path, title, draw] = PAGES.find((p) => p[0] === key) || PAGES[0];
+  document.title = title + ' · mihomo-kit';
+  nav.replaceChildren(...PAGES.map(([p, t]) => h('a', { href: '#/' + p, 'aria-current': p === path && 'page' }, t)));
+  page.replaceChildren(h('p.quiet', null, '正在读取…'));
+  try { await draw(page); } catch (e) {
+    page.replaceChildren(h('section.card.stack', null, h('h2', null, e.code === 'unauthorized' ? '请重新打开这个页面' : '没读到'),
+      h('p', null, e.code === 'unauthorized' ? '这个页面只认从本机打开的链接。Windows：双击套件里的 kit.cmd，或双击托盘图标；macOS：双击 macos/kit.command，或按住 ⌥ 点菜单栏图标。' : e.message),
+      e.code !== 'unauthorized' && h('.row', null, h('button', { onclick: show }, '再试一次'))));
+    if (e.code === 'offline') setTimeout(show, 3000);
+  }
+}
+
+await signIn().catch(() => {});
+addEventListener('hashchange', show);
+// 助手更新后版本变了，整页重新加载一次，拿到新版页面
+let version;
+setInterval(async () => {
+  if (document.hidden) return;
+  try {
+    const v = (await (await fetch('/api/health')).json()).version;
+    if (version && v !== version) location.reload();
+    version = v;
+  } catch { /* 正在重启 */ }
+}, 5000);
+show();
