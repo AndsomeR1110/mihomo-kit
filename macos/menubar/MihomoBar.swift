@@ -47,11 +47,11 @@ enum Config {
     static let delayTestUrl = "https://www.gstatic.com/generate_204"
 }
 
-// 菜单尺寸（pt）：自定义状态行宽度决定菜单最小宽度；提示文字右对齐到这个制表位
+// 菜单尺寸（pt）：顶部色块的宽度决定菜单最小宽度；提示文字右对齐到制表位。
+// 制表位从文字起点算，图标和子菜单箭头各占一截（数值在 macOS runner 上量过，再大菜单会被撑宽）
 enum Layout {
     static let menuWidth: CGFloat = 316
-    static let hintTab: CGFloat = 262        // 没有图标的行（分组、节点）
-    static let hintTabWithIcon: CGFloat = 238 // 有图标的行，文字起点靠右一截
+    static func hintTab(icon: Bool, submenu: Bool) -> CGFloat { return 278 - (icon ? 20 : 0) - (submenu ? 30 : 0) }
 }
 
 // ═══════════════════════════ 日志 ═══════════════════════════
@@ -1647,7 +1647,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         it.attributedTitle = nil
         if let h = hint {
             let p = NSMutableParagraphStyle()
-            p.tabStops = [NSTextTab(textAlignment: .right, location: it.image == nil ? Layout.hintTab : Layout.hintTabWithIcon)]
+            p.tabStops = [NSTextTab(textAlignment: .right, location: Layout.hintTab(icon: it.image != nil, submenu: it.submenu != nil))]
             let s = NSMutableAttributedString(string: title, attributes: [
                 .font: NSFont.menuFont(ofSize: 0), .paragraphStyle: p])
             s.append(NSAttributedString(string: "\t" + h, attributes: [

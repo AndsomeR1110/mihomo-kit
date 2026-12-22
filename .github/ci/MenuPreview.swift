@@ -35,27 +35,7 @@ d.updateUi()
 check(d.routeStops(true) == ["本机", "默认出口", "香港组", "86 ms"], "route stops")
 check(d.modeItem.isHidden == false && d.header.toggle == true, "running menu state")
 
-// 提示文字的制表位：右对齐到哪儿刚好不把菜单撑宽
-print("::notice::menu width \(d.menu.size.width) (want \(Layout.menuWidth)), more \(d.moreItem.submenu!.size.width)")
-for (name, icon, sub) in [("plain", false, true), ("icon", true, false), ("icon+sub", true, true)] {
-    var best = 0
-    for tab in stride(from: 200, through: 320, by: 2) {
-        let m = NSMenu()
-        let v = NSMenuItem()
-        v.view = NSView(frame: NSRect(x: 0, y: 0, width: Layout.menuWidth, height: 10))
-        m.addItem(v)
-        let it = NSMenuItem(title: "x", action: nil, keyEquivalent: "")
-        if icon { it.image = Icons.symbol("cloud") }
-        if sub { it.submenu = NSMenu() }
-        let p = NSMutableParagraphStyle()
-        p.tabStops = [NSTextTab(textAlignment: .right, location: CGFloat(tab))]
-        it.attributedTitle = NSAttributedString(string: "节点\t香港 01", attributes: [.font: NSFont.menuFont(ofSize: 0), .paragraphStyle: p])
-        m.addItem(it)
-        if m.size.width <= Layout.menuWidth { best = tab }
-    }
-    print("::notice::tab \(name) max \(best)")
-}
-
+check(d.menu.size.width <= Layout.menuWidth, "menu width \(d.menu.size.width)")
 for dark in [false, true] {
     snap(d.header, "mac-header", dark: dark)
     snap(d.modeView, "mac-mode", dark: dark)
@@ -84,7 +64,7 @@ for dark in [false, true] {
     iw.window.orderOut(nil)
 }
 d.state = .stopped
-d.updateUi()
+d.onStateChanged()
 check(d.modeItem.isHidden && d.header.toggle == false && d.nodesLabel.isHidden, "stopped menu state")
 snap(d.header, "mac-header-stopped", dark: false)
 

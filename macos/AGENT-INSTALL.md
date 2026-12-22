@@ -54,7 +54,7 @@ zashboard 面板、规则集（GitHub 直连失败自动走 gh-proxy.com 镜像�
 - `status.command`（或 `bash macos/scripts/status.sh --no-pause`）：状态 **Running**、启动方式「开机自启」
 - 面板可打开（桌面快捷方式或 `panel.command`），节点延迟非 0
 - 出口实测：默认出口 ip/loc 有值；AI 出口（claude.ai）**loc=US**
-- 装了菜单栏的话：图标显示运行中，点「停止代理」不弹密码框且图标变淡，再点「启动代理」恢复
+- 装了菜单栏的话：图标显示运行中，关掉菜单顶部的开关不弹密码框且图标变淡，再打开恢复
 - 提醒用户：正常用几天后双击 `mark-good.command` 存「已知可用」版本
 
 ### 6. 交付给用户的口头说明
