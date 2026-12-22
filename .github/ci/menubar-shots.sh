@@ -13,5 +13,9 @@ cat .github/ci/MenuPreview.swift >> "$T/main.swift"
 A="$T/Preview.app/Contents"
 mkdir -p "$A/MacOS"
 sed "s|__KIT_ROOT__|$KIT|g" macos/menubar/Info.plist > "$A/Info.plist"
-xcrun swiftc -target "$(uname -m)-apple-macos12.0" -o "$A/MacOS/MihomoBar" "$T/main.swift"
+if ! xcrun swiftc -target "$(uname -m)-apple-macos12.0" -o "$A/MacOS/MihomoBar" "$T/main.swift" > "$T/log" 2>&1; then
+    cat "$T/log"
+    grep 'error:' "$T/log" | sort -u | head -n 9 | sed 's/^.*main.swift:/::error::main.swift:/'
+    exit 1
+fi
 "$A/MacOS/MihomoBar" "$OUT"
