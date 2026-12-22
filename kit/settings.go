@@ -11,14 +11,17 @@ import (
 
 // Settings：助手自己的设置（data/settings.json）。零值就是出厂默认，所以字段名都按「关掉 / 改掉默认」来起。
 type Settings struct {
-	UpdateCheckOff bool      `json:"update_check_off"`           // true = 不自动查新版
-	UpdateSkip     string    `json:"update_skip,omitempty"`      // 用户说「跳过这一版」的版本号
-	UpdateSnooze   time.Time `json:"update_snooze,omitempty"`    // 「稍后再说」到什么时候
-	UsageOff       bool      `json:"usage_off,omitempty"`        // true = 不记用量
-	UsageHideSites bool      `json:"usage_hide_sites,omitempty"` // true = 只记到服务，不记主域名
-	UsageDays      int       `json:"usage_days,omitempty"`       // 明细留多少天，0 = 90
-	AutostartSet   bool      `json:"autostart_set"`              // 登录自启已经按默认打开过一次，之后听用户的
-	Port           int       `json:"port,omitempty"`             // 网页和接口的端口，0 = 9098
+	UpdateCheckOff    bool      `json:"update_check_off"`              // true = 不自动查新版
+	UpdateSkip        string    `json:"update_skip,omitempty"`         // 用户说「跳过这一版」的版本号
+	UpdateSnooze      time.Time `json:"update_snooze,omitempty"`       // 「稍后再说」到什么时候
+	UsageOff          bool      `json:"usage_off,omitempty"`           // true = 不记用量
+	UsageHideSites    bool      `json:"usage_hide_sites,omitempty"`    // true = 只记到服务，不记主域名
+	UsageDays         int       `json:"usage_days,omitempty"`          // 明细留多少天，0 = 90
+	Way               string    `json:"way,omitempty"`                 // 打开代理用哪种办法：空 = 全局接管（TUN），system = 只设系统代理
+	SystemProxy       bool      `json:"system_proxy,omitempty"`        // 系统代理是助手打开的
+	SystemProxyPaused bool      `json:"system_proxy_paused,omitempty"` // 内核停了，暂时关掉，等它回来
+	AutostartSet      bool      `json:"autostart_set"`                 // 登录自启已经按默认打开过一次，之后听用户的
+	Port              int       `json:"port,omitempty"`                // 网页和接口的端口，0 = 9098
 }
 
 type SettingsStore struct {

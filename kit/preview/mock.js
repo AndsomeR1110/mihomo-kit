@@ -73,11 +73,40 @@
   R['GET /api/usage/timeline'] = timeline;
   R['DELETE /api/usage'] = () => { rows.length = 0; return { ok: true }; };
   R['GET /api/live'] = () => ({ running: st.kernel.running, connections: 48, up: Math.round(8e4 + 9e4 * Math.random()), down: Math.round(2.1e6 + 1.5e6 * Math.random()), items: [['youtube', 2.4e6], ['claude', 9.1e4], ['github', 3.3e4]].map(([k, n]) => ({ key: k, label: S[k][0], category: S[k][1], app: S[k][3], node: S[k][4], up: n * 0.03, down: n * (0.7 + 0.6 * Math.random()) })) });
+  // ---- 切换 ----
+  const NODES = { HK: ['🇭🇰 香港 01', '🇭🇰 香港 02', '🇭🇰 香港 03'], JP: ['🇯🇵 日本 01', '🇯🇵 日本 02'], SG: ['🇸🇬 新加坡 01'], US: ['🇺🇸 美国 01', '🇺🇸 美国 02'], TW: ['🇹🇼 台湾 01'] };
+  const LABEL = { auto: '自动选最快', HK: '香港', TW: '台湾', JP: '日本', SG: '新加坡', US: '美国' };
+  const DELAY = { '🇭🇰 香港 01': 86, '🇭🇰 香港 02': 92, '🇭🇰 香港 03': 140, '🇯🇵 日本 01': 71, '🇯🇵 日本 02': 78, '🇸🇬 新加坡 01': 118, '🇺🇸 美国 01': 188, '🇺🇸 美国 02': 164, '🇹🇼 台湾 01': 0 };
+  const sw = st.sw = { on: true, way: 'tun', mode: 'rule', guard: 'off', to: 'HK', custom: { claude: 'US' }, sites: [['example-school.edu', 'direct'], ['process:Telegram.exe', 'SG']], changes: [['单独走 美国组', 'Claude', '网页'], ['加上国家 / 地区分组：日本、新加坡、台湾', '', 'Claude Code']] };
+  const best = (k) => k === 'auto' ? '🇯🇵 日本 01' : (NODES[k] || [])[k === 'US' ? 1 : 0];
+  const reg = (n) => Object.keys(NODES).find((k) => NODES[k].includes(n)) || '';
+  const choices = () => ['auto', 'HK', 'TW', 'JP', 'SG', 'US'].map((k) => ({ key: k, label: LABEL[k], nodes: k === 'auto' ? 9 : NODES[k].length, delay: DELAY[best(k)], now: sw.to === k }));
+  const view = () => ({ running: st.kernel.running, on: sw.on && sw.mode !== 'direct', way: sw.way, tun: sw.on, system_proxy: false, can_system_proxy: true, mode: sw.mode, dns_guard: sw.guard, choices: choices(),
+    exit: { group: '默认出口', choice: sw.to, node: best(sw.to), region: reg(best(sw.to)), delay: DELAY[best(sw.to)], chain: ['默认出口', sw.to === 'auto' ? '自动选择' : LABEL[sw.to] + '组', best(sw.to)] } });
+  const down = (b) => { if (b.to === 'TW' && !b.force) { const e = new Error('「台湾」的节点现在都连不上，没有切过去'); e.code = 'region_down'; throw e; } };
+  R['GET /api/switch'] = view;
+  R['POST /api/switch'] = (q, b) => { if ('on' in b) { sw.on = b.on; if (b.on && sw.mode === 'direct') sw.mode = 'rule'; } if (b.way) sw.way = b.way; if (b.mode) sw.mode = b.mode; if ('dns_guard' in b) sw.guard = b.dns_guard ? 'on' : 'off'; return view(); };
+  R['POST /api/exit'] = (q, b) => { down(b); sw.to = b.to; return view(); };
+  const resolve = (to) => to === 'direct' ? ['direct', 'DIRECT'] : to === 'block' ? ['block', 'REJECT'] : to === 'exit' ? ['exit', best(sw.to)] : [to, best(to)];
+  const routesView = (q) => { const list = Object.keys(S).filter((k) => !k.startsWith('cat:') && (q.get('all') || !['netflix', 'microsoft'].includes(k)));
+    return { mode: sw.mode, exit: '默认出口', choices: choices(), services: list.map((k) => { const byRule = S[k][1] === 'ai' ? 'US' : S[k][4] === 'DIRECT' ? 'direct' : 'exit'; const [to, node] = resolve(sw.custom[k] || byRule);
+      return { key: k, label: S[k][0], category: S[k][1], category_label: CAT[S[k][1]], to, group: '', node, region: reg(node), delay: DELAY[node] ?? -1, custom: !!sw.custom[k], rule: 'RuleSet,ai', bytes: 0 }; }),
+      sites: sw.sites.map(([match, t]) => { const [to, node] = resolve(t); return { match, target: LABEL[t] ? LABEL[t] + '组' : t, to, node, region: reg(node) }; }) }; };
+  R['GET /api/routes'] = routesView;
+  const note = (what) => sw.changes.unshift([what, '', '网页']);
+  R['PUT /api/routes/service'] = (q, b) => { down(b); if (b.to) sw.custom[b.service] = b.to; else delete sw.custom[b.service]; note(S[b.service][0].split(' / ')[0] + (b.to ? ' 单独走 ' + (LABEL[b.to] || b.to) : ' 恢复跟着规则走')); return routesView(q); };
+  R['PUT /api/routes/site'] = (q, b) => { down(b); if (!b.match) throw new Error('写成网址（example.com）、IP 段（1.2.3.0/24）或程序名（chrome.exe）'); sw.sites = sw.sites.filter((x) => x[0] !== b.match); if (b.to) sw.sites.unshift([b.match, b.to]); note(b.match + (b.to ? ' 走 ' + (LABEL[b.to] || b.to) : ' 不再单独指定')); return routesView(q); };
+  R['GET /api/explain'] = (q) => ({ host: q.get('host') || 'example.com', service: '其他网站', rule: 'Match', chain: view().exit.chain, region: 'HK', delay: 86, unsure: false });
+  R['GET /api/groups'] = () => ({ groups: [['默认出口', 'select', ['香港组', '美国组', '日本组', '全部节点', '自动选择', 'DIRECT']], ['香港组', 'select', NODES.HK], ['美国组', 'select', NODES.US], ['日本组', 'auto', NODES.JP], ['Claude', 'select', ['默认出口', '美国组', ...Object.values(NODES).flat()]]].map(([name, type, m]) => ({ name, type, now: m[0], members: m.map((n) => ({ name: n, region: reg(n), delay: DELAY[n] ?? 86, group: !DELAY[n] })) })) });
+  R['POST /api/groups/select'] = () => R['GET /api/groups']();
+  R['POST /api/test'] = () => ({ tested: '全部节点', delays: DELAY });
+  R['GET /api/changes'] = () => ({ changes: sw.changes.map(([w, s, by], i) => ({ id: String(i), at: new Date(Date.now() - i * 37 * 6e4), by, what: s ? s + ' ' + w : w })) });
+  R['POST /api/undo'] = () => { const c = sw.changes.shift(); if (!c) throw new Error('没有可以撤销的改动'); return { undone: { what: c[0] } }; };
   R['GET /api/panel'] = () => ({ url: 'about:blank' });
   window.fetch = async (url, o = {}) => {
     const u = new URL(url, 'http://x'), f = R[(o.method || 'GET') + ' ' + u.pathname];
     let status = 200, body;
-    try { body = f ? f(u.searchParams, o.body ? JSON.parse(o.body) : undefined) : (status = 404, { error: { code: 'not_found', message: '预览里没有这个功能' } }); } catch (e) { status = 400; body = { error: { code: 'demo', message: e.message } }; }
+    try { body = f ? f(u.searchParams, o.body ? JSON.parse(o.body) : undefined) : (status = 404, { error: { code: 'not_found', message: '预览里没有这个功能' } }); } catch (e) { status = 400; body = { error: { code: e.code || 'demo', message: e.message } }; }
     const text = JSON.stringify(body);
     return { ok: status < 300, status, json: async () => JSON.parse(text) };
   };

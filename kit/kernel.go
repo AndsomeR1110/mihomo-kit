@@ -186,10 +186,26 @@ func (p kernelProxy) delay() int {
 
 func (p kernelProxy) isGroup() bool { return len(p.All) > 0 || p.Now != "" }
 
+// proxies：全部分组和节点
 func (k *Kernel) proxies() (map[string]kernelProxy, error) {
 	var r struct{ Proxies map[string]kernelProxy }
-	err := k.get("/proxies", &r)
-	return r.Proxies, err
+	if err := k.get("/proxies", &r); err != nil {
+		return nil, err
+	}
+	// 订阅里的节点不在 /proxies 里，要从来源那边补
+	ps, err := k.providers()
+	if err != nil {
+		return nil, err
+	}
+	for src, p := range ps {
+		for _, n := range p.Proxies {
+			if _, ok := r.Proxies[n.Name]; !ok {
+				n.Provider = src
+				r.Proxies[n.Name] = n
+			}
+		}
+	}
+	return r.Proxies, nil
 }
 
 type kernelProvider struct {

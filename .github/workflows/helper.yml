@@ -37,13 +37,37 @@ jobs:
           for f in web/*.js; do node --check --input-type=module < "$f"; done
       - name: 测试（含真的更新一次、装坏了退回一次）
         run: go test -count=1 ./...
-      - name: 接上真的 mihomo 内核再对一遍账（本机假网站、假节点、假订阅，不连外网）
+      - name: 准备真的 mihomo 内核（哈希对过 scripts/trusted-assets.sha256）
+        run: |
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64) f=mihomo-linux-amd64-v1.19.32.gz; h=8451100836c9eda194331c2babfad490b2faf30cebc1a04b0e76fd8ac2d35d10 ;;
+            Windows-X64) f=mihomo-windows-amd64-v1.19.32.zip ;;
+            macOS-ARM64) f=mihomo-darwin-arm64-v1.19.32.gz ;;
+            macOS-X64) f=mihomo-darwin-amd64-v1.19.32.gz ;;
+          esac
+          [ -n "${h:-}" ] || h="$(grep -F " $f" ../scripts/trusted-assets.sha256 | cut -d' ' -f1)"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$f" "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.32/$f"
+          test "$(openssl dgst -sha256 -r "$RUNNER_TEMP/$f" | cut -d' ' -f1)" = "$h"
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z x -y -o"$RUNNER_TEMP/core" "$RUNNER_TEMP/$f" >/dev/null
+            mv "$RUNNER_TEMP"/core/*.exe "$RUNNER_TEMP/mihomo.exe"
+            echo "MIHOMO_BIN=$RUNNER_TEMP\\mihomo.exe" >> "$GITHUB_ENV"
+          else
+            gunzip -c "$RUNNER_TEMP/$f" > "$RUNNER_TEMP/mihomo" && chmod +x "$RUNNER_TEMP/mihomo"
+            echo "MIHOMO_BIN=$RUNNER_TEMP/mihomo" >> "$GITHUB_ENV"
+          fi
+      - name: 接上真的内核：对账、换国家、单独指定、撤销（本机假网站、假节点、假订阅，不连外网）
+        run: go test -count=1 -run RealKernel -v . 2>&1 | grep -v 'level=info'; exit "${PIPESTATUS[0]}"
+      - name: 真的开关一次 TUN（在隔开的网络空间里）
         if: runner.os == 'Linux'
         run: |
-          curl -fsSL --retry 3 -o /tmp/m.gz https://github.com/MetaCubeX/mihomo/releases/download/v1.19.32/mihomo-linux-amd64-v1.19.32.gz
-          echo '8451100836c9eda194331c2babfad490b2faf30cebc1a04b0e76fd8ac2d35d10  /tmp/m.gz' | sha256sum -c
-          gunzip -c /tmp/m.gz > /tmp/mihomo && chmod +x /tmp/mihomo
-          MIHOMO_BIN=/tmp/mihomo go test -count=1 -run RealKernel -v . | grep -Ev 'level=info'
+          go test -c -o "$RUNNER_TEMP/kit.test" .
+          sudo unshare -n env MIHOMO_BIN="$MIHOMO_BIN" KIT_TEST_TUN=1 bash -c "ip link set lo up; '$RUNNER_TEMP/kit.test' -test.v -test.run RealKernelTun" 2>&1 | grep -v 'level=info'; exit "${PIPESTATUS[0]}"
+      - name: 真的改一次系统代理
+        if: runner.os != 'Linux'
+        env:
+          KIT_TEST_SYSPROXY: '1'
+        run: go test -count=1 -run SystemProxyForReal -v .
       - name: 同一套更新流程，带着登录自启再走一遍
         if: runner.os != 'Linux'
         env:

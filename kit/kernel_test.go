@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -31,14 +33,26 @@ type rig struct {
 	cancel   context.CancelFunc
 }
 
+// freePort 给内核挑端口：TCP 和 UDP 都要能用（内核的本机端口两样都听；Windows 会把一段段端口单独留给 UDP 不让用），
+// 而且避开系统随手分给连接用的那段，免得内核还没起来就被占走
 func freePort(t *testing.T) int {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for range 200 {
+		addr := "127.0.0.1:" + strconv.Itoa(20000+rand.IntN(12000))
+		l, err := net.Listen("tcp", addr)
+		if err != nil {
+			continue
+		}
+		u, err := net.ListenPacket("udp", addr)
+		l.Close()
+		if err != nil {
+			continue
+		}
+		u.Close()
+		return l.Addr().(*net.TCPAddr).Port
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	t.Fatal("找不到空闲端口")
+	return 0
 }
 
 func startCore(t *testing.T, bin, dir string) {
@@ -70,7 +84,7 @@ func waitUntil(t *testing.T, what string, limit time.Duration, ok func() bool) {
 	t.Fatalf("等不到：%s", what)
 }
 
-func newRig(t *testing.T, config func(r *rig, socks int, sub string) string) *rig {
+func newRig(t *testing.T, config func(r *rig, socks int, sub string) string, dead ...string) *rig {
 	bin := os.Getenv("MIHOMO_BIN")
 	if bin == "" {
 		t.Skip("没设 MIHOMO_BIN")
@@ -79,6 +93,7 @@ func newRig(t *testing.T, config func(r *rig, socks int, sub string) string) *ri
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
 		n, _ := strconv.Atoi(strings.Trim(q.URL.Path, "/"))
 		buf := make([]byte, 16<<10)
+		time.Sleep(5 * time.Millisecond) // 延迟至少 1 毫秒，0 在内核里表示不通
 		for n > 0 {
 			k, _ := w.Write(buf[:min(n, len(buf))])
 			if k == 0 {
@@ -93,6 +108,9 @@ func newRig(t *testing.T, config func(r *rig, socks int, sub string) string) *ri
 	}))
 	t.Cleanup(site.Close)
 	_, r.site, _ = net.SplitHostPort(site.Listener.Addr().String())
+	old := testURL
+	testURL = "http://127.0.0.1:" + r.site + "/1"
+	t.Cleanup(func() { testURL = old })
 
 	vps := t.TempDir()
 	socks := freePort(t)
@@ -109,6 +127,9 @@ func newRig(t *testing.T, config func(r *rig, socks int, sub string) string) *ri
 		r.pulls++
 		w.Header().Set("Profile-Usage-Url", "/sub/tok/usage")
 		_, _ = io.WriteString(w, "proxies:\n")
+		for _, n := range dead { // 连不上的节点：1 号端口没人听
+			fmt.Fprintf(w, "  - {name: %q, type: socks5, server: 127.0.0.1, port: 1}\n", n)
+		}
 		for _, n := range []string{"🇭🇰 香港 01", "🇭🇰 香港 02", "🇺🇸 美国 01", "🇯🇵 日本 01", "🇯🇵 日本 02", "🇸🇬 新加坡 01"} {
 			fmt.Fprintf(w, "  - {name: %q, type: socks5, server: 127.0.0.1, port: %d}\n", n, socks)
 		}
@@ -127,7 +148,7 @@ func newRig(t *testing.T, config func(r *rig, socks int, sub string) string) *ri
 	waitUntil(t, "内核启动", 15*time.Second, func() bool { return r.a.kernel.version() != "" })
 	waitUntil(t, "订阅加载", 15*time.Second, func() bool {
 		ps, err := r.a.kernel.providers()
-		return err == nil && len(ps["nodes"].Proxies) == 6
+		return err == nil && len(ps["nodes"].Proxies) == 6+len(dead)
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	r.cancel = cancel
@@ -294,5 +315,256 @@ func TestRealKernelTraffic(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	if again := openUsage(r.a.paths, r.a.settings).Report(time.Now(), time.Now(), "all"); again.Bytes < u.Bytes {
 		t.Errorf("重启后少了：%d < %d", again.Bytes, u.Bytes)
+	}
+}
+
+func switchConfig(r *rig, socks int, sub string) string {
+	c := rigConfig(r, socks, sub)
+	hosts := ""
+	for _, h := range []string{"www.google.com", "gemini.google.com", "openrouter.ai", "a.example.com", "www.youtube.com", "github.com"} {
+		hosts += "  " + h + ": 127.0.0.1\n"
+	}
+	c = strings.Replace(c, "hosts:\n", "hosts:\n"+hosts, 1)
+	c = strings.Replace(c, "\n# ---------- 规则（", "\nrule-providers:\n  ai:                         # 二进制规则集\n    type: file\n    behavior: domain\n    format: mrs\n    path: ./ruleset/ai.mrs\n\n# ---------- 规则（", 1)
+	return strings.Replace(c, "  - DOMAIN-SUFFIX,chatgpt.com,美国组\n", "  - DOMAIN-SUFFIX,chatgpt.com,美国组\n  - RULE-SET,ai,美国组\n", 1)
+}
+
+// chain：真的打开一次这个网站，看内核把它从哪送出去
+func (r *rig) chain(host string) []string {
+	r.t.Helper()
+	done := make(chan struct{})
+	go func() { defer close(done); r.fetch(host, 300_000) }()
+	defer func() { <-done }()
+	var got []string
+	waitUntil(r.t, "看到 "+host+" 的连接", 5*time.Second, func() bool {
+		var k kernelConns
+		if r.a.kernel.get("/connections", &k) != nil {
+			return false
+		}
+		for _, c := range k.Connections {
+			if c.host() == host && len(c.Chains) > 0 {
+				got = append([]string{}, c.Chains...)
+				return true
+			}
+		}
+		return false
+	})
+	for i, j := 0, len(got)-1; i < j; i, j = i+1, j-1 {
+		got[i], got[j] = got[j], got[i]
+	}
+	return got
+}
+
+func TestRealKernelSwitch(t *testing.T) {
+	bin := os.Getenv("MIHOMO_BIN")
+	r := newRig(t, func(r *rig, socks int, sub string) string {
+		// 做一个 mrs 规则集
+		dir := filepath.Join(r.a.paths.Config(), "ruleset")
+		write(t, r.a.paths.Root, "config/ruleset/ai.yaml", "payload:\n  - '+.openrouter.ai'\n  - '+.gemini.google.com'\n")
+		if out, err := exec.Command(bin, "convert-ruleset", "domain", "yaml", filepath.Join(dir, "ai.yaml"), filepath.Join(dir, "ai.mrs")).CombinedOutput(); err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
+		return strings.ReplaceAll(switchConfig(r, socks, sub), "https://www.gstatic.com/generate_204", "http://127.0.0.1:"+r.site+"/1")
+	}, "🇭🇰 香港 00", "🇰🇷 韩国 01")
+	orig := r.a.paths.configText()
+
+	var v switchView
+	get := func() switchView {
+		t.Helper()
+		v = switchView{}
+		if err := r.api("GET", "/api/switch", nil, &v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	names := func() string {
+		s := []string{}
+		for _, c := range v.Choices {
+			s = append(s, c.Key+strconv.Itoa(c.Nodes))
+		}
+		return strings.Join(s, " ")
+	}
+	get()
+	if !v.Running || v.Exit == nil || v.Exit.Choice != "HK" || !strings.HasSuffix(names(), "HK3 JP2 KR1 SG1 US1") || !strings.HasPrefix(names(), "auto") {
+		t.Fatalf("%+v %s", v.Exit, names())
+	}
+
+	// 选日本：订阅里有、配置里还没有这个分组，自动补上
+	exit := func(to string) error { return r.api("POST", "/api/exit", map[string]any{"to": to}, &v) }
+	if err := exit("JP"); err != nil {
+		t.Fatal(err)
+	}
+	if v.Exit.Choice != "JP" || v.Exit.Region != "JP" {
+		t.Fatalf("%+v", v.Exit)
+	}
+	if c := r.chain("www.reuters.com"); len(c) != 3 || c[0] != "默认出口" || c[1] != "日本组" || regionOf(c[2]) != "JP" {
+		t.Fatalf("实际走了 %v", c)
+	}
+	// 都不通的国家：说清楚，不切
+	if err := exit("韩国"); err == nil || !strings.Contains(err.Error(), "连不上") || get().Exit.Choice != "JP" {
+		t.Fatalf("%v %+v", err, v.Exit)
+	}
+	if err := exit("巴西"); err == nil {
+		t.Fatal("没有的国家应该报错")
+	}
+	// 香港组原来选的节点（第一个）是坏的，切过去时自动换成能用的
+	if err := exit("香港"); err != nil || v.Exit.Choice != "HK" || v.Exit.Node == "🇭🇰 香港 00" {
+		t.Fatalf("%v %+v", err, v.Exit)
+	}
+	if err := exit("🇯🇵 日本 02"); err != nil || v.Exit.Node != "🇯🇵 日本 02" {
+		t.Fatalf("%v %+v", err, v.Exit)
+	}
+	if err := exit("auto"); err != nil || v.Exit.Choice != "auto" {
+		t.Fatalf("%v %+v", err, v.Exit)
+	}
+
+	// 单独指定服务和网站
+	var rt routesView
+	svc := func(key, to string) {
+		t.Helper()
+		if err := r.api("PUT", "/api/routes/service", map[string]any{"service": key, "to": to}, &rt); err != nil {
+			t.Fatal(key, to, err)
+		}
+	}
+	site := func(match, to string) {
+		t.Helper()
+		if err := r.api("PUT", "/api/routes/site", map[string]any{"match": match, "to": to}, &rt); err != nil {
+			t.Fatal(match, to, err)
+		}
+	}
+	svc("chatgpt", "JP")
+	svc("Google", "SG")
+	svc("youtube", "🇭🇰 香港 02")
+	site("https://a.example.com/x?y=1", "US")
+	row := func(key string) routeRow {
+		for _, s := range rt.Services {
+			if s.Key == key {
+				return s
+			}
+		}
+		t.Fatalf("没有 %s", key)
+		return routeRow{}
+	}
+	if x := row("chatgpt"); !x.Custom || x.To != "JP" || x.Region != "JP" {
+		t.Errorf("%+v", x)
+	}
+	if x := row("claude"); x.Custom || x.To != "US" || x.Region != "US" {
+		t.Errorf("%+v", x)
+	}
+	// 页面上写的，和内核真的送出去的，一家一家对
+	want := map[string]string{"chatgpt.com": "JP", "claude.ai": "US", "www.google.com": "SG", "gemini.google.com": "US", "openrouter.ai": "US", "a.example.com": "US", "www.youtube.com": "HK", "www.bilibili.com": ""}
+	for h, reg := range want {
+		real := r.chain(h)
+		var e explainView
+		if err := r.api("GET", "/api/explain?host="+h, nil, &e); err != nil {
+			t.Fatal(h, err)
+		}
+		if h == "www.bilibili.com" {
+			e.Host = h // 查的时候去掉了 www.
+		}
+		if strings.Join(real, "→") != strings.Join(e.Chain, "→") || regionOf(real[len(real)-1]) != reg {
+			t.Errorf("%s：内核走 %v，助手说 %v（%s）", h, real, e.Chain, e.Rule)
+		}
+	}
+	if text := r.a.paths.configText(); !strings.Contains(text, "# 4. 必须走美国") || !strings.Contains(text, "path: ./ruleset/ai.mrs") {
+		t.Error("用户自己的内容不该动")
+	}
+
+	// 恢复：两样都取消以后，只剩地区分组
+	svc("chatgpt", "")
+	svc("google", "")
+	svc("youtube", "")
+	site("a.example.com", "")
+	text := r.a.paths.configText()
+	if strings.Contains(text, "kit-routes") || strings.Contains(text, "kit-rules") || strings.Contains(text, "kit-sites") || strings.Contains(text, "kit-sets") {
+		t.Error(text)
+	}
+	if row("chatgpt").To != "US" {
+		t.Errorf("%+v", row("chatgpt"))
+	}
+
+	// 内核不认的配置：不写进去、不影响正在跑的
+	if _, err := r.a.switcher.changer.Edit("测试", "写坏", func(c *confText) error { c.lines = append(c.lines, "proxy-groups: 坏"); return nil }); err == nil || r.a.paths.configText() != text {
+		t.Fatalf("坏配置应该拦下：%v", err)
+	}
+	// 一路撤销，回到最初
+	n := 0
+	for ; n < 20; n++ {
+		if err := r.api("POST", "/api/undo", nil, nil); err != nil {
+			if !strings.Contains(err.Error(), "没有可以撤销") {
+				t.Fatal(err)
+			}
+			break
+		}
+	}
+	if n != 9 || r.a.paths.configText() != orig {
+		t.Errorf("撤销了 %d 次，配置没回到原样", n)
+	}
+	// 模式
+	if err := r.api("POST", "/api/switch", map[string]any{"mode": "global"}, &v); err != nil || v.Mode != "global" || configScalar(r.a.paths.configText(), "mode", "") != "global" {
+		t.Fatalf("%v %+v", err, v)
+	}
+	if c := r.chain("www.bilibili.com"); c[0] != "GLOBAL" || c[1] != "默认出口" {
+		t.Errorf("全局模式走了 %v", c)
+	}
+}
+
+// TestRealKernelTun：真的开关一次 TUN 和防 DNS 泄露。要在独立的网络空间里跑（unshare -n），不然会把整台机器的网接管了
+func TestRealKernelTun(t *testing.T) {
+	if os.Getenv("KIT_TEST_TUN") == "" {
+		t.Skip("没设 KIT_TEST_TUN")
+	}
+	r := newRig(t, func(r *rig, socks int, sub string) string {
+		c := rigConfig(r, socks, sub)
+		for _, f := range []string{"on.yaml", "off.yaml"} {
+			b, err := os.ReadFile("../config/dns/" + f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b = []byte(regexp.MustCompile(`(?m)^.*rule-set:.*\n`).ReplaceAllString(string(b), "")) // 测试里没下载规则集
+			write(t, r.a.paths.Root, "config/dns/"+f, string(b))
+		}
+		tpl := templateConf(t)
+		a, b := tpl.section("tun")
+		tpl.lines = tpl.lines[a:b]
+		tpl.setScalar("tun", "enable", "false")
+		return strings.Replace(c, "tun:\n  enable: false\n", "dns:\n  enable: false\n"+tpl.String()+"\n", 1)
+	})
+	var v switchView
+	set := func(body map[string]any) error { v = switchView{}; return r.api("POST", "/api/switch", body, &v) }
+	saved := func(key string) string { return parseConf(r.a.paths.configText()).scalarIn("tun", key) }
+	if err := set(map[string]any{"on": true}); err != nil || !v.On || !v.Tun || saved("enable") != "true" {
+		t.Fatalf("%v %+v", err, v)
+	}
+	guard := v.DNSGuard
+	err := set(map[string]any{"dns_guard": true})
+	c, _ := r.a.kernel.configs()
+	switch {
+	case err == nil:
+		if v.DNSGuard != "on" || !v.Tun || !c.Tun.StrictRoute || !c.Tun.Enable {
+			t.Fatalf("%+v %+v", v, c)
+		}
+	case strings.Contains(err.Error(), "已退回原样"): // 有的容器不支持 IPv6，strict-route 建不起来：正好看退得干不干净
+		t.Log(err)
+		if !c.Tun.Enable || c.Tun.StrictRoute || r.a.switcher.dnsGuard() != guard {
+			t.Fatalf("没退干净：%+v", c)
+		}
+	default:
+		t.Fatal(err)
+	}
+	if err := r.api("POST", "/api/exit", map[string]any{"to": "US"}, &v); err != nil || !v.Tun {
+		t.Fatalf("%v %+v", err, v) // 换国家不能把 TUN 弄掉
+	}
+	if err := set(map[string]any{"dns_guard": false}); err != nil || v.DNSGuard != "off" || !v.Tun {
+		t.Fatalf("%v %+v", err, v)
+	}
+	if err := set(map[string]any{"on": false}); err != nil || v.On || v.Tun || saved("enable") != "false" {
+		t.Fatalf("%v %+v", err, v)
+	}
+	if err := set(map[string]any{"mode": "direct"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := set(map[string]any{"on": true}); err != nil || !v.On || v.Mode != "rule" {
+		t.Fatalf("从直连打开应该回到规则模式：%v %+v", err, v)
 	}
 }

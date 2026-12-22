@@ -6,8 +6,11 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
+	"unsafe"
 )
 
 const (
@@ -113,3 +116,88 @@ func rebuildTray(p Paths) string {
 func restartSelf(p Paths) error { return startDaemon(p) }
 
 func refuseElevated() error { return nil }
+
+// writeConfigFile 用系统的「替换文件」：内容换掉，原文件的权限（只给本人和系统看）留着
+func writeConfigFile(path string, data []byte, perm os.FileMode) error {
+	if _, err := os.Stat(path); err != nil {
+		return writeFileAtomic(path, data, perm)
+	}
+	tmp := path + ".tmp-" + randomHex(6)
+	if err := os.WriteFile(tmp, data, perm); err != nil {
+		return err
+	}
+	defer os.Remove(tmp)
+	to, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	from, err := syscall.UTF16PtrFromString(tmp)
+	if err != nil {
+		return err
+	}
+	proc := syscall.NewLazyDLL(system32("kernel32.dll")).NewProc("ReplaceFileW")
+	if ok, _, _ := proc.Call(uintptr(unsafe.Pointer(to)), uintptr(unsafe.Pointer(from)), 0, 0, 0, 0); ok != 0 {
+		return nil
+	}
+	return os.WriteFile(path, data, perm) // 有程序正开着它时替换不了，直接写
+}
+
+const inetKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings`
+
+const proxyBypass = `localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;<local>`
+
+var regValue = regexp.MustCompile(`REG_\w+\s+(.*\S)`)
+
+func inetValue(name string) string {
+	out, err := regExe("query", inetKey, "/v", name)
+	if err != nil {
+		return ""
+	}
+	if m := regValue.FindStringSubmatch(out); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+// sysProxyGet：系统代理现在指向哪（没开返回空）
+func sysProxyGet() (string, error) {
+	if n, _ := strconv.ParseInt(inetValue("ProxyEnable"), 0, 64); n == 0 {
+		return "", nil
+	}
+	return inetValue("ProxyServer"), nil
+}
+
+// sysProxySet 打开并指向 addr；addr 为空 = 关掉。只改当前用户，不需要管理员
+func sysProxySet(addr string) error {
+	enable := "0"
+	if addr != "" {
+		enable = "1"
+		for _, kv := range [][2]string{{"ProxyServer", addr}, {"ProxyOverride", proxyBypass}} {
+			if _, err := regExe("add", inetKey, "/v", kv[0], "/t", "REG_SZ", "/d", kv[1], "/f"); err != nil {
+				return errors.New("改不了系统代理设置")
+			}
+		}
+	}
+	if _, err := regExe("add", inetKey, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", enable, "/f"); err != nil {
+		return errors.New("改不了系统代理设置")
+	}
+	// 告诉正在运行的程序设置变了，不用重开浏览器
+	set := syscall.NewLazyDLL(system32("wininet.dll")).NewProc("InternetSetOptionW")
+	const settingsChanged, refresh = 39, 37
+	_, _, _ = set.Call(0, settingsChanged, 0, 0)
+	_, _, _ = set.Call(0, refresh, 0, 0)
+	return nil
+}
+
+func flushDNS() {
+	cmd := exec.Command(system32("ipconfig.exe"), "/flushdns")
+	hideWindow(cmd)
+	_ = cmd.Run()
+}
+
+// startKernel：安装时给过当前用户启停这个服务的权限的话，不用管理员就能启动
+func startKernel(Paths) error {
+	cmd := exec.Command(system32("sc.exe"), "start", "mihomo")
+	hideWindow(cmd)
+	return cmd.Run()
+}

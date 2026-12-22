@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -105,6 +106,11 @@ func callDaemon(p Paths, e Endpoint, timeout time.Duration, method, path string,
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	who := os.Getenv("KIT_CLIENT") // Agent 可以在这里报自己的名字，改动记录里就看得出是谁改的
+	if who == "" {
+		who = "cli"
+	}
+	req.Header.Set("X-Kit-Client", url.PathEscape(who))
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(tok)))
 	resp, err := localHTTP.Do(req)
 	if err != nil {

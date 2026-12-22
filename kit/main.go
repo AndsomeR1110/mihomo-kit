@@ -179,6 +179,14 @@ func commands() []command {
 	return []command{
 		{"open", "打开首页（不带任何参数也是这个）", (*cli).open},
 		{"status", "代理开没开、走哪个节点、有没有新版", (*cli).status},
+		{"on", "打开代理", (*cli).turnOn},
+		{"off", "关掉代理（直连）", (*cli).turnOff},
+		{"to [国家|节点|auto]", "换出口：kit to 日本；不带参数列出能去哪", (*cli).to},
+		{"where [网址]", "哪个服务走哪；带网址就查这个网站从哪出去", (*cli).where},
+		{"route <服务|网址|程序> <去哪>", "单独指定：kit route chatgpt 日本；写 default 恢复", (*cli).route},
+		{"test [分组]", "测延迟", (*cli).test},
+		{"changes", "配置改过什么", (*cli).changes},
+		{"undo", "撤销最近一次改配置", (*cli).undo},
 		{"quota", "订阅还剩多少流量、哪天到期", (*cli).quota},
 		{"usage [范围] [--all|--direct]", "流量花在哪：today、yesterday、7d、30d、month、2026-12-01、2026-12-01..2026-12-07", (*cli).usage},
 		{"timeline [哪天]", "某天每个小时干了什么", (*cli).timeline},
@@ -473,6 +481,13 @@ func (c *cli) ping([]string) error {
 }
 
 func (c *cli) uninstall([]string) error {
+	if cur, e := sysProxyGet(); e == nil && cur != "" && cur == newSwitcher(&App{paths: c.p, kernel: newKernel(c.p)}).proxyAddr() {
+		_ = sysProxySet("") // 助手不在就没人看着它了，别留着；换回全局接管，不然内核开着却没有流量走它
+		if a, err := newApp(c.p); err == nil {
+			_ = a.settings.Update(func(s *Settings) { s.SystemProxy, s.Way = false, "" })
+			_ = a.switcher.setTun(true)
+		}
+	}
 	err := setAutostart(c.p, false)
 	if err == nil {
 		err = openSettings(c.p).Update(func(s *Settings) { s.AutostartSet = true })
