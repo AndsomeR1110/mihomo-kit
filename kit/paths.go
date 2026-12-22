@@ -142,3 +142,11 @@ func readJSONFile(path string, v any) error {
 	}
 	return json.Unmarshal(b, v)
 }
+
+func readText(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}

@@ -43,6 +43,7 @@ type App struct {
 	usage     *UsageStore
 	collector *Collector
 	quota     *Quota
+	switcher  *Switcher
 	version   string
 	port      int
 	started   time.Time
@@ -67,6 +68,7 @@ func newApp(p Paths) (*App, error) {
 	a.usage = openUsage(p, a.settings)
 	a.collector = newCollector(a)
 	a.quota = newQuota(a)
+	a.switcher = newSwitcher(a)
 	return a, nil
 }
 
@@ -101,6 +103,18 @@ func (a *App) routes() map[string]handler {
 		"GET /api/usage":          a.apiUsage,
 		"GET /api/usage/timeline": a.apiTimeline,
 		"DELETE /api/usage":       a.apiUsageClear,
+		"GET /api/switch":         a.apiSwitch,
+		"POST /api/switch":        a.apiSwitchSet,
+		"POST /api/exit":          a.apiExit,
+		"GET /api/routes":         a.apiRoutes,
+		"PUT /api/routes/service": a.apiRouteService,
+		"PUT /api/routes/site":    a.apiRouteSite,
+		"GET /api/explain":        a.apiExplain,
+		"GET /api/groups":         a.apiGroups,
+		"POST /api/groups/select": a.apiGroupSelect,
+		"POST /api/test":          a.apiTest,
+		"GET /api/changes":        a.apiChanges,
+		"POST /api/undo":          a.apiUndo,
 		"GET /api/panel":          a.apiPanel,
 		"POST /api/ticket":        a.apiTicket,
 		"POST /api/token/reset":   a.apiTokenReset,
@@ -490,5 +504,5 @@ func (a *App) run(ctx context.Context) error {
 
 // jobs：后台一直跑的活
 func (a *App) jobs() []func(context.Context) {
-	return []func(context.Context){a.updater.loop, a.collector.loop, a.quota.loop}
+	return []func(context.Context){a.updater.loop, a.collector.loop, a.quota.loop, a.switcher.loop}
 }

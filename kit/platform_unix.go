@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 )
@@ -164,3 +165,97 @@ func refuseElevated() error {
 	}
 	return nil
 }
+
+func writeConfigFile(path string, data []byte, perm os.FileMode) error {
+	return writeFileAtomic(path, data, perm)
+}
+
+const networksetup = "/usr/sbin/networksetup"
+
+var errNoSysProxy = errors.New("这个系统没有「系统代理」开关")
+
+// sysProxyGet：系统代理现在指向哪（没开返回空）
+func sysProxyGet() (string, error) {
+	if runtime.GOOS != "darwin" {
+		return "", errNoSysProxy
+	}
+	out, err := exec.Command("/usr/sbin/scutil", "--proxy").Output()
+	if err != nil {
+		return "", err
+	}
+	v := map[string]string{}
+	for _, l := range strings.Split(string(out), "\n") {
+		if k, x, ok := strings.Cut(l, " : "); ok {
+			v[strings.TrimSpace(k)] = strings.TrimSpace(x)
+		}
+	}
+	if v["HTTPSEnable"] != "1" {
+		return "", nil
+	}
+	return v["HTTPSProxy"] + ":" + v["HTTPSPort"], nil
+}
+
+func networkServices() []string {
+	out, err := exec.Command(networksetup, "-listallnetworkservices").Output()
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for i, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if i > 0 && l != "" && !strings.HasPrefix(l, "*") { // 第一行是说明，带 * 的是停用的
+			names = append(names, l)
+		}
+	}
+	return names
+}
+
+// sysProxySet 给每个网络服务（Wi-Fi、网线……）都设上；addr 为空 = 关掉
+func sysProxySet(addr string) error {
+	if runtime.GOOS != "darwin" {
+		return errNoSysProxy
+	}
+	kinds := []string{"webproxy", "securewebproxy", "socksfirewallproxy"}
+	host, port, _ := strings.Cut(addr, ":")
+	if addr != "" {
+		if _, err := strconv.Atoi(port); err != nil {
+			return errors.New("端口不对")
+		}
+	}
+	done := 0
+	var last string
+	for _, svc := range networkServices() {
+		ok := true
+		run := func(args ...string) {
+			// 失败时它常常退出码还是 0，只在输出里写 Error
+			if out, err := exec.Command(networksetup, args...).CombinedOutput(); err != nil || strings.Contains(string(out), "rror") || strings.Contains(string(out), "requires admin") {
+				ok, last = false, strings.TrimSpace(string(out))
+			}
+		}
+		for _, k := range kinds {
+			if addr == "" {
+				run("-set"+k+"state", svc, "off")
+			} else {
+				run("-set"+k, svc, host, port)
+				run("-set"+k+"state", svc, "on")
+			}
+		}
+		if addr != "" {
+			run("-setproxybypassdomains", svc, "localhost", "127.0.0.1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "*.local", "169.254/16")
+		}
+		if ok {
+			done++
+		}
+	}
+	if done == 0 {
+		return fmt.Errorf("系统不让改代理设置（要用管理员账户登录）：%s", last)
+	}
+	return nil
+}
+
+func flushDNS() {
+	if runtime.GOOS == "darwin" {
+		_ = exec.Command("/usr/bin/dscacheutil", "-flushcache").Run()
+	}
+}
+
+func startKernel(Paths) error { return errors.New("需要管理员") }

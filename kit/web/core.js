@@ -36,7 +36,7 @@ export async function api(method, path, body) {
   try {
     r = await fetch(path, {
       method,
-      headers: { Authorization: 'Bearer ' + (localStorage.getItem(KEY) || ''), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      headers: { 'X-Kit-Client': 'page', Authorization: 'Bearer ' + (localStorage.getItem(KEY) || ''), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch { throw new ApiError('offline', '连不上助手，它可能正在重启'); }
