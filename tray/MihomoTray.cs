@@ -1,4 +1,4 @@
-// MihomoTray.cs — mihomo 托盘管家 v3
+﻿// MihomoTray.cs — mihomo 托盘管家 v3
 // 单文件 C# WinForms 托盘程序，由 .NET Framework 4.x 自带 csc 编译（C# 5 语法，无外部依赖）。
 // 编译与部署见同目录 build.ps1 / README.md。本文件编码：UTF-8 with BOM。
 //
