@@ -35,4 +35,26 @@ try {
     [void](Kit ping); Assert ($rc -ne 0) '助手已停'
 } finally { Get-Content (Join-Path $kit 'logs\helper.log') -Encoding UTF8 -ErrorAction SilentlyContinue | Select-Object -Last 40 }
 Write-Host '助手安装冒烟通过'
+
+# 从 1.1.1 升上来：先照老版 update.cmd 的做法换脚本，再装助手；自己的配置一个字都不能动
+$old = Join-Path $env:TEMP 'kit-old'
+Remove-Item $old -Recurse -Force -ErrorAction SilentlyContinue
+& curl.exe -fsSL --retry 3 -o "$env:TEMP\old.zip" https://github.com/AndsomeR1110/mihomo-kit/releases/download/v1.1.1/mihomo-kit-1.1.1-lite.zip
+Assert ($LASTEXITCODE -eq 0) '下载 1.1.1'
+Expand-Archive -Path "$env:TEMP\old.zip" -DestinationPath $old
+$oldKit = (Get-ChildItem $old -Directory | Select-Object -First 1).FullName
+$mine = (Get-FileHash (Join-Path $oldKit 'config\config.yaml')).Hash
+Copy-Item (Join-Path $dir 'mihomo-kit\*') $oldKit -Force -ErrorAction SilentlyContinue
+Copy-Item (Join-Path $dir 'mihomo-kit\scripts\*') (Join-Path $oldKit 'scripts') -Recurse -Force
+$kit = $oldKit
+try {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $kit 'scripts\install-helper.ps1') -Package $Package -NoPause
+    Assert ($LASTEXITCODE -eq 0) '老版本上装助手'
+    $s = Kit status --json | ConvertFrom-Json
+    Assert ($rc -eq 0 -and $s.version) '老版本升上来后助手能用'
+    Assert ((Get-FileHash (Join-Path $kit 'config\config.yaml')).Hash -eq $mine) '自己的 config.yaml 没动'
+    Assert ((Test-Path (Join-Path $kit 'config\config.template.yaml')) -and (Test-Path (Join-Path $kit 'config\dns\on.yaml'))) '出厂配置和 DNS 方案补齐'
+    Assert ((Get-FileHash (Join-Path $kit 'tray\MihomoTray.cs')).Hash -eq (Get-FileHash (Join-Path $dir 'mihomo-kit\tray\MihomoTray.cs')).Hash) '托盘源码换新'
+    [void](Kit uninstall)
+} finally { Get-Content (Join-Path $kit 'logs\helper.log') -Encoding UTF8 -ErrorAction SilentlyContinue | Select-Object -Last 20 }
 exit 0
