@@ -9,7 +9,7 @@ KIT=$PWD
 mkdir -p "$OUT"; OUT="$(realpath "$OUT")"
 T="$(mktemp -d)"
 PIDS=''
-cleanup() { for p in $PIDS; do kill "$p" 2>/dev/null || true; done; rm -rf "$T"; }
+cleanup() { for p in $PIDS; do kill "$p" 2>/dev/null || true; done; sleep 1; rm -rf "$T" 2>/dev/null || true; }
 trap cleanup EXIT
 
 curl -fsSL --retry 3 https://github.com/MetaCubeX/mihomo/releases/download/v1.19.32/mihomo-linux-amd64-v1.19.32.gz | gunzip > "$T/mihomo"
