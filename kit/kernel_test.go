@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -554,4 +555,69 @@ func TestRealKernelTun(t *testing.T) {
 	if err := set(map[string]any{"on": true}); err != nil || !v.On || v.Mode != "rule" {
 		t.Fatalf("从直连打开应该回到规则模式：%v %+v", err, v)
 	}
+}
+
+// Agent 能用的几样，接着真内核走一遍
+func TestRealKernelAgent(t *testing.T) {
+	r := newRig(t, rigConfig)
+	orig := r.a.paths.configText()
+	var got map[string]any
+	if err := r.api("GET", "/api/config?section=proxy-providers", nil, &got); err != nil || strings.Contains(got["text"].(string), "/sub/tok") || !strings.Contains(got["text"].(string), hidden) {
+		t.Fatalf("%v %v", err, got)
+	}
+	edit := func(old, repl string, dry bool) error {
+		return r.api("POST", "/api/config", map[string]any{"old": old, "new": repl, "what": "测试改动", "dry_run": dry}, nil)
+	}
+	for _, x := range [][2]string{{"没有这段", "x"}, {"type: select", "type: x"}, {"external-controller: 127.0.0.1", "external-controller: 0.0.0.0"}, {"  - MATCH,默认出口", "  - MATCH,不存在的组"}} {
+		if err := edit(x[0], x[1], false); err == nil || r.a.paths.configText() != orig {
+			t.Errorf("该拦下：%s → %s（%v）", x[0], x[1], err)
+		}
+	}
+	add := "  - DOMAIN-SUFFIX,reuters.com,美国组\n  - MATCH,默认出口"
+	if err := edit("  - MATCH,默认出口", add, true); err != nil || r.a.paths.configText() != orig {
+		t.Fatalf("只检查不该写：%v", err)
+	}
+	if err := edit("  - MATCH,默认出口", add, false); err != nil {
+		t.Fatal(err)
+	}
+	if c := r.chain("www.reuters.com"); c[0] != "美国组" {
+		t.Errorf("改完没生效：%v", c)
+	}
+	var ch struct{ Changes []changeRecord }
+	if err := r.api("GET", "/api/changes", nil, &ch); err != nil || len(ch.Changes) != 1 || ch.Changes[0].What != "测试改动" || ch.Changes[0].By != "命令行" || ch.Changes[0].Before != "" {
+		t.Fatalf("%v %+v", err, ch)
+	}
+	if err := r.api("POST", "/api/undo", nil, nil); err != nil || r.a.paths.configText() != orig {
+		t.Fatalf("撤销：%v", err)
+	}
+}
+
+// 导入走的是套件原来的脚本，只有 Windows 和 macOS 有
+func TestRealKernelImport(t *testing.T) {
+	if runtime.GOOS == "linux" {
+		t.Skip("Linux 上没有导入脚本")
+	}
+	r := newRig(t, rigConfig)
+	root := r.a.paths.Root
+	for _, dir := range []string{"scripts", "macos/scripts"} {
+		if err := os.CopyFS(filepath.Join(root, dir), os.DirFS(filepath.Join("..", dir))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{"panel.cmd", "config/config.template.yaml", "config/dns/on.yaml", "config/dns/off.yaml"} {
+		if _, err := os.Stat(filepath.Join(root, f)); err != nil {
+			if err := copyFile(filepath.Join("..", f), filepath.Join(root, f), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var out struct{ Report []string }
+	if err := r.api("POST", "/api/import", map[string]any{"text": "ss://YWVzLTEyOC1nY206dGVzdA==@127.0.0.1:9#%F0%9F%87%B9%F0%9F%87%BC%20TW-导入"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	t.Log(out.Report)
+	waitUntil(t, "新节点", 10*time.Second, func() bool {
+		all, err := r.a.kernel.proxies()
+		return err == nil && len(regionNodes(all)["TW"]) == 1
+	})
 }

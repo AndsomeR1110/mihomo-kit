@@ -102,6 +102,8 @@
   R['POST /api/test'] = () => ({ tested: '全部节点', delays: DELAY });
   R['GET /api/changes'] = () => ({ changes: sw.changes.map(([w, s, by], i) => ({ id: String(i), at: new Date(Date.now() - i * 37 * 6e4), by, what: s ? s + ' ' + w : w })) });
   R['POST /api/undo'] = () => { const c = sw.changes.shift(); if (!c) throw new Error('没有可以撤销的改动'); return { undone: { what: c[0] } }; };
+  R['GET /api/agent'] = () => ({ cli: 'C:\\mihomo\\bin\\kit.exe', root: 'C:\\mihomo', api: 'http://127.0.0.1:9098', token_file: 'C:\\mihomo\\data\\token', guide: 'C:\\mihomo\\AGENTS.md', windows: true });
+  R['POST /api/token/reset'] = () => ({ token: 'demo' });
   R['GET /api/panel'] = () => ({ url: 'about:blank' });
   window.fetch = async (url, o = {}) => {
     const u = new URL(url, 'http://x'), f = R[(o.method || 'GET') + ' ' + u.pathname];

@@ -195,6 +195,7 @@ func commands() []command {
 		{"stop", "停掉助手（不影响上网）", (*cli).stopHelper},
 		{"ping", "助手在不在运行（退出码 0 = 在）", (*cli).ping},
 		{"uninstall", "停掉助手并取消登录自启（用量记录留着）", (*cli).uninstall},
+		{"mcp", "给 Agent 用的 MCP 服务（Claude Code、Codex、Cursor 等自己会启动它）", (*cli).mcp},
 		{"api <方法> <路径> [JSON]", "直接调助手的接口", (*cli).api},
 	}
 }
@@ -232,7 +233,7 @@ func runCLI(p Paths, args []string) error {
 	}
 	for _, cmd := range commands() {
 		if name, _, _ := strings.Cut(cmd.usage, " "); name == rest[0] {
-			if name != "stop" && name != "ping" && name != "uninstall" { // 这几个不该顺手把助手叫起来
+			if name != "stop" && name != "ping" && name != "uninstall" && name != "mcp" { // 这几个不该顺手把助手叫起来
 				e, err := ensureDaemon(p)
 				if err != nil {
 					return err

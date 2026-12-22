@@ -2,9 +2,10 @@ import { h, api, signIn, stopLive } from './core.js';
 import { home } from './home.js';
 import { routes } from './switch.js';
 import { traffic } from './traffic.js';
+import { agent } from './agent.js';
 import { settings } from './settings.js';
 
-const PAGES = [['', '首页', home], ['routes', '分流', routes], ['traffic', '流量', traffic], ['settings', '设置', settings]];
+const PAGES = [['', '首页', home], ['routes', '分流', routes], ['traffic', '流量', traffic], ['agent', 'Agent', agent], ['settings', '设置', settings]];
 const page = document.getElementById('page');
 const nav = document.getElementById('nav');
 
