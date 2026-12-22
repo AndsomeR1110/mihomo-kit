@@ -199,9 +199,13 @@ func TestUpdateEndToEnd(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	limit := "5s"
+	if realAutostart {
+		limit = "15s"
+	}
 	build := t.TempDir()
 	compile := func(version, broken string) (cli, daemon string) {
-		flags := "-X main.buildVersion=" + version + " -X main.updateKey=" + publicKeyOf(testSeed) + " -X main.updateBase=" + srv.URL + "/ -X main.startLimit=5s -X main.testBreak=" + broken
+		flags := "-X main.buildVersion=" + version + " -X main.updateKey=" + publicKeyOf(testSeed) + " -X main.updateBase=" + srv.URL + "/ -X main.startLimit=" + limit + " -X main.testBreak=" + broken
 		cli = filepath.Join(build, "kit-"+version+exeSuffix())
 		daemon = cli
 		args := [][]string{{cli, flags}}

@@ -146,11 +146,18 @@ func runApply(p Paths) error {
 		// 托盘 / 菜单栏是在用户电脑上现编译的，装过才重编；编不过保留旧的
 		rec.Note = rebuildTray(p)
 	}
-	_ = writeJSONFile(applyRecordFile(p), rec)
 	_ = os.Remove(journalFile(p))
 	if err != nil {
-		_ = startDaemon(p)
+		// 等旧助手回来了再写结果：等着看结果的命令行、网页这时才好说「已退回」。
+		// macOS 的 launchd 会让刚退出过的程序歇 10 秒再起，所以多等一会
+		if e := startDaemon(p); e == nil {
+			e = waitDaemon(p, job.From, 30*time.Second)
+			if e != nil {
+				rec.Error += "；旧版助手也没起来，重新登录或双击 kit 试试"
+			}
+		}
 	}
+	_ = writeJSONFile(applyRecordFile(p), rec)
 	_ = os.RemoveAll(job.Stage)
 	pruneUpdateBackups(p, job.Backup)
 	return err
