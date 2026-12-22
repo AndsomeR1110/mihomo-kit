@@ -22,5 +22,8 @@ if [ -e "$SUDOERS_FILE" ]; then
     rm -f "$SUDOERS_FILE"
     ok '已撤销菜单栏的免密启停授权'
 fi
+if [ -x "$HELPER_BIN" ]; then
+    run_as_user "$HELPER_BIN" uninstall >/dev/null 2>&1 && ok '本机助手已停止，不再随登录启动'
+fi
 info '菜单栏图标如果装过：双击 macos/menubar/uninstall.command 卸载'
 info '如需恢复 IPv6：双击 system-tweaks-revert.command'

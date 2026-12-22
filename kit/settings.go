@@ -14,6 +14,7 @@ type Settings struct {
 	UpdateCheckOff bool      `json:"update_check_off"`        // true = 不自动查新版
 	UpdateSkip     string    `json:"update_skip,omitempty"`   // 用户说「跳过这一版」的版本号
 	UpdateSnooze   time.Time `json:"update_snooze,omitempty"` // 「稍后再说」到什么时候
+	AutostartSet   bool      `json:"autostart_set"`           // 登录自启已经按默认打开过一次，之后听用户的
 	Port           int       `json:"port,omitempty"`          // 网页和接口的端口，0 = 9098
 }
 

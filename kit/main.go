@@ -20,6 +20,10 @@ import (
 
 func main() {
 	args, root := takeFlag(os.Args[1:], "--root")
+	// Windows 上双击 mihomo-kit.exe，或由登录启动项、安装脚本直接打开
+	if exe := filepath.Base(os.Args[0]); len(args) == 0 && strings.EqualFold(exe, "mihomo-kit.exe") {
+		args = []string{"serve"}
+	}
 	if len(args) > 0 && args[0] == "__selftest" {
 		fmt.Println("ok " + buildVersion)
 		return
@@ -76,7 +80,7 @@ func serve(p Paths) error {
 		return err
 	}
 	if recoverUpdate(p) {
-		return startDaemon(p) // 文件刚退回过，用退回后的程序重新启动
+		return restartSelf(p) // 文件刚退回过，用退回后的程序重新启动
 	}
 	if e, err := findDaemon(p); err == nil {
 		log.Printf("已经有一个助手在运行（进程 %d），本次退出", e.PID)
@@ -177,6 +181,8 @@ func commands() []command {
 		{"update [--check]", "更新套件到最新版；--check 只查不更", (*cli).update},
 		{"autostart on|off", "助手要不要随登录启动", (*cli).autostart},
 		{"stop", "停掉助手（不影响上网）", (*cli).stopHelper},
+		{"ping", "助手在不在运行（退出码 0 = 在）", (*cli).ping},
+		{"uninstall", "停掉助手并取消登录自启（用量记录留着）", (*cli).uninstall},
 		{"api <方法> <路径> [JSON]", "直接调助手的接口", (*cli).api},
 	}
 }
@@ -214,7 +220,7 @@ func runCLI(p Paths, args []string) error {
 	}
 	for _, cmd := range commands() {
 		if name, _, _ := strings.Cut(cmd.usage, " "); name == rest[0] {
-			if name != "stop" {
+			if name != "stop" && name != "ping" && name != "uninstall" { // 这几个不该顺手把助手叫起来
 				e, err := ensureDaemon(p)
 				if err != nil {
 					return err
@@ -358,6 +364,26 @@ func (c *cli) stopHelper([]string) error {
 		c.say("助手已停，上网不受影响")
 	}
 	return nil
+}
+
+func (c *cli) ping([]string) error {
+	e, err := findDaemon(c.p)
+	if err != nil {
+		return err
+	}
+	if c.json {
+		return json.NewEncoder(c.out).Encode(e)
+	}
+	c.say("助手 %s 在运行：%s", e.Version, e.base())
+	return nil
+}
+
+func (c *cli) uninstall([]string) error {
+	err := setAutostart(c.p, false)
+	if err == nil {
+		err = openSettings(c.p).Update(func(s *Settings) { s.AutostartSet = true })
+	}
+	return errors.Join(err, c.stopHelper(nil))
 }
 
 func (c *cli) api(args []string) error {

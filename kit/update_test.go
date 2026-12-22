@@ -178,7 +178,9 @@ func TestUpdateEndToEnd(t *testing.T) {
 	if testing.Short() {
 		t.Skip()
 	}
-	if runtime.GOOS == "darwin" {
+	// 默认不碰这台电脑的登录启动项；自动检查里会带着它再跑一遍
+	realAutostart := os.Getenv("KIT_TEST_AUTOSTART") == "1"
+	if runtime.GOOS == "darwin" && !realAutostart {
 		t.Setenv("HOME", t.TempDir())
 	}
 	files := map[string][]byte{}
@@ -249,6 +251,11 @@ func TestUpdateEndToEnd(t *testing.T) {
 	write(t, root, "config/config.yaml", "external-controller: 127.0.0.1:1\nsecret: mine\n")
 	write(t, root, "config/dns/on.yaml", "我改过")
 	write(t, root, "config/private/nodes.yaml", "我的节点")
+	if realAutostart {
+		defer func() { _ = setAutostart(p, false) }()
+	} else {
+		write(t, root, "data/settings.json", `{"autostart_set":true}`)
+	}
 	defer stopDaemon(p)
 
 	run := func(args ...string) (string, error) {

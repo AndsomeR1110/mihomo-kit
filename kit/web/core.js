@@ -1,0 +1,105 @@
+// 公用：造元素、调接口、提示、轮询
+export function h(tag, props, ...kids) {
+  const [name, ...cls] = tag.split('.');
+  const el = document.createElement(name || 'div');
+  if (cls.length) el.className = cls.join(' ');
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'style') for (const [p, x] of Object.entries(v)) el.style.setProperty(p, x);
+    else if (k in el && k !== 'list' && typeof v !== 'string') el[k] = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  add(el, kids);
+  return el;
+}
+function add(el, kids) {
+  for (const k of kids) {
+    if (Array.isArray(k)) add(el, k);
+    else if (k != null && k !== false) el.append(k);
+  }
+}
+
+const KEY = 'mihomo-kit/token';
+// 从托盘或 kit 命令打开时，地址里带着一张用一次就作废的票据，换成钥匙后立刻从地址栏抹掉
+export async function signIn() {
+  const m = location.hash.match(/^#t=([0-9a-f]+)$/);
+  if (!m) return;
+  history.replaceState(null, '', '#/');
+  const r = await fetch('/api/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ticket: m[1] }) });
+  if (r.ok) localStorage.setItem(KEY, (await r.json()).token);
+}
+
+export class ApiError extends Error { constructor(code, msg) { super(msg); this.code = code; } }
+export async function api(method, path, body) {
+  let r;
+  try {
+    r = await fetch(path, {
+      method,
+      headers: { Authorization: 'Bearer ' + (localStorage.getItem(KEY) || ''), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch { throw new ApiError('offline', '连不上助手，它可能正在重启'); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new ApiError(j.error?.code || 'error', j.error?.message || '出错了（' + r.status + '）');
+  return j;
+}
+
+export function toast(text) {
+  const el = h('div', null, text);
+  document.getElementById('toast').append(el);
+  setTimeout(() => el.remove(), 5000);
+}
+// 按钮动作：做的时候按钮变灰，失败弹出原因
+export function act(fn) {
+  return async (e) => {
+    const b = e.currentTarget;
+    b.disabled = true;
+    try { await fn(e); } catch (err) { toast(err.message); } finally { b.disabled = false; }
+  };
+}
+// 拨开关：失败拨回去
+export function toggle(checked, label, fn, props) {
+  return h('input.switch', { type: 'checkbox', role: 'switch', checked, 'aria-label': label, ...props, onchange: async (e) => {
+    const b = e.currentTarget;
+    b.disabled = true;
+    try { await fn(b.checked); } catch (err) { b.checked = !b.checked; toast(err.message); } finally { b.disabled = false; }
+  } });
+}
+
+// 页面在看着的时候才轮询；换页时停
+let stopLast = () => {};
+export function live(ms, fn) {
+  const prev = stopLast;
+  let on = true, timer;
+  const run = async () => {
+    if (!on) return;
+    if (!document.hidden) await fn().catch(() => {});
+    timer = setTimeout(run, ms);
+  };
+  timer = setTimeout(run, ms);
+  stopLast = () => { prev(); on = false; clearTimeout(timer); };
+}
+export function stopLive() { stopLast(); stopLast = () => {}; }
+
+export const REGION = /^\p{Regional_Indicator}{2}\s*/u;
+export const plain = (name) => ({ DIRECT: '直连', REJECT: '拒绝', GLOBAL: '全局' })[name] || String(name || '').replace(REGION, '');
+export function bytes(n) {
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  while (n >= 1000 && i < 4) { n /= 1024; i++; }
+  return (i === 0 ? Math.round(n) : n < 10 ? n.toFixed(2) : n < 100 ? n.toFixed(1) : Math.round(n)) + ' ' + u[i];
+}
+// 更新说明里的一点点 Markdown：列表、加粗、代码
+export function notes(md) {
+  const box = h('.notes');
+  let ul;
+  const inline = (s) => s.split(/(\*\*[^*]+\*\*|`[^`]+`)/).map((p) => p.startsWith('**') ? h('b', null, p.slice(2, -2)) : p.startsWith('`') ? h('code', null, p.slice(1, -1)) : p);
+  for (const line of md.split('\n')) {
+    const m = line.match(/^\s*[-*] (.*)/);
+    if (m) { if (!ul) box.append(ul = h('ul')); ul.append(h('li', null, inline(m[1]))); continue; }
+    ul = null;
+    if (line.trim()) box.append(line.startsWith('#') ? h('h3', null, line.replace(/^#+\s*/, '')) : h('p', null, inline(line)));
+  }
+  return box;
+}

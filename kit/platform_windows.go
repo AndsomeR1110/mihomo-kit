@@ -110,4 +110,6 @@ func rebuildTray(p Paths) string {
 	return ""
 }
 
+func restartSelf(p Paths) error { return startDaemon(p) }
+
 func refuseElevated() error { return nil }

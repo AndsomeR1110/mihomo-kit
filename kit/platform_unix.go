@@ -108,6 +108,8 @@ func setAutostart(p Paths, on bool) error {
         <key>SuccessfulExit</key>
         <false/>
     </dict>
+    <key>AbandonProcessGroup</key>
+    <true/>
     <key>ThrottleInterval</key>
     <integer>10</integer>
     <key>ProcessType</key>
@@ -130,6 +132,14 @@ func startDaemon(p Paths) error {
 		if launchctl("bootstrap", guiDomain(), agentPlist()) == nil {
 			return nil
 		}
+	}
+	return spawnDetached(p.DaemonExe(), p.Root, "serve", "--root", p.Root)
+}
+
+// restartSelf：由 launchd 拉起的，异常退出后 launchd 会重新启动它（这时去 kickstart 自己是没用的）
+func restartSelf(p Paths) error {
+	if runtime.GOOS == "darwin" && os.Getppid() == 1 && autostartOn(p) {
+		return errors.New("退回完成，等 launchd 用旧版程序重新启动")
 	}
 	return spawnDetached(p.DaemonExe(), p.Root, "serve", "--root", p.Root)
 }

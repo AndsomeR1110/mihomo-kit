@@ -34,6 +34,10 @@ try {
             $exitCode = 0
         }
         Write-Info '如需恢复 IPv6：双击 system-tweaks-revert.cmd'
+        if (Test-Path -LiteralPath $HelperCli) {
+            $h = Invoke-Native $HelperCli @('uninstall')
+            if ($h.ExitCode -eq 0) { Write-Ok '本机助手已停止，不再随登录启动' }
+        }
     }
 }
 catch { Write-Fail $_.Exception.Message }

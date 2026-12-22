@@ -8,6 +8,11 @@ try {
     Write-Title '版本'
     Write-Info ("套件 {0}　（update.cmd 检查升级，doctor.cmd 一键诊断）" -f (Get-KitVersion))
 
+    if (Test-Path -LiteralPath $HelperCli) {
+        $h = Invoke-Native $HelperCli @('ping')
+        if ($h.ExitCode -eq 0) { Write-Info '助手：在后台运行（双击 kit.cmd 打开首页）' } else { Write-Info '助手：没在运行，不影响上网（双击 kit.cmd 会启动它）' }
+    } else { Write-Info '助手：没装（双击 install-helper.cmd 补装，热更新和流量统计靠它）' }
+
     Write-Title '服务'
     $svc = Get-MihomoService
     if (-not $svc) {

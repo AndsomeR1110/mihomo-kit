@@ -322,6 +322,7 @@ func (a *App) apiSettingsPatch(r *http.Request) (any, error) {
 		return nil, err
 	}
 	if in.Autostart != nil {
+		_ = a.settings.Update(func(s *Settings) { s.AutostartSet = true })
 		if err := setAutostart(a.paths, *in.Autostart); err != nil {
 			return nil, fmt.Errorf("没能改登录自启：%w", err)
 		}
@@ -431,6 +432,12 @@ func (a *App) run(ctx context.Context) error {
 		defer cancel()
 		_ = srv.Shutdown(c)
 	}()
+	if !a.settings.Get().AutostartSet {
+		if err := setAutostart(a.paths, true); err != nil {
+			log.Printf("登录自启没设成：%v", err)
+		}
+		_ = a.settings.Update(func(s *Settings) { s.AutostartSet = true })
+	}
 	log.Printf("助手 %s 已启动：127.0.0.1:%d", a.version, a.port)
 	err = srv.Serve(l)
 	a.stop()

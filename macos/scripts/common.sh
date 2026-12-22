@@ -17,6 +17,7 @@ APPLIED_DIR="$BACKUP_DIR/applied"
 LAST_GOOD_DIR="$BACKUP_DIR/last-good"
 HISTORY_DIR="$BACKUP_DIR/history"
 MIHOMO_BIN="$BIN_DIR/mihomo"
+HELPER_BIN="$BIN_DIR/kit"     # 本机助手
 CONFIG_FILE="$CONF_DIR/config.yaml"
 CORE_LOG="$LOG_DIR/mihomo.out.log"
 
