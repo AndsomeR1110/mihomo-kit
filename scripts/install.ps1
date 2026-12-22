@@ -52,6 +52,16 @@ try {
     Write-Ok '程序文件齐全'
 
     Write-Title '4/7 私有文件检查'
+    # 放了 config\private\links.txt（分享链接）/ subscriptions.txt / import-*.yaml 的：先把它们接进 config.yaml，
+    # 没有自建 VPS 时 nodes.yaml、infra-direct.yaml 还是示例，换成空文件
+    if (@(Get-ImportedProviderEntries).Count -gt 0) {
+        foreach ($rel in (Reset-UnfilledPrivateFiles (Join-Path $HistoryDir 'install-unfilled'))) {
+            Write-Ok "config\$rel 还是未填写的示例，已换成空文件（节点来自导入）"
+        }
+        $sync = Sync-ImportedConfigText (Get-ConfigText) @(Get-AllNodeNames)
+        Write-ConfigTextSafely $sync.Text
+        Write-Ok ("已接入导入的节点：{0} 个来源" -f @(Get-ImportedProviderEntries).Count)
+    }
     $hasNonEmptySubFile = (Test-Path $SubscriptionFile) -and -not [string]::IsNullOrWhiteSpace([IO.File]::ReadAllText($SubscriptionFile, [Text.Encoding]::UTF8))
     if ($hasNonEmptySubFile) {
         # 订阅模式：节点在线拉取，校验 subscription.txt 单行格式以及 infra-direct.yaml / config.yaml 占位符
@@ -78,6 +88,7 @@ try {
             Write-Info '  A. 拿到分享者给的 nodes.yaml 和 infra-direct.yaml → 直接放进 config\private\ 覆盖'
             Write-Info '  B. 自建节点 → 按 config\private\nodes.example.yaml 顶部的说明填写'
             Write-Info '  C. 有订阅链接（面板分发的 token 订阅）→ 把链接单独一行存为 config\private\subscription.txt 再重跑'
+            Write-Info '  D. 只有 vless:// 等分享链接或机场订阅 → 一行一条存为 config\private\links.txt 再重跑'
             Write-Info '填好后重新运行 install.cmd（之前的进度都会保留）'
             throw '私有文件未就绪'
         }

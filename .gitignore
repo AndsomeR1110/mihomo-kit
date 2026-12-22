@@ -25,3 +25,9 @@ dist/
 
 # 运行中的配置（含面板密钥，订阅模式下还有订阅地址）：由 config.template.yaml 首次运行时生成
 config/config.yaml
+
+# 导入的额外订阅缓存（内核下载的订阅内容）
+config/private/*.cache
+
+# 导入时换下来的未填写示例文件
+config/private/*.unfilled

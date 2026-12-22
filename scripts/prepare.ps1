@@ -11,9 +11,8 @@ Start-RunLog 'prepare'
 
 $KernelUrl = 'https://github.com/MetaCubeX/mihomo/releases/download/v1.19.32/mihomo-windows-amd64-v1.19.32.zip'
 $WinSWUrl  = 'https://github.com/winsw/winsw/releases/download/v2.12.0/WinSW-x64.exe'
-$UiUrl     = 'https://github.com/Zephyruso/zashboard/releases/latest/download/dist.zip'
+$UiUrl     = $ZashboardUrl
 $RuleBase  = 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo'
-$Mirror    = 'https://gh-proxy.com/'
 $RuleSets = [ordered]@{
     'private-domain.mrs' = "$RuleBase/geosite/private.mrs"
     'anthropic.mrs'      = "$RuleBase/geosite/anthropic.mrs"
@@ -24,29 +23,7 @@ $RuleSets = [ordered]@{
 }
 
 function Get-File([string]$Url, [string]$OutFile, [string]$Pin = '') {
-    # 指定 -Proxy 时优先直连，未指定时国内网络优先走 gh-proxy.com 镜像、失败回退直连；先下到 .part 再原子替换
-    # 给了 $Pin（trusted-assets 里的名字）时，SHA-256 不一致的下载直接丢弃，换下一个来源
-    $urls = if ($Proxy) { @($Url, ($Mirror + $Url)) } else { @(($Mirror + $Url), $Url) }
-    $part = "$OutFile.part"
-    foreach ($u in $urls) {
-        if (Test-Path $part) { Remove-Item $part -Force -ErrorAction SilentlyContinue }
-        $a = @('-sSL', '--fail', '--retry', '1', '--connect-timeout', '8', '--max-time', '300',
-               '--speed-limit', '10240', '--speed-time', '30', '-o', $part)
-        if ($Proxy) { $a += @('-x', $Proxy) }
-        $a += $u
-        $r = Invoke-Native 'curl.exe' $a
-        if ($r.ExitCode -eq 0 -and (Test-Path $part) -and (Get-Item $part).Length -gt 0) {
-            if ($Pin -and -not (Test-TrustedAsset $part $Pin)) {
-                Write-Warn2 ("{0} 的 SHA-256 与固定摘要不一致，已丢弃：{1}" -f $Pin, ([uri]$u).Host)
-                Remove-Item $part -Force -ErrorAction SilentlyContinue
-                continue
-            }
-            Move-Item -Path $part -Destination $OutFile -Force
-            return $true
-        }
-        if (Test-Path $part) { Remove-Item $part -Force -ErrorAction SilentlyContinue }
-    }
-    return $false
+    return (Get-RemoteFile -Url $Url -OutFile $OutFile -Pin $Pin -Proxy $Proxy)
 }
 
 $failed = 0
@@ -117,8 +94,8 @@ try {
             if (Get-File $UiUrl $zip) {
                 if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
                 Expand-Archive -Path $zip -DestinationPath $tmp -Force
-                $inner = Join-Path $tmp 'dist'
-                if (-not (Test-Path $inner)) { $inner = $tmp }
+                $inner = Find-PanelDistDir $tmp
+                if (-not $inner) { throw '面板压缩包里没有 index.html' }
                 Get-ChildItem $uiDir -Force | Remove-Item -Recurse -Force
                 Copy-Item -Path (Join-Path $inner '*') -Destination $uiDir -Recurse -Force
                 Write-Ok '已解压到 config\ui'

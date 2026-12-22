@@ -6,7 +6,8 @@ Windows 版的 Mac 移植：mihomo 独立内核以 **launchd 系统守护进程*
 ## 你需要准备
 
 - macOS 12 Monterey 或更新（Apple 芯片 / Intel 都支持），能输入开机密码的管理员账户
-- 分享者给你的两个文件：`nodes.yaml` 和 `infra-direct.yaml`（**这是凭据，别外传**）
+- 分享者给你的两个文件：`nodes.yaml` 和 `infra-direct.yaml`（**这是凭据，别外传**）；
+  或者只有机场订阅 / `vless://` 等分享链接：装好后用 `import.command` 导入（也可以装之前把分享链接一行一条存为 `config/private/links.txt`、订阅链接存为 `config/private/subscriptions.txt`）
 - 电脑上已有的代理软件（Clash Verge、ClashX 等）需先退出——两者不能同时用，安装器会检测
 
 ## 安装
@@ -38,6 +39,8 @@ Windows 版的 Mac 移植：mihomo 独立内核以 **launchd 系统守护进程*
 | `proxy-mode.command rule\|global\|direct` | **代理模式热切换**：规则分流 / 全部走默认出口 / 全部直连，立即生效，重启后保持（`get` 查看当前）；在终端里带参数运行 | 否 |
 | `dns-override.command on\|off` | **DNS 覆写**（防 DNS 泄露）开关，说明和代价见仓库根目录 README 的「DNS 覆写」；`get` 查看当前 | 是 |
 | `rescue.command` | **断网急救**：停内核并取消自启、关残留系统代理、刷新 DNS、测直连 | 是 |
+| `import.command` | **导入订阅 / 节点**：读剪贴板（或粘贴）里的订阅链接、`clash://` 一键导入链接、各种分享链接、base64 订阅、Clash 节点配置，可以混在一起；`--list` / `--refresh` / `--clear`，说明见仓库根目录 README 的「导入节点」 | 生效时是 |
+| `update-panel.command` | **更新面板**到 zashboard 最新版（`--rollback` 换回上一版） | 否 |
 
 装了菜单栏图标后，启停直接在菜单栏点，不用输密码。
 
@@ -72,6 +75,8 @@ Windows 版的 Mac 移植：mihomo 独立内核以 **launchd 系统守护进程*
 - 手动填：后端 `http://127.0.0.1:9097`，密钥是 `config/config.yaml` 里的 `secret`
   （zashboard 设置页默认预填 9090，**实际端口是 9097**）
 - 面板里的手动选择会被记住，重启不变；**美国组是 AI 专用的，一般不用动**
+- 「默认出口」可以选香港组 / 美国组 / **全部节点** / **自动选择**（按延迟自动挑）/ 直连
+- `update-panel.command` 把面板更新到最新版，刷新浏览器即可
 
 ## 系统调整（可选）
 
@@ -116,6 +121,7 @@ Windows 版的 Mac 移植：mihomo 独立内核以 **launchd 系统守护进程*
 | 托盘管家 `tray/` | 菜单栏图标 `macos/menubar/` |
 | 关闭 IPv6 + Teredo | 关闭 IPv6（macOS 没有 Teredo） |
 | `mihomo 面板.url` | `mihomo 面板.webloc` |
+| `import-subscription.cmd` | `macos/import.command`（核心在 `macos/scripts/import-lib.js`，与 `scripts/import-lib.ps1` 同一套规则） |
 
 ## 安全提醒
 

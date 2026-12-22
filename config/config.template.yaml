@@ -42,23 +42,43 @@ proxy-providers:
       interval: 600
       timeout: 5000
       lazy: false             # 始终检测，面板里随时能看到 4 个节点的延迟
+  # 下面两行标记之间是「导入的节点」，由 import-subscription 按 private/ 里的
+  # links.txt、subscriptions.txt、import-*.yaml 自动生成，不要手改（改了下次导入会被覆盖）
+  # >>> imported-providers >>>
+  # <<< imported-providers <<<
 
 # ---------- 出口分组 ----------
+# 节点按名字自动归组：HK- 开头或名字里有「港 / Hong Kong / 🇭🇰」进香港组，美国同理；
+# 订阅里一个都匹配不上时，导入脚本会自动去掉该组的 filter，免得整组为空
 proxy-groups:
   - name: 默认出口
     type: select
-    proxies: [香港组, 美国组, DIRECT]
+    proxies: [香港组, 美国组, 全部节点, 自动选择, DIRECT]
 
   - name: 香港组
     type: select
-    use: [nodes]
-    filter: "^HK-"
+    include-all-providers: true
+    filter: '(?i)^HK-|港|hong ?kong|🇭🇰|\bHK\b'
     empty-fallback: REJECT    # 节点文件出错时拒绝连接，而不是悄悄直连
 
   - name: 美国组              # AI 服务只走这里；两个节点都不可用时直接失败，绝不回落
     type: select
-    use: [nodes]
-    filter: "^US-"
+    include-all-providers: true
+    filter: '(?i)^US-|美国|美國|united ?states|🇺🇸|\bUSA?\b'
+    empty-fallback: REJECT
+
+  - name: 全部节点            # 想用哪个点哪个（日本、新加坡等也在这里）
+    type: select
+    include-all-providers: true
+    empty-fallback: REJECT
+
+  - name: 自动选择            # 定时测速，自动用延迟最低的节点
+    type: url-test
+    include-all-providers: true
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 50
+    lazy: true
     empty-fallback: REJECT
 
 # ---------- 规则集 ----------

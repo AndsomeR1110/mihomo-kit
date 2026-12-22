@@ -63,6 +63,17 @@ done
 ok '程序文件齐全'
 
 title '4/7 私有文件检查'
+# 放了 config/private/links.txt（分享链接）/ subscriptions.txt / import-*.yaml 的：先接进 config.yaml，
+# 没有自建 VPS 时 nodes.yaml、infra-direct.yaml 还是示例，换成空文件
+if [ -n "$(imported_files)" ]; then
+    synced="$(mktemp)"
+    if osascript -l JavaScript "$(dirname "$0")/import-lib.js" sync "$ROOT" "$synced" > "$synced.log" 2>&1 && replace_config_file "$synced"; then
+        while IFS= read -r l; do [ -n "$l" ] && ok "$l"; done < "$synced.log"
+    else
+        warn '接入导入的节点失败，按原样继续检查'
+    fi
+    rm -f "$synced" "$synced.log"
+fi
 ph="$(list_placeholders)"
 if [ -n "$ph" ]; then
     printf '%s\n' "$ph" | while IFS= read -r l; do warn "$l"; done
@@ -70,6 +81,7 @@ if [ -n "$ph" ]; then
     info '说明：节点信息没有就位。两种解决方式：'
     info '  A. 拿到分享者给的 nodes.yaml 和 infra-direct.yaml → 直接放进 config/private/ 覆盖'
     info '  B. 自建节点 → 按 config/private/nodes.example.yaml 顶部的说明填写'
+    info '  C. 只有 vless:// 等分享链接 → 一行一条存为 config/private/links.txt；机场订阅链接 → 存为 config/private/subscriptions.txt，再重跑'
     info '填好后重新运行 install.command（之前的进度都会保留）'
     die '私有文件未就绪'
 fi

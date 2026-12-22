@@ -105,6 +105,7 @@ try {
             else { Write-Warn2 "版本文件读出来是 $cur2，与预期 $remote 不一致，请截图本窗口发给分享者" }
 
             Write-Info '一般无需重启内核。若变更说明里提到配置结构变化：test-config.cmd → apply-config.cmd'
+            Write-Info '面板（zashboard）单独更新：双击 update-panel.cmd；托盘管家：重跑 tray\build.ps1'
             $exitCode = 0
         }
     }

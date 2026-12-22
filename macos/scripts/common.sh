@@ -33,8 +33,17 @@ ROTATE_PLIST="/Library/LaunchDaemons/$ROTATE_LABEL.plist"
 # 菜单栏免密启停授权（menubar/build.sh 写入，uninstall-service 一并删除）
 SUDOERS_FILE='/etc/sudoers.d/mihomo-kit'
 
-# 需要一起备份/回滚的文件（相对 config 目录）
+# 需要一起备份/回滚的文件（相对 config 目录）；导入的链接 / 额外订阅 / Clash 节点配置有就带上
 MANAGED_FILES='config.yaml private/nodes.yaml private/infra-direct.yaml'
+IMPORTED_BEGIN='  # >>> imported-providers >>>'
+imported_files() {
+    local f
+    for f in "$PRIV_DIR/links.txt" "$PRIV_DIR/subscriptions.txt" "$PRIV_DIR"/import-[0-9a-f]*.yaml; do
+        [ -f "$f" ] && printf 'private/%s\n' "${f##*/}"
+    done
+    return 0
+}
+managed_files() { printf '%s\n' $MANAGED_FILES; imported_files; }
 
 # 出口实测地址
 PROBE_DIRECT='https://myip.ipip.net'                     # 国内直连，返回本机直连 IP
@@ -91,7 +100,7 @@ fix_owner() {
     [ -d "$LOG_DIR" ] && chown "$u" "$LOG_DIR" 2>/dev/null
     [ -d "$SCRIPT_LOG_DIR" ] && chown -R "$u" "$SCRIPT_LOG_DIR" 2>/dev/null
     [ -d "$BACKUP_DIR" ] && chown -R "$u" "$BACKUP_DIR" 2>/dev/null
-    for rel in $MANAGED_FILES; do
+    for rel in $(managed_files); do
         [ -f "$CONF_DIR/$rel" ] && chown "$u" "$CONF_DIR/$rel" 2>/dev/null
     done
     return 0
@@ -513,7 +522,7 @@ flush_dns() {
 # ---------- 配置检查 ----------
 list_placeholders() {
     local rel p m
-    for rel in $MANAGED_FILES; do
+    for rel in $(managed_files); do
         p="$CONF_DIR/$rel"
         if [ ! -f "$p" ]; then echo "缺少文件 config/$rel"; continue; fi
         for m in $(grep -oE '__[A-Z0-9_]+__' "$p" | sort -u); do
@@ -709,7 +718,9 @@ api_patch() {
 # ---------- 快照 ----------
 save_snapshot() {
     local rel
-    for rel in $MANAGED_FILES; do
+    # 导入文件每次整套保存，删掉的不留在快照里
+    rm -f "$1/private/links.txt" "$1/private/subscriptions.txt" "$1"/private/import-[0-9a-f]*.yaml 2>/dev/null
+    for rel in $(managed_files); do
         if [ -f "$CONF_DIR/$rel" ]; then
             mkdir -p "$(dirname "$1/$rel")"
             cp -f "$CONF_DIR/$rel" "$1/$rel"
@@ -718,13 +729,21 @@ save_snapshot() {
 }
 
 restore_snapshot() {
-    local rel
+    local rel f
     for rel in $MANAGED_FILES; do
         if [ -f "$1/$rel" ]; then
             mkdir -p "$(dirname "$CONF_DIR/$rel")"
             cp -f "$1/$rel" "$CONF_DIR/$rel"
         fi
     done
+    # 快照里的 config.yaml 带导入源标记时，导入文件和快照保持一致（快照里没有的删掉）
+    if [ -f "$1/config.yaml" ] && grep -qxF "$IMPORTED_BEGIN" "$1/config.yaml"; then
+        for rel in $(imported_files); do [ -f "$1/$rel" ] || rm -f "$CONF_DIR/$rel"; done
+        for f in "$1/private/links.txt" "$1/private/subscriptions.txt" "$1"/private/import-[0-9a-f]*.yaml; do
+            [ -f "$f" ] && cp -f "$f" "$PRIV_DIR/${f##*/}"
+        done
+    fi
+    return 0
 }
 
 # ---------- 日志 ----------
