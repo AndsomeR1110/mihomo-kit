@@ -1163,7 +1163,7 @@ struct NodeWindow: View {
             Divider()
             VStack(spacing: 0) {
                 ZStack(alignment: .topTrailing) {
-                    HeaderBox(small: small, title: (m.form["name"] ?? "").isEmpty ? "给它起个名字" : m.form["name"]!, stops: stops, live: ready)
+                    HeaderBox(small: small, title: title, stops: stops, live: ready)
                     if m.editing != nil {
                         HStack(spacing: 6) {
                             headButton("测速", "bolt") { m.test() }
@@ -1174,13 +1174,21 @@ struct NodeWindow: View {
                 }.frame(height: 104)
                 ScrollView { form.padding(20) }
                 Divider()
-                HStack(spacing: 14) {
-                    Text(m.status).font(.system(size: 12)).foregroundColor(toneColor(m.tone)).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-                    if m.busy { ProgressView().controlSize(.small) }
-                    Button("保存并生效") { m.save() }.keyboardShortcut("s", modifiers: .command).buttonStyle(.borderedProminent).tint(Color(Brand.on)).controlSize(.large).disabled(m.busy)
-                }.padding(.horizontal, 20).padding(.vertical, 12)
+                bottom
             }.background(Color(NSColor.controlBackgroundColor))
         }
+    }
+
+    private var title: String { let n = m.form["name"] ?? ""; return n.isEmpty ? "给它起个名字" : n }
+
+    private var bottom: some View {
+        HStack(spacing: 14) {
+            Text(m.status).font(.system(size: 12)).foregroundColor(toneColor(m.tone))
+                .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+            if m.busy { ProgressView().controlSize(.small) }
+            Button("保存并生效") { m.save() }.keyboardShortcut("s", modifiers: .command)
+                .buttonStyle(.borderedProminent).tint(Color(Brand.on)).controlSize(.large).disabled(m.busy)
+        }.padding(.horizontal, 20).padding(.vertical, 12)
     }
 
     private func headButton(_ t: String, _ s: String, _ act: @escaping () -> Void) -> some View {
@@ -1209,22 +1217,31 @@ struct NodeWindow: View {
     }
 
     private func row(_ i: Int) -> some View {
-        let n = m.nodes[i], name = n["name"] ?? "", sel = m.editing == i
-        let type = NodeSchema.typeLabel(n["type"] ?? "").components(separatedBy: "（")[0]
-        let via = n["dialer"].map { $0.isEmpty ? "" : " · 经 " + $0 } ?? ""
+        let n = m.nodes[i]
+        let name: String = n["name"] ?? ""
+        let sel = m.editing == i
+        let type: String = NodeSchema.typeLabel(n["type"] ?? "").components(separatedBy: "（")[0]
+        let via: String = n["dialer"] ?? ""
+        let address: String = (n["server"] ?? "") + ":" + (n["port"] ?? "")
+        let sub: String = type + " · " + address + (via.isEmpty ? "" : " · 经 " + via)
+        let plate: Color = sel ? Color(NSColor.controlBackgroundColor) : Color.clear
         return VStack(alignment: .leading, spacing: 3) {
             HStack {
                 Text(name).font(.system(size: 13, weight: .medium)).foregroundColor(sel ? Color(Brand.on) : .primary).lineLimit(1)
                 Spacer()
-                if let d = m.delays[name] { Text(d > 0 ? "\(d) ms" : "连不上").font(.system(size: 12)).foregroundColor(toneColor(delayTone(d))) }
+                if let d = m.delays[name] { delayText(d) }
             }
-            Text(type + " · " + (n["server"] ?? "") + ":" + (n["port"] ?? "") + via).font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1)
+            Text(sub).font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1)
         }
         .padding(.horizontal, 10).padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 8).fill(sel ? Color(NSColor.controlBackgroundColor) : Color.clear))
+        .background(RoundedRectangle(cornerRadius: 8).fill(plate))
         .contentShape(Rectangle())
         .onTapGesture { if !m.busy { m.pick(i) } }
         .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
+    }
+
+    private func delayText(_ d: Int) -> some View {
+        Text(d > 0 ? "\(d) ms" : "连不上").font(.system(size: 12)).foregroundColor(toneColor(delayTone(d)))
     }
 
     private func labeled<V: View>(_ label: String, @ViewBuilder _ v: () -> V) -> some View {
@@ -1234,51 +1251,68 @@ struct NodeWindow: View {
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private func listRow(_ f: NodeField) -> some View {
+        let sel = Binding<String>(get: { let v = m.form[f.key] ?? ""; return v.isEmpty ? f.items[0] : v }, set: { m.form[f.key] = $0 })
+        return labeled(f.label) {
+            Picker("", selection: sel) { ForEach(f.items, id: \.self) { v in Text(v.isEmpty ? "（不填）" : v).tag(v) } }.labelsHidden()
+        }
+    }
+
+    private func checkRow(_ f: NodeField) -> some View {
+        let on = Binding<Bool>(get: { m.form[f.key] == "true" }, set: { m.form[f.key] = $0 ? "true" : "" })
+        return Toggle(f.label, isOn: on).toggleStyle(.switch).tint(Color(Brand.on)).frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     @ViewBuilder private func control(_ f: NodeField) -> some View {
         switch f.kind {
         case "secret": labeled(f.label) { SecretField(text: bind(f.key)) }
-        case "list":
-            labeled(f.label) {
-                Picker("", selection: Binding(get: { (m.form[f.key] ?? "").isEmpty ? f.items[0] : m.form[f.key]! }, set: { m.form[f.key] = $0 })) {
-                    ForEach(f.items, id: \.self) { Text($0.isEmpty ? "（不填）" : $0).tag($0) }
-                }.labelsHidden()
-            }
-        case "check":
-            Toggle(f.label, isOn: Binding(get: { m.form[f.key] == "true" }, set: { m.form[f.key] = $0 ? "true" : "" }))
-                .toggleStyle(.switch).tint(Color(Brand.on)).frame(maxWidth: .infinity, alignment: .leading)
-        default: labeled(f.label) { TextField(f.cue, text: bind(f.key)).textFieldStyle(.roundedBorder) }
+        case "list": listRow(f)
+        case "check": checkRow(f)
+        default: textRow(f.label, f.cue, f.key)
+        }
+    }
+
+    private func textRow(_ label: String, _ cue: String, _ key: String) -> some View {
+        labeled(label) { TextField(cue, text: bind(key)).textFieldStyle(.roundedBorder) }
+    }
+
+    private var typePicker: some View {
+        let sel = Binding<String>(get: { m.form["type"] ?? "ss" }, set: { m.form["type"] = $0 })
+        let keys: [String] = NodeSchema.types.map { $0.key }
+        return labeled("类型") {
+            Picker("", selection: sel) { ForEach(keys, id: \.self) { k in Text(NodeSchema.typeLabel(k)).tag(k) } }.labelsHidden()
+        }
+    }
+
+    private var dialerPicker: some View {
+        let sel = bind("dialer")
+        let names: [String] = m.dialers
+        return labeled("前置（先经过谁）") {
+            Picker("", selection: sel) {
+                Text("不用前置，直接连这台").tag("")
+                ForEach(names, id: \.self) { n in Text(n).tag(n) }
+            }.labelsHidden()
+        }
+    }
+
+    private func pair(_ list: [NodeField], _ i: Int) -> some View {
+        HStack(alignment: .top, spacing: 18) {
+            control(list[i])
+            if i + 1 < list.count { control(list[i + 1]) } else { Color.clear.frame(maxWidth: .infinity, maxHeight: 1) }
         }
     }
 
     private var form: some View {
         let all = NodeSchema.shown(m.form["type"] ?? "ss")
-        let inputs = all.filter { $0.kind != "check" }, checks = all.filter { $0.kind == "check" }
+        let inputs = all.filter { $0.kind != "check" }
+        let checks = all.filter { $0.kind == "check" }
+        let rows: [Int] = Array(stride(from: 0, to: inputs.count, by: 2))
         return VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 18) {
-                labeled("名称") { TextField("比如：香港家宽", text: bind("name")).textFieldStyle(.roundedBorder) }
-                labeled("类型") {
-                    Picker("", selection: Binding(get: { m.form["type"] ?? "ss" }, set: { m.form["type"] = $0 })) {
-                        ForEach(NodeSchema.types.map { $0.key }, id: \.self) { Text(NodeSchema.typeLabel($0)).tag($0) }
-                    }.labelsHidden()
-                }
-            }
-            HStack(alignment: .top, spacing: 18) {
-                labeled("地址（IP 或域名）") { TextField("198.51.100.9", text: bind("server")).textFieldStyle(.roundedBorder) }
-                labeled("端口") { TextField("443", text: bind("port")).textFieldStyle(.roundedBorder) }
-            }
-            ForEach(Array(stride(from: 0, to: inputs.count, by: 2)), id: \.self) { i in
-                HStack(alignment: .top, spacing: 18) {
-                    control(inputs[i])
-                    if i + 1 < inputs.count { control(inputs[i + 1]) } else { Color.clear.frame(maxWidth: .infinity, maxHeight: 1) }
-                }
-            }
-            if !checks.isEmpty { HStack(spacing: 18) { ForEach(checks, id: \.key) { control($0) } } }
-            labeled("前置（先经过谁）") {
-                Picker("", selection: bind("dialer")) {
-                    Text("不用前置，直接连这台").tag("")
-                    ForEach(m.dialers, id: \.self) { Text($0).tag($0) }
-                }.labelsHidden()
-            }
+            HStack(alignment: .top, spacing: 18) { textRow("名称", "比如：香港家宽", "name"); typePicker }
+            HStack(alignment: .top, spacing: 18) { textRow("地址（IP 或域名）", "198.51.100.9", "server"); textRow("端口", "443", "port") }
+            ForEach(rows, id: \.self) { i in pair(inputs, i) }
+            if !checks.isEmpty { HStack(spacing: 18) { ForEach(checks, id: \.key) { f in control(f) } } }
+            dialerPicker
             Text("想让流量先走某个节点、再从这台出去时选。家宽落地一般选同地区的分组；普通服务器不用选。")
                 .font(.system(size: 11)).foregroundColor(.secondary)
         }
@@ -1346,40 +1380,45 @@ struct ImportWindow: View {
         VStack(spacing: 0) {
             HeaderBox(small: "订阅链接、分享链接、base64、Clash 节点配置，混在一起也行", title: "把链接粘贴到这里", stops: [], live: true).frame(height: 66)
             VStack(alignment: .leading, spacing: 12) {
-                if m.result.isEmpty {
-                    TextEditor(text: $m.text).font(.system(size: 12, design: .monospaced))
-                        .padding(6)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(Color(NSColor.textBackgroundColor)))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(NSColor.separatorColor)))
-                        .disabled(m.busy)
-                    Text(m.busy ? "正在识别、校验并让内核加载…" : m.found).font(.system(size: 12)).foregroundColor(.secondary)
-                } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 8) {
-                            ForEach(m.result.indices, id: \.self) { i in
-                                Label(m.result[i].text, systemImage: m.result[i].tone == "ok" ? "checkmark.circle" : m.result[i].tone == "warn" ? "exclamationmark.triangle" : "xmark.octagon")
-                                    .font(.system(size: 12)).foregroundColor(m.result[i].tone == "ok" ? .primary : toneColor(m.result[i].tone))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        }
-                    }
-                }
-                HStack {
-                    if m.result.isEmpty {
-                        Button("从剪贴板粘贴") { m.text = NSPasteboard.general.string(forType: .string) ?? m.text }.disabled(m.busy)
-                        Spacer()
-                        if m.busy { ProgressView().controlSize(.small) }
-                        Button("取消") { KitWindow.close("import") }.disabled(m.busy)
-                        Button("导入") { m.run() }.keyboardShortcut(.return, modifiers: .command).buttonStyle(.borderedProminent).tint(Color(Brand.on))
-                            .disabled(m.busy || m.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    } else {
-                        Button("再导入一次") { m.result = [] }
-                        Spacer()
-                        Button("完成") { KitWindow.close("import") }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).tint(Color(Brand.on))
-                    }
-                }.controlSize(.large)
+                if m.result.isEmpty { editor } else { report }
             }.padding(20)
         }
+    }
+
+    @ViewBuilder private var editor: some View {
+        TextEditor(text: $m.text).font(.system(size: 12, design: .monospaced))
+            .padding(6)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color(NSColor.textBackgroundColor)))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(NSColor.separatorColor)))
+            .disabled(m.busy)
+        Text(m.busy ? "正在识别、校验并让内核加载…" : m.found).font(.system(size: 12)).foregroundColor(.secondary)
+        HStack {
+            Button("从剪贴板粘贴") { m.text = NSPasteboard.general.string(forType: .string) ?? m.text }.disabled(m.busy)
+            Spacer()
+            if m.busy { ProgressView().controlSize(.small) }
+            Button("取消") { KitWindow.close("import") }.disabled(m.busy)
+            Button("导入") { m.run() }.keyboardShortcut(.return, modifiers: .command)
+                .buttonStyle(.borderedProminent).tint(Color(Brand.on)).disabled(m.busy || empty)
+        }.controlSize(.large)
+    }
+
+    private var empty: Bool { return m.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    @ViewBuilder private var report: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) { ForEach(m.result.indices, id: \.self) { i in line(m.result[i].tone, m.result[i].text) } }
+        }
+        HStack {
+            Button("再导入一次") { m.result = [] }
+            Spacer()
+            Button("完成") { KitWindow.close("import") }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).tint(Color(Brand.on))
+        }.controlSize(.large)
+    }
+
+    private func line(_ tone: String, _ text: String) -> some View {
+        let symbol = tone == "ok" ? "checkmark.circle" : tone == "warn" ? "exclamationmark.triangle" : "xmark.octagon"
+        return Label(text, systemImage: symbol).font(.system(size: 12))
+            .foregroundColor(tone == "ok" ? .primary : toneColor(tone)).frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
