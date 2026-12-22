@@ -10,6 +10,11 @@ on:
 permissions:
   contents: read
 
+# 连着推几次时只留最后一次
+concurrency:
+  group: ui-shots-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   windows:
     runs-on: windows-latest
@@ -19,21 +24,6 @@ jobs:
       - name: 托盘菜单、自建节点窗口、导入窗口
         shell: cmd
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .github\ci\ui-shots.ps1 -Kit . -Out shots
-      # TEMP-BEFORE
-      - uses: actions/checkout@v4
-        if: always()
-        with: { ref: feat/custom-nodes-and-look, path: before }
-      - name: before
-        if: always()
-        shell: pwsh
-        run: |
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .github\ci\ui-shots.ps1 -Kit before -Out shots\before -SkipTray
-          $s = [IO.File]::ReadAllText("$PWD\.github\ci\TrayPreview.cs") -replace '(?m)^.*"chain".*$', ''
-          $s = $s.Replace('new Type[] { typeof(PopupMenu) }', 'new Type[] { typeof(PopupMenu), typeof(float) }').Replace('new object[] { menu }', 'new object[] { menu, 380f }')
-          [IO.File]::WriteAllText("$PWD\old.cs", $s, (New-Object Text.UTF8Encoding($true)))
-          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:exe /codepage:65001 /out:old.exe /main:MihomoTray.TrayPreview /win32manifest:before\tray\MihomoTray.manifest /reference:System.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.ServiceProcess.dll /reference:System.Web.Extensions.dll before\tray\MihomoTray.cs old.cs
-          .\old.exe shots\before 192
-      # TEMP-BEFORE-END
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -47,12 +37,6 @@ jobs:
       - uses: actions/checkout@v4
       - name: 网页面板（zashboard + 套件外观）
         run: bash .github/ci/panel-shots.sh scripts/panel-branding.ps1 shots
-      # TEMP-BEFORE
-      - run: |
-          git fetch -q --depth 1 origin feat/custom-nodes-and-look
-          git show FETCH_HEAD:scripts/panel-branding.ps1 > /tmp/old.ps1
-          bash .github/ci/panel-shots.sh /tmp/old.ps1 shots/before
-      # TEMP-BEFORE-END
       - uses: actions/upload-artifact@v4
         if: always()
         with:
