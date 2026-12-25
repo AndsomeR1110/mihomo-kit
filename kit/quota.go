@@ -78,29 +78,13 @@ func newQuota(a *App) *Quota {
 // configSubscriptions 从 config.yaml 的 proxy-providers 里找在线订阅：名字 → 地址
 func configSubscriptions(text string) map[string]string {
 	out := map[string]string{}
-	in, name := false, ""
-	nameRe := regexp.MustCompile(`^  (["']?)([^\s"':#][^"':]*)(["']?):\s*(\{.*\})?\s*(#.*)?$`)
-	urlRe := regexp.MustCompile(`(?:^\s+|[{,]\s*)url:\s*(?:"([^"]+)"|'([^']+)'|([^\s,}#]+))`)
-	for _, l := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
-		if l != "" && l[0] != ' ' && l[0] != '#' {
-			in = strings.HasPrefix(l, "proxy-providers:")
-			continue
-		}
-		if !in || strings.HasPrefix(strings.TrimSpace(l), "#") {
-			continue
-		}
-		body := l
-		if m := nameRe.FindStringSubmatch(l); m != nil {
-			name, body = m[2], m[4]
-		} else if !strings.HasPrefix(l, "    ") || strings.HasPrefix(l, "      ") {
-			continue // 更深一层的 url 是测速地址
-		}
-		body = regexp.MustCompile(`health-check:\s*\{[^}]*\}`).ReplaceAllString(body, "")
-		if m := urlRe.FindStringSubmatch(body); m != nil && name != "" && out[name] == "" {
-			u := m[1] + m[2] + m[3]
-			if strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
-				out[name] = u
-			}
+	ps, err := parseConf(text).providers()
+	if err != nil {
+		return out
+	}
+	for _, p := range ps {
+		if _, ok := subscriptionURL(p.url); ok && (p.kind == "" || strings.EqualFold(p.kind, "http")) {
+			out[p.name] = p.url
 		}
 	}
 	return out
@@ -290,11 +274,11 @@ func (q *Quota) ask(ctx context.Context, s *subState) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if err != nil {
-		s.err = err.Error()
+		s.err = hideLinks(err.Error())
 		if light {
 			s.usageURL = "" // 轻接口不好使了，下次回到整份订阅
 		}
-		log.Printf("问剩余流量（%s）：%v", s.id, err)
+		log.Printf("问剩余流量（%s）：%v", hideLinks(s.id), s.err)
 		return
 	}
 	s.err = ""
@@ -332,10 +316,11 @@ func (q *Quota) View() []QuotaItem {
 	q.seen = now
 	out := []QuotaItem{}
 	for _, s := range q.subs {
-		it := QuotaItem{ID: s.id, Title: s.title, Page: s.page, At: s.at, Error: s.err, Level: "unknown"}
+		it := QuotaItem{ID: hideLinks(s.id), Title: s.title, Page: memberPage(s.page, s.url), At: s.at, Error: hideLinks(s.err), Level: "unknown"}
 		if it.Title == "" {
 			it.Title = q.fallbackTitle(s.id)
 		}
+		it.Title = hideLinks(it.Title)
 		if s.known {
 			extra := max(q.app.collector.usedBySub(s.id)-s.base, 0)
 			it.Used, it.Total, it.Estimated = s.used+extra, s.total, extra > 1<<20
@@ -373,6 +358,9 @@ func (q *Quota) fallbackTitle(id string) string {
 	name := id + ".meta.json"
 	if id == "nodes" {
 		name = "subscription-meta.json"
+	}
+	if !filepath.IsLocal(name) || filepath.Base(name) != name {
+		return id
 	}
 	b, err := os.ReadFile(filepath.Join(q.app.paths.Private(), name))
 	if err == nil {

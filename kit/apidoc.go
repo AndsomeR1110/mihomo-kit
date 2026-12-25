@@ -53,6 +53,25 @@ var endpoints = []endpoint{
 		{"group", "string", "分组名", nil, false}, {"node", "string", "节点名", nil, false}}},
 	{"GET", "/api/connections", "kit_connections", "看正在进行的连接", "每条连接是哪个程序、去哪个网站、命中哪条规则、走哪个节点。按流量从大到小，最多 100 条。", []param{
 		{"host", "string", "只看网址里带这几个字的", nil, false}}},
+	{"DELETE", "/api/connections", "kit_connections_close", "断开实时连接", "指定 ID 断开一条，省略时断开全部。断开全部前请向用户确认。", []param{
+		{"id", "string", "kit_connections 返回的连接 ID", nil, false}}},
+	{"GET", "/api/subscriptions", "kit_subscriptions", "列出订阅与余量", "按配置顺序列出来源、脱敏域名、更新间隔、节点数和余量。内核离线也能看。", nil},
+	{"POST", "/api/subscriptions/update", "kit_subscriptions_update", "更新订阅", "逐个更新并刷新余量。检查 updated 和 failed 判断每项结果。", []param{
+		{"name", "string", "订阅名，留空更新全部 HTTP 订阅", nil, false}}},
+	{"PATCH", "/api/subscriptions", "kit_subscriptions_edit", "修改订阅", "同步修改分组引用，校验、热加载并保留撤销快照。只传要改的项。", []param{
+		{"name", "string", "现有订阅名", nil, true},
+		{"new_name", "string", "新名称，1 到 64 个字符，不能重名", nil, false},
+		{"url", "string", "新的 HTTP 或 HTTPS 订阅地址，留空不改", nil, false},
+		{"interval", "integer", "更新间隔，300 到 604800 秒", nil, false}}},
+	{"DELETE", "/api/subscriptions", "kit_subscriptions_delete", "删除订阅", "移除订阅和分组引用，校验成功才生效。可用 kit_undo 撤销。", []param{
+		{"name", "string", "要删除的订阅名", nil, true}}},
+	{"GET", "/api/kernel", "kit_kernel_info", "看内核和规则集", "运行状态、版本、局域网共享、混合端口、模式、TUN 和规则集。", nil},
+	{"PATCH", "/api/kernel", "kit_kernel_set", "设置局域网共享", "立即应用并保存到配置。开启会允许局域网设备访问代理，请先确认用户意图。", []param{
+		{"allow_lan", "boolean", "是否允许局域网设备使用代理", nil, true}}},
+	{"POST", "/api/kernel/reload", "kit_kernel_reload", "重载内核配置", "先检查 config.yaml，检查通过才热加载并更新已应用快照。", nil},
+	{"POST", "/api/kernel/flush-fakeip", "kit_kernel_flush_fakeip", "清理 Fake-IP 缓存", "清空当前内核的 Fake-IP 映射。", nil},
+	{"POST", "/api/providers/rules/update", "kit_rule_providers_update", "更新规则集", "逐个更新并分别返回 updated 和 failed。", []param{
+		{"name", "string", "规则集名，留空更新全部 HTTP 规则集", nil, false}}},
 	{"GET", "/api/log", "kit_log", "看内核日志", "排查连不上时用。", []param{
 		{"lines", "integer", "最后多少行，默认 80", nil, false}, {"grep", "string", "只要带这几个字的", nil, false}, {"of", "string", "helper = 看助手自己的日志", []string{"kernel", "helper"}, false}}},
 	{"GET", "/api/quota", "kit_quota", "看订阅还剩多少流量", "已用、总量、剩余（字节）、到期或重置时间。estimated = 含本机刚用掉的估算。", nil},
@@ -178,7 +197,7 @@ func toolList() []map[string]any {
 			d += "。" + e.Desc
 		}
 		out = append(out, map[string]any{"name": e.Tool, "title": e.Title, "description": d, "inputSchema": schema(e.Args),
-			"annotations": map[string]any{"title": e.Title, "readOnlyHint": e.Method == "GET", "destructiveHint": false, "openWorldHint": false}})
+			"annotations": map[string]any{"title": e.Title, "readOnlyHint": e.Method == "GET", "destructiveHint": e.Method == "DELETE" || e.Tool == "kit_kernel_flush_fakeip", "openWorldHint": false}})
 	}
 	return out
 }

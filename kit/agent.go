@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,14 +22,41 @@ const hidden = "〈已隐藏〉"
 
 var secretKey = regexp.MustCompile(`(?i)^(\s*(?:- )?["']?(?:secret|password|uuid|private-key|pre-shared-key|psk|obfs-password|auth|auth-str|token|username|short-id|authentication)["']?\s*:\s*)(\S.*)$`)
 var secretFlow = regexp.MustCompile(`(?i)((?:^|[\s{,])["']?(?:secret|password|uuid|private-key|pre-shared-key|psk|obfs-password|auth|auth-str|token|username|short-id)["']?\s*:\s*)("[^"]*"|'[^']*'|[^,}\s]+)`)
-var urlKey = regexp.MustCompile(`((?:^|[\s{,])url:\s*)("[^"]*"|'[^']*'|[^,}\s]+)`)
 
 // maskConfig 盖掉密钥、节点凭据和订阅链接，其余原样
 func maskConfig(text string) string {
 	c := parseConf(text)
 	a, b := c.section("proxy-providers")
+	if ps, err := c.providers(); err == nil {
+		for i := len(ps) - 1; i >= 0; i-- {
+			for _, f := range ps[i].fields {
+				if f.name == "url" {
+					f.value.replace(c, hidden)
+				}
+			}
+		}
+	} else if a >= 0 {
+		// 别名可能指向段外的链接，解析失败时不能只遮住第一处 url。
+		for i, l := range c.lines {
+			c.lines[i] = hideLinks(l)
+		}
+		for i := a; i < b; i++ {
+			c.lines[i] = hidden
+		}
+		c.lines[a] = "proxy-providers: " + hidden
+	}
 	x, y := c.section("authentication")
 	for i, l := range c.lines {
+		if i >= a && i < b && a >= 0 {
+			// 同时遮住注释和嵌套配置中的链接，保留公开的测速地址。
+			l = linkRe.ReplaceAllStringFunc(l, func(link string) string {
+				if strings.HasSuffix(strings.TrimRight(link, "',}"), "/generate_204") {
+					return link
+				}
+				return hidden
+			})
+			c.lines[i] = l
+		}
 		if t := strings.TrimSpace(l); t == "" || t[0] == '#' {
 			continue
 		}
@@ -40,14 +68,6 @@ func maskConfig(text string) string {
 			l = m[1] + hidden
 		}
 		l = secretFlow.ReplaceAllString(l, "${1}"+hidden)
-		if i > a && i < b && a >= 0 {
-			l = urlKey.ReplaceAllStringFunc(l, func(m string) string {
-				if strings.Contains(m, "generate_204") { // 测速地址，不是订阅
-					return m
-				}
-				return urlKey.ReplaceAllString(m, "${1}"+hidden)
-			})
-		}
 		c.lines[i] = l
 	}
 	return c.String()
@@ -195,6 +215,7 @@ func (a *App) apiImport(r *http.Request) (any, error) {
 }
 
 type connView struct {
+	ID      string   `json:"id"`
 	Host    string   `json:"host"`
 	Service string   `json:"service"`
 	App     string   `json:"app,omitempty"`
@@ -219,7 +240,7 @@ func (a *App) apiConnections(r *http.Request) (any, error) {
 	out := []connView{}
 	for _, c := range k.Connections {
 		if h := c.host(); want == "" || strings.Contains(strings.ToLower(h), want) {
-			v := connView{Host: h, App: appName(c.Metadata.Process, c.Metadata.ProcessPath), Rule: strings.TrimSuffix(c.Rule+","+c.RulePayload, ","), Up: c.Upload, Down: c.Download, Chain: []string{}}
+			v := connView{ID: c.ID, Host: h, App: appName(c.Metadata.Process, c.Metadata.ProcessPath), Rule: strings.TrimSuffix(c.Rule+","+c.RulePayload, ","), Up: c.Upload, Down: c.Download, Chain: []string{}}
 			v.Service, _ = serviceLabel(identify(h))
 			for i := len(c.Chains) - 1; i >= 0; i-- {
 				v.Chain = append(v.Chain, c.Chains[i])
@@ -233,6 +254,27 @@ func (a *App) apiConnections(r *http.Request) (any, error) {
 		out = out[:100]
 	}
 	return map[string]any{"total": total, "connections": out}, nil
+}
+
+func (a *App) apiConnectionsClose(r *http.Request) (any, error) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(q["id"]) > 1 || q.Has("id") && strings.TrimSpace(q.Get("id")) == "" {
+		return nil, fail(400, "bad_id", "请检查连接 ID")
+	}
+	id := strings.TrimSpace(q.Get("id"))
+	path := "/connections"
+	out := map[string]any{"ok": true, "closed": "all"}
+	if id != "" {
+		if id == "." || id == ".." {
+			return nil, fail(400, "bad_id", "请检查连接 ID")
+		}
+		path += "/" + pathEscape(id)
+		out["closed"], out["id"] = "one", id
+	}
+	if err := a.kernel.call(10*time.Second, "DELETE", path, nil, nil); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // apiLog 内核日志的最后若干行；里面的链接盖掉

@@ -38,7 +38,7 @@ const keepChanges = 40
 
 func (c *Changer) dir() string { return c.paths.join("data", "changes") }
 
-var linkRe = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]+`)
+var linkRe = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"<>]+`)
 
 // hideLinks：内核的报错里可能带着订阅链接、节点链接，给人看之前盖掉
 func hideLinks(s string) string { return linkRe.ReplaceAllString(s, "〈链接已隐藏〉") }
@@ -70,7 +70,7 @@ func (c *Changer) check(text string) error {
 		}
 	}
 	if why == "" {
-		why = strings.TrimSpace(string(out))
+		why = hideLinks(strings.TrimSpace(string(out)))
 		if len(why) > 300 {
 			why = why[len(why)-300:]
 		}
@@ -130,12 +130,13 @@ func (c *Changer) swap(by, what, before, after string) error {
 				back = c.reload()
 			}
 			if back != nil {
-				log.Printf("退回配置：%v", back)
+				log.Printf("退回配置：%s", hideLinks(back.Error()))
 			}
 			return fail(http.StatusUnprocessableEntity, "reload_failed", "内核没有接受新配置，已退回原样：%s", hideLinks(err.Error()))
 		}
 		c.saveApplied()
 	}
+	by, what = hideLinks(by), hideLinks(what)
 	c.record(by, what, before, after)
 	log.Printf("改配置（%s）：%s", by, what)
 	return nil
@@ -207,10 +208,15 @@ func (c *Changer) Undo(by string) (*changeRecord, error) {
 		if cur != r.After && normalConf(cur) != normalConf(r.After) {
 			return nil, fail(http.StatusConflict, "changed_since", "「%s」之后 config.yaml 又被别的程序改过，直接撤销会连那次一起丢掉，所以没动。可以用 rollback 退回「已知可用」的版本", r.What)
 		}
-		// 模式和 TUN 开关不算改动，撤销时保持现在的样子
+		// 模式、局域网共享和 TUN 开关不算改动，撤销时保持现在的样子
 		back := parseConf(r.Before)
 		now := parseConf(cur)
-		back.setScalar("", "mode", configScalar(cur, "mode", "rule"))
+		if mode := configScalar(cur, "mode", ""); mode != "" {
+			back.setScalar("", "mode", mode)
+		}
+		if lan := configScalar(cur, "allow-lan", ""); lan != "" {
+			back.setScalar("", "allow-lan", lan)
+		}
 		if v := now.scalarIn("tun", "enable"); v != "" {
 			back.setScalar("tun", "enable", v)
 		}
@@ -239,6 +245,7 @@ func (c *Changer) Undo(by string) (*changeRecord, error) {
 
 func normalConf(s string) string {
 	c := parseConf(s)
+	c.setScalar("", "allow-lan", "false")
 	c.setScalar("", "mode", "rule")
 	if c.scalarIn("tun", "enable") != "" {
 		c.setScalar("tun", "enable", "true")
@@ -314,5 +321,5 @@ func byFrom(r *http.Request) string {
 	case "cli":
 		return "命令行"
 	}
-	return b
+	return hideLinks(b)
 }

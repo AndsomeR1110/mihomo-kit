@@ -33,7 +33,7 @@ var errKernelDown = errors.New("内核没在运行")
 // configScalar 取 config.yaml 顶层的一个简单值（key: value  # 注释），取不到返回 def
 func configScalar(text, key, def string) string {
 	re := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(key) + `[ \t]*:[ \t]*(.*?)[ \t]*\r?$`)
-	m := re.FindStringSubmatch(text)
+	m := re.FindStringSubmatch(strings.TrimPrefix(text, "\ufeff"))
 	if m == nil {
 		return def
 	}
@@ -130,7 +130,7 @@ func (k *Kernel) do(ctx context.Context, method, path string, body any, out any)
 		if m.Message == "" {
 			m.Message = strings.TrimSpace(string(data))
 		}
-		return &kernelError{resp.StatusCode, m.Message}
+		return &kernelError{resp.StatusCode, hideLinks(m.Message)}
 	}
 	if out != nil && len(data) > 0 {
 		return json.Unmarshal(data, out)
@@ -155,8 +155,9 @@ func (k *Kernel) version() string {
 }
 
 type kernelConfigs struct {
-	Mode string `json:"mode"`
-	Tun  struct {
+	AllowLAN bool   `json:"allow-lan"`
+	Mode     string `json:"mode"`
+	Tun      struct {
 		Enable      bool `json:"enable"`
 		StrictRoute bool `json:"strict-route"`
 	} `json:"tun"`

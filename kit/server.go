@@ -119,13 +119,25 @@ func (a *App) routes() map[string]handler {
 		"POST /api/config":        a.apiConfigEdit,
 		"POST /api/import":        a.apiImport,
 		"GET /api/connections":    a.apiConnections,
-		"GET /api/log":            a.apiLog,
-		"GET /api/agent":          a.apiAgent,
-		"GET /api/openapi.json":   a.apiOpenAPI,
-		"GET /api/panel":          a.apiPanel,
-		"POST /api/ticket":        a.apiTicket,
-		"POST /api/token/reset":   a.apiTokenReset,
-		"POST /api/shutdown":      a.apiShutdown,
+
+		"DELETE /api/connections":          a.apiConnectionsClose,
+		"GET /api/subscriptions":           a.apiSubscriptions,
+		"POST /api/subscriptions/update":   a.apiSubscriptionsUpdate,
+		"PATCH /api/subscriptions":         a.apiSubscriptionsEdit,
+		"DELETE /api/subscriptions":        a.apiSubscriptionsDelete,
+		"GET /api/kernel":                  a.apiKernelInfo,
+		"PATCH /api/kernel":                a.apiKernelSet,
+		"POST /api/kernel/reload":          a.apiKernelReload,
+		"POST /api/kernel/flush-fakeip":    a.apiKernelFlushFakeIP,
+		"POST /api/providers/rules/update": a.apiRuleProvidersUpdate,
+
+		"GET /api/log":          a.apiLog,
+		"GET /api/agent":        a.apiAgent,
+		"GET /api/openapi.json": a.apiOpenAPI,
+		"GET /api/panel":        a.apiPanel,
+		"POST /api/ticket":      a.apiTicket,
+		"POST /api/token/reset": a.apiTokenReset,
+		"POST /api/shutdown":    a.apiShutdown,
 	}
 }
 
@@ -140,8 +152,10 @@ func writeAPI(w http.ResponseWriter, v any, err error) {
 				ae.Msg = "内核没在运行。先启动代理再试"
 			}
 		}
-		w.WriteHeader(ae.Status)
-		v = map[string]any{"error": ae}
+		clean := *ae
+		clean.Msg = hideLinks(ae.Msg)
+		w.WriteHeader(clean.Status)
+		v = map[string]any{"error": clean}
 	}
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)

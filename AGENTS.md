@@ -75,6 +75,16 @@ kit help                       全部命令
 | `kit_group_select` | `POST /api/groups/select` | 给某个分组手动选节点 | `group` `name` |
 | `kit_test` | `POST /api/test` | 测延迟 | `group`? `node`? |
 | `kit_connections` | `GET /api/connections` | 看正在进行的连接 | `host`? |
+| `kit_connections_close` | `DELETE /api/connections` | 断开实时连接 | `id`? |
+| `kit_subscriptions` | `GET /api/subscriptions` | 列出订阅与余量 |  |
+| `kit_subscriptions_update` | `POST /api/subscriptions/update` | 更新订阅 | `name`? |
+| `kit_subscriptions_edit` | `PATCH /api/subscriptions` | 修改订阅 | `name` `new_name`? `url`? `interval`? |
+| `kit_subscriptions_delete` | `DELETE /api/subscriptions` | 删除订阅 | `name` |
+| `kit_kernel_info` | `GET /api/kernel` | 看内核和规则集 |  |
+| `kit_kernel_set` | `PATCH /api/kernel` | 设置局域网共享 | `allow_lan` |
+| `kit_kernel_reload` | `POST /api/kernel/reload` | 重载内核配置 |  |
+| `kit_kernel_flush_fakeip` | `POST /api/kernel/flush-fakeip` | 清理 Fake-IP 缓存 |  |
+| `kit_rule_providers_update` | `POST /api/providers/rules/update` | 更新规则集 | `name`? |
 | `kit_log` | `GET /api/log` | 看内核日志 | `lines`? `grep`? `of`? |
 | `kit_quota` | `GET /api/quota` | 看订阅还剩多少流量 |  |
 | `kit_usage` | `GET /api/usage` | 看流量花在哪 | `range`? `via`? |
