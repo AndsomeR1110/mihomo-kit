@@ -420,6 +420,7 @@ button.ping:hover { color: var(--primary); background: color-mix(in srgb, var(--
 .detect-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-height: 28px; }
 .import-result { display: grid; gap: 8px; padding: 12px 14px; border-radius: var(--r-s); border: 1px solid var(--line); font-size: 14px; }
 .import-result.ok { border-color: color-mix(in srgb, var(--good) 40%, var(--line)); background: color-mix(in srgb, var(--good) 10%, var(--surface)); }
+.import-result.warn { border-color: color-mix(in srgb, var(--warn) 44%, var(--line)); background: color-mix(in srgb, var(--warn) 10%, var(--surface)); }
 .import-result.err { border-color: color-mix(in srgb, var(--bad) 40%, var(--line)); background: color-mix(in srgb, var(--bad) 10%, var(--surface)); }
 .report-list { display: grid; gap: 4px; padding-left: 1.2em; list-style: disc; font-size: 13px; color: var(--dim); }
 

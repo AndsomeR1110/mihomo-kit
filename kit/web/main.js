@@ -1,4 +1,4 @@
-import { h, signIn, stopLive } from './core.js';
+import { h, signIn, nextRoute, isRoute, scheduleRouteRetry } from './core.js';
 import { mountLook } from './theme.js';
 import { home } from './home.js';
 import { proxies } from './proxies.js';
@@ -11,19 +11,22 @@ const PAGES = [['', '概览', home], ['proxies', '节点', proxies], ['import', 
 const page = document.getElementById('page');
 const nav = document.getElementById('nav');
 
-async function show() {
-  stopLive();
+export async function show() {
+  const rt = nextRoute();
   const raw = location.hash.replace(/^#\/?/, '').split('?')[0];
   const key = raw === 'agent' ? 'settings' : raw;
   const [path, title, draw] = PAGES.find((p) => p[0] === key) || PAGES[0];
   document.title = title + ' · mihomo-kit';
   nav.replaceChildren(...PAGES.map(([p, t]) => h('a', { href: '#/' + p, 'aria-current': p === path && 'page' }, t)));
   page.replaceChildren(h('p.quiet', null, '正在读取…'));
-  try { await draw(page, { alias: raw }); } catch (e) {
+  try {
+    await draw(page, { alias: raw, rt });
+  } catch (e) {
+    if (!isRoute(rt)) return;
     page.replaceChildren(h('section.card.stack', null, h('h2', null, e.code === 'unauthorized' ? '请重新打开这个页面' : '没读到'),
       h('p', null, e.code === 'unauthorized' ? '这个页面只认从本机打开的链接。Windows：双击套件里的 kit.cmd，或双击托盘图标；macOS：双击 macos/kit.command，或按住 ⌥ 点菜单栏图标。' : e.message),
-      e.code !== 'unauthorized' && h('.row', null, h('button.primary', { onclick: show }, '再试一次'))));
-    if (e.code === 'offline') setTimeout(show, 3000);
+      e.code !== 'unauthorized' && h('.row', null, h('button.primary', { onclick: () => { if (isRoute(rt)) show(); } }, '再试一次'))));
+    if (e.code === 'offline') scheduleRouteRetry(rt, show, 3000);
   }
 }
 

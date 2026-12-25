@@ -1,4 +1,4 @@
-import { h, api, live, act, bytes, plain, refresh, copyText, hashQuery } from './core.js';
+import { h, api, live, act, bytes, plain, refresh, copyText, hashQuery, currentRoute, isRoute, nextSub, isSub } from './core.js';
 import { amount, bars, categoryBar, color, columns, hideTip, moments, percent, quotaCard, seg, tile } from './charts.js';
 import { cc } from './proxies.js';
 import { regionCode, logLine } from './parse.js';
@@ -26,6 +26,13 @@ const state = {
 
 const dayName = (d) => { const [, m, x] = d.split('-').map(Number); return `${m} 月 ${x} 日`; };
 
+function tabErrorCard(title, err, onRetry) {
+  return h('section.card.stack', null,
+    h('h2', null, title),
+    h('p.quiet', null, err?.message || '请稍后重试'),
+    h('.row', null, h('button.primary', { type: 'button', onclick: onRetry }, '重试')));
+}
+
 export function liveStrip(l) {
   return h('section.card', null, h('header', null, h('h2', null, '现在'), h('span.quiet.small', null, l.running ? `${l.connections} 条连接` : '')),
     l.running
@@ -44,56 +51,85 @@ function usageTable(list) {
       h('td.num', null, percent(i.share)), h('td.num', null, bytes(i.down)), h('td.num', null, bytes(i.up)), h('td.num', null, bytes(i.bytes)))))));
 }
 
-async function mountUsage(body, addTimer) {
+async function mountUsage(body, ctx) {
   const quotaBox = h('.cols'), liveBox = h('div'), box = h('.sections');
-  const pick = (k) => (v) => { state[k] = v; hideTip(); draw(); };
+  let usageSeq = 0;
+  const pick = (k) => (v) => { state[k] = v; hideTip(); return draw(); };
   const drawQuota = async (path = 'GET') => {
-    const q = await (path === 'POST' ? api('POST', '/api/quota/refresh') : api('GET', '/api/quota'));
-    refresh(quotaBox, q.subscriptions.map((s) => quotaCard(s, act(() => drawQuota('POST')))));
-    quotaBox.hidden = !q.subscriptions.length;
+    try {
+      const q = await (path === 'POST' ? api('POST', '/api/quota/refresh') : api('GET', '/api/quota'));
+      if (!ctx.alive()) return;
+      refresh(quotaBox, q.subscriptions.map((s) => quotaCard(s, act(() => drawQuota('POST')))));
+      quotaBox.hidden = !q.subscriptions.length;
+    } catch {
+      if (!ctx.alive()) return;
+      quotaBox.hidden = true;
+    }
   };
-  const drawLive = async () => refresh(liveBox, [liveStrip(await api('GET', '/api/live'))]);
+  const drawLive = async () => {
+    try {
+      const l = await api('GET', '/api/live');
+      if (!ctx.alive()) return;
+      refresh(liveBox, [liveStrip(l)]);
+    } catch {
+      if (!ctx.alive()) return;
+      refresh(liveBox, [liveStrip({ running: false, items: [] })]);
+    }
+  };
 
   const draw = async () => {
+    const seq = ++usageSeq;
     const q = `?range=${state.range}&via=${state.via}`;
-    const r = await api('GET', '/api/usage' + q);
-    const single = r.from === r.to;
-    const tl = single ? await api('GET', '/api/usage/timeline' + q) : null;
-    const custom = !RANGES.some((x) => x[0] === state.range);
-    const word = { proxy: '走代理', direct: '直连', all: '一共' }[state.via];
-    const filters = h('.row.spread', null,
-      h('.row', null, seg(RANGES, state.range, pick('range'), '时间'), custom && h('b', null, dayName(r.from))),
-      seg(VIAS, state.via, pick('via'), '走法'));
-    if (!r.bytes) {
-      refresh(box, [filters, h('section.card', null, h('p.quiet', null, '这段时间没有记录。助手装好后才开始记，之前的流量看不到。'))]);
-      return;
+    try {
+      const r = await api('GET', '/api/usage' + q);
+      if (!ctx.alive() || seq !== usageSeq) return;
+      const single = r.from === r.to;
+      const tl = single ? await api('GET', '/api/usage/timeline' + q) : null;
+      if (!ctx.alive() || seq !== usageSeq) return;
+      const custom = !RANGES.some((x) => x[0] === state.range);
+      const word = { proxy: '走代理', direct: '直连', all: '一共' }[state.via];
+      const filters = h('.row.spread', null,
+        h('.row', null, seg(RANGES, state.range, pick('range'), '时间'), custom && h('b', null, dayName(r.from))),
+        seg(VIAS, state.via, pick('via'), '走法'));
+      if (!r.bytes) {
+        refresh(box, [filters, h('section.card', null, h('p.quiet', null, '这段时间没有记录。助手装好后才开始记，之前的流量看不到。'))]);
+        return;
+      }
+      const other = state.via === 'proxy' ? `直连 ${bytes(r.direct)}，不耗套餐` : state.via === 'direct' ? `走代理 ${bytes(r.proxy)}` : `走代理 ${bytes(r.proxy)}，直连 ${bytes(r.direct)}`;
+      refresh(box, [filters,
+        h('section.card', null,
+          h('header', null, h('h2', null, '流量去向'), h('button.plain', { type: 'button', onclick: act(async () => { state.table = !state.table; await draw(); }) }, state.table ? '看图' : '看表格')),
+          h('p.total', null, h('small', null, word), h('b.figure', null, amount(r.bytes))),
+          h('p.quiet.small', null, other, r.untracked > r.bytes * 0.02 && `；另有 ${bytes(r.untracked)} 是一闪而过的短连接，分不清去向`),
+          categoryBar(r.categories),
+          state.table ? usageTable(r.services) : bars(r.services, { sub: (i) => (i.sites || []).join('、') })),
+        h('section.card', null, h('header', null, h('h2', null, single ? '每小时' : '每天'), h('span.quiet.small', null, single ? '点一根柱子看那一小时' : '点一根柱子看那一天')),
+          single
+            ? columns(r.hours, { label: (k) => `${k}:00 到 ${k}:59`, tick: (k, i) => i % 3 ? '' : Number(k) + ' 点', onpick: (k) => document.getElementById('h' + Number(k))?.scrollIntoView({ behavior: 'smooth', block: 'center' }) })
+            : columns(r.days, { label: dayName, tick: (k, i, n) => i % Math.ceil(n / 8) ? '' : k.slice(5).replace('-', '/').replace(/^0/, ''), onpick: pick('range') })),
+        tl?.hours.length > 0 && h('section.card', null, h('header', null, h('h2', null, '几点干了什么')), moments(tl.hours)),
+        h('.cols', null,
+          h('section.card', null, h('header', null, h('h2', null, '哪个应用用的')), bars(r.apps, { neutral: true, tight: true, limit: 8 })),
+          h('section.card', null, h('header', null, h('h2', null, '从哪里出去')), bars(r.exits.map((e) => ({ ...e, label: plain(e.label) })), { neutral: true, tight: true, limit: 8 })))]);
+    } catch (e) {
+      if (!ctx.alive() || seq !== usageSeq) return;
+      refresh(box, [tabErrorCard('流量分析读取失败', e, () => { draw(); })]);
     }
-    const other = state.via === 'proxy' ? `直连 ${bytes(r.direct)}，不耗套餐` : state.via === 'direct' ? `走代理 ${bytes(r.proxy)}` : `走代理 ${bytes(r.proxy)}，直连 ${bytes(r.direct)}`;
-    refresh(box, [filters,
-      h('section.card', null,
-        h('header', null, h('h2', null, '流量去向'), h('button.plain', { type: 'button', onclick: () => { state.table = !state.table; draw(); } }, state.table ? '看图' : '看表格')),
-        h('p.total', null, h('small', null, word), h('b.figure', null, amount(r.bytes))),
-        h('p.quiet.small', null, other, r.untracked > r.bytes * 0.02 && `；另有 ${bytes(r.untracked)} 是一闪而过的短连接，分不清去向`),
-        categoryBar(r.categories),
-        state.table ? usageTable(r.services) : bars(r.services, { sub: (i) => (i.sites || []).join('、') })),
-      h('section.card', null, h('header', null, h('h2', null, single ? '每小时' : '每天'), h('span.quiet.small', null, single ? '点一根柱子看那一小时' : '点一根柱子看那一天')),
-        single
-          ? columns(r.hours, { label: (k) => `${k}:00 到 ${k}:59`, tick: (k, i) => i % 3 ? '' : Number(k) + ' 点', onpick: (k) => document.getElementById('h' + Number(k))?.scrollIntoView({ behavior: 'smooth', block: 'center' }) })
-          : columns(r.days, { label: dayName, tick: (k, i, n) => i % Math.ceil(n / 8) ? '' : k.slice(5).replace('-', '/').replace(/^0/, ''), onpick: pick('range') })),
-      tl?.hours.length > 0 && h('section.card', null, h('header', null, h('h2', null, '几点干了什么')), moments(tl.hours)),
-      h('.cols', null,
-        h('section.card', null, h('header', null, h('h2', null, '哪个应用用的')), bars(r.apps, { neutral: true, tight: true, limit: 8 })),
-        h('section.card', null, h('header', null, h('h2', null, '从哪里出去')), bars(r.exits.map((e) => ({ ...e, label: plain(e.label) })), { neutral: true, tight: true, limit: 8 })))]);
   };
+  if (!ctx.alive()) return;
   body.replaceChildren(quotaBox, liveBox, box);
   await Promise.all([drawQuota(), drawLive(), draw()]);
-  addTimer(live(2000, drawLive));
-  addTimer(live(15000, () => drawQuota()));
-  addTimer(live(20000, async () => { if (state.range === 'today' && !document.querySelector('.tip:not([hidden])')) await draw(); }));
+  if (!ctx.alive()) return;
+  const scope = { rt: ctx.rt, sub: ctx.sub };
+  live(2000, drawLive, scope);
+  live(15000, () => drawQuota(), scope);
+  live(20000, async () => { if (state.range === 'today' && !document.querySelector('.tip:not([hidden])')) await draw(); }, scope);
 }
 
-async function mountConnections(body, addTimer) {
+async function mountConnections(body, ctx) {
   let latest = { total: 0, connections: [] };
+  let unfiltered = null;
+  let connSeq = 0;
   const stat = h('span.quiet.small');
   const tableBox = h('div');
 
@@ -104,23 +140,42 @@ async function mountConnections(body, addTimer) {
     autocomplete: 'off',
     spellcheck: false,
     'aria-label': '过滤实时连接',
-    oninput: (e) => { state.connQuery = e.currentTarget.value; renderTable(); },
+    oninput: (e) => { state.connQuery = e.currentTarget.value; load(); },
   });
 
-  const pauseBtn = h('button', { type: 'button', onclick: () => { state.connPaused = !state.connPaused; syncPause(); } });
+  const pauseBtn = h('button', { type: 'button', onclick: () => { state.connPaused = !state.connPaused; syncPause(); renderTable(state.connQuery.trim()); } });
   const syncPause = () => {
     pauseBtn.textContent = state.connPaused ? '继续刷新' : '暂停刷新';
     pauseBtn.setAttribute('aria-pressed', String(state.connPaused));
   };
   syncPause();
 
-  const renderTable = () => {
-    const q = state.connQuery.trim().toLowerCase();
-    const list = (latest.connections || []).filter((c) => {
-      if (!q) return true;
-      return [c.host, c.service, c.app, c.rule, ...(c.chain || [])].some((v) => String(v || '').toLowerCase().includes(q));
-    });
-    stat.textContent = q ? `匹配 ${list.length} / ${latest.total} 条连接` : `共 ${latest.total} 条活跃连接` + (state.connPaused ? '（已暂停）' : ' · 每 2 秒更新');
+  const renderTable = (queried = state.connQuery.trim()) => {
+    const q = queried.toLowerCase();
+    const matchLocal = (c) => [c.host, c.service, c.app, c.rule, ...(c.chain || [])].some((v) => String(v || '').toLowerCase().includes(q));
+    const rawList = latest.connections || [];
+    const total = Number(latest.total) || rawList.length;
+    let list = q ? rawList.filter(matchLocal) : rawList;
+    let fallbackLocal = false;
+    if (q && !list.length && unfiltered?.connections?.length) {
+      const localHits = unfiltered.connections.filter(matchLocal);
+      if (localHits.length) {
+        list = localHits;
+        fallbackLocal = true;
+      }
+    }
+    const suffix = state.connPaused ? '（已暂停）' : ' · 每 2 秒更新';
+    if (!q) {
+      stat.textContent = rawList.length < total
+        ? `已按流量展示前 ${rawList.length} 条 / 共 ${total} 条连接（输入关键词可查更多）${suffix}`
+        : `共 ${total} 条活跃连接${suffix}`;
+    } else if (fallbackLocal) {
+      stat.textContent = `按应用/服务/规则在已展示的 ${unfiltered.connections.length} / ${unfiltered.total} 条中匹配 ${list.length} 条${suffix}`;
+    } else if (rawList.length < total) {
+      stat.textContent = `匹配「${queried}」：已按流量展示前 ${list.length} 条 / 共 ${total} 条连接${suffix}`;
+    } else {
+      stat.textContent = `匹配 ${list.length} / ${total} 条连接${suffix}`;
+    }
     refresh(tableBox, [
       h('section.card', null,
         list.length
@@ -144,13 +199,29 @@ async function mountConnections(body, addTimer) {
                 h('td.num', null, bytes(c.down)),
                 h('td.num', null, bytes(c.up)));
             }))))
-          : h('p.quiet.small', null, q ? `没有包含「${state.connQuery}」的活跃连接` : '当前没有活跃连接')),
+          : h('p.quiet.small', null, q ? `没有包含「${queried}」的活跃连接` : '当前没有活跃连接')),
     ]);
   };
 
   const load = async () => {
-    latest = await api('GET', '/api/connections');
-    renderTable();
+    const seq = ++connSeq;
+    const q = state.connQuery.trim();
+    const url = q ? '/api/connections?host=' + encodeURIComponent(q) : '/api/connections';
+    try {
+      const res = await api('GET', url);
+      if (!ctx.alive() || seq !== connSeq) return;
+      latest = res || { total: 0, connections: [] };
+      if (!q) unfiltered = latest;
+      renderTable(q);
+    } catch (e) {
+      if (!ctx.alive() || seq !== connSeq) return;
+      stat.textContent = e.code === 'kernel_down' ? '内核未运行' : '读取失败';
+      refresh(tableBox, [tabErrorCard(
+        e.code === 'kernel_down' ? '内核未运行，无法获取实时连接' : '实时连接读取失败',
+        e,
+        () => { load(); },
+      )]);
+    }
   };
 
   const toolbar = h('section.card.toolbar', null,
@@ -160,13 +231,16 @@ async function mountConnections(body, addTimer) {
       h('button.plain', { type: 'button', onclick: act(load) }, '刷新')),
     stat);
 
+  if (!ctx.alive()) return;
   body.replaceChildren(toolbar, tableBox);
   await load();
-  addTimer(live(2000, async () => { if (!state.connPaused) await load(); }));
+  if (!ctx.alive()) return;
+  live(2000, async () => { if (!state.connPaused) await load(); }, { rt: ctx.rt, sub: ctx.sub });
 }
 
-async function mountLogs(body, addTimer) {
+async function mountLogs(body, ctx) {
   let latest = { file: '', lines: [] };
+  let logSeq = 0;
   const srcWrap = h('.row');
   const linesWrap = h('.row');
   const lvlWrap = h('.row');
@@ -213,15 +287,28 @@ async function mountLogs(body, addTimer) {
   };
 
   const load = async () => {
+    const seq = ++logSeq;
     const qs = new URLSearchParams({ of: state.logOf, lines: state.logLines });
     if (state.logGrep.trim()) qs.set('grep', state.logGrep.trim());
-    latest = await api('GET', '/api/log?' + qs.toString());
-    renderLogs();
+    try {
+      const res = await api('GET', '/api/log?' + qs.toString());
+      if (!ctx.alive() || seq !== logSeq) return;
+      latest = res || { file: '', lines: [] };
+      renderLogs();
+    } catch (e) {
+      if (!ctx.alive() || seq !== logSeq) return;
+      stat.textContent = e.code === 'kernel_down' ? '内核未运行' : '日志读取失败';
+      refresh(logBox, [tabErrorCard(
+        e.code === 'kernel_down' ? '内核未运行，无法读取实时日志' : '实时日志读取失败',
+        e,
+        () => { load(); },
+      )]);
+    }
   };
 
   const drawSegs = () => {
-    srcWrap.replaceChildren(seg(LOG_SOURCES, state.logOf, (k) => { state.logOf = k; drawSegs(); load(); }, '日志来源'));
-    linesWrap.replaceChildren(seg(LOG_LINES, state.logLines, (k) => { state.logLines = k; drawSegs(); load(); }, '显示行数'));
+    srcWrap.replaceChildren(seg(LOG_SOURCES, state.logOf, (k) => { state.logOf = k; drawSegs(); return load(); }, '日志来源'));
+    linesWrap.replaceChildren(seg(LOG_LINES, state.logLines, (k) => { state.logLines = k; drawSegs(); return load(); }, '显示行数'));
     lvlWrap.replaceChildren(seg(LOG_LEVELS, state.logLevel, (k) => { state.logLevel = k; drawSegs(); renderLogs(); }, '日志级别'));
   };
   drawSegs();
@@ -235,39 +322,43 @@ async function mountLogs(body, addTimer) {
       lvlWrap),
     stat);
 
+  if (!ctx.alive()) return;
   body.replaceChildren(toolbar, logBox);
   await load();
-  addTimer(live(2500, async () => { if (state.logAuto) await load(); }));
+  if (!ctx.alive()) return;
+  live(2500, async () => { if (state.logAuto) await load(); }, { rt: ctx.rt, sub: ctx.sub });
 }
 
-export async function traffic(page) {
+export async function traffic(page, opts = {}) {
+  const rt = opts.rt ?? currentRoute();
   const qTab = hashQuery().get('tab');
   if (qTab && TABS.some((t) => t[0] === qTab)) state.tab = qTab;
 
-  let tabStops = [];
-  const clearTabTimers = () => {
-    for (const stop of tabStops) stop();
-    tabStops = [];
-  };
-  const addTimer = (stop) => { tabStops.push(stop); };
-
   const tabBar = h('.row.spread.subtab-bar');
   const body = h('.sections');
+  if (!isRoute(rt)) return;
   page.replaceChildren(tabBar, body);
 
   const switchTab = async (next) => {
+    if (!isRoute(rt)) return;
+    const st = nextSub();
+    const ctx = { rt, sub: st, alive: () => isRoute(rt) && isSub(st) };
     state.tab = next;
     hideTip();
-    clearTabTimers();
     drawBar();
     body.replaceChildren(h('p.quiet', null, '正在读取…'));
-    if (next === 'connections') await mountConnections(body, addTimer);
-    else if (next === 'logs') await mountLogs(body, addTimer);
-    else await mountUsage(body, addTimer);
+    try {
+      if (next === 'connections') await mountConnections(body, ctx);
+      else if (next === 'logs') await mountLogs(body, ctx);
+      else await mountUsage(body, ctx);
+    } catch (e) {
+      if (!ctx.alive()) return;
+      body.replaceChildren(tabErrorCard('监控视图加载失败', e, () => { switchTab(next); }));
+    }
   };
 
   const drawBar = () => tabBar.replaceChildren(
-    seg(TABS, state.tab, switchTab, '监控视图'),
+    seg(TABS, state.tab, (k) => switchTab(k), '监控视图'),
     h('span.quiet.small', null, state.tab === 'usage' ? '按时间、分类、应用与出口洞察流量去向' : state.tab === 'connections' ? '实时查看当前活跃连接、命中规则与转发链路' : '实时查看内核与助手运行日志'));
 
   drawBar();

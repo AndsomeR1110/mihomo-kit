@@ -1,4 +1,4 @@
-import { h, svg, api, act, toast, toggle, live, bytes, plain, refresh } from './core.js';
+import { h, svg, api, act, toast, toggle, live, bytes, plain, refresh, currentRoute, isRoute } from './core.js';
 import { amount, bars, categoryBar, seg, ago } from './charts.js';
 import { go, signal } from './switch.js';
 import { cc, latency, delayOf, groupKind, testAll } from './proxies.js';
@@ -9,40 +9,62 @@ const MODES = [['rule', '规则'], ['global', '全局'], ['direct', '直连']];
 const SPARK_N = 24;
 const speedHistory = [];
 
-function pushSpeed(down, up) {
+export function pushSpeed(down, up) {
   const d = Math.max(0, Number(down) || 0);
   const u = Math.max(0, Number(up) || 0);
-  if (!speedHistory.length) {
-    // 首次进入时按当前速率铺平一条微幅基线，避免空白折线
-    for (let i = 0; i < 12; i++) {
-      const k = 0.65 + 0.35 * Math.sin(i * 0.7) * 0.5 + (i / 12) * 0.25;
-      speedHistory.push({ down: Math.round(d * k), up: Math.round(u * k) });
-    }
-  }
   speedHistory.push({ down: d, up: u });
   while (speedHistory.length > SPARK_N) speedHistory.shift();
+  return speedHistory.length;
+}
+
+export function resetSpeedHistory() {
+  speedHistory.length = 0;
+}
+
+export function getSpeedHistory() {
+  return speedHistory.slice();
 }
 
 export function sparkline(list) {
   const W = 280, H = 74, pad = 6;
-  const pts = list.length >= 2 ? list : [{ down: 0, up: 0 }, { down: 0, up: 0 }];
-  const peak = Math.max(1024, ...pts.map((p) => Math.max(p.down, p.up)));
-  const xAt = (i) => pad + (i / (pts.length - 1)) * (W - pad * 2);
-  const yAt = (v) => H - pad - (v / peak) * (H - pad * 2);
-  const line = (key) => pts.map((p, i) => `${i ? 'L' : 'M'}${xAt(i).toFixed(1)} ${yAt(p[key]).toFixed(1)}`).join(' ');
-  const downPath = line('down');
-  const upPath = line('up');
-  const areaPath = `${downPath} L${xAt(pts.length - 1).toFixed(1)} ${(H - pad).toFixed(1)} L${xAt(0).toFixed(1)} ${(H - pad).toFixed(1)} Z`;
+  const samples = Array.isArray(list) ? list : [];
+  const realPeak = samples.reduce((m, p) => Math.max(m, Math.max(0, Number(p?.down) || 0), Math.max(0, Number(p?.up) || 0)), 0);
+  const scaleMax = Math.max(1024, realPeak);
+  const yAt = (v) => H - pad - (Math.max(0, Number(v) || 0) / scaleMax) * (H - pad * 2);
+  let downPath, upPath, areaPath, dots = [];
+  if (samples.length >= 2) {
+    const xAt = (i) => pad + (i / (samples.length - 1)) * (W - pad * 2);
+    const line = (key) => samples.map((p, i) => `${i ? 'L' : 'M'}${xAt(i).toFixed(1)} ${yAt(p[key]).toFixed(1)}`).join(' ');
+    downPath = line('down');
+    upPath = line('up');
+    areaPath = `${downPath} L${xAt(samples.length - 1).toFixed(1)} ${(H - pad).toFixed(1)} L${xAt(0).toFixed(1)} ${(H - pad).toFixed(1)} Z`;
+  } else if (samples.length === 1) {
+    const yd = yAt(samples[0].down).toFixed(1);
+    const yu = yAt(samples[0].up).toFixed(1);
+    downPath = `M${pad} ${yd} L${W - pad} ${yd}`;
+    upPath = `M${pad} ${yu} L${W - pad} ${yu}`;
+    areaPath = `${downPath} L${W - pad} ${(H - pad).toFixed(1)} L${pad} ${(H - pad).toFixed(1)} Z`;
+    dots = [
+      svg('circle', { cx: W - pad, cy: yu, r: 2.5, fill: 'var(--terminus)' }),
+      svg('circle', { cx: W - pad, cy: yd, r: 3, fill: 'var(--primary)' }),
+    ];
+  } else {
+    const y0 = (H - pad).toFixed(1);
+    downPath = `M${pad} ${y0} L${W - pad} ${y0}`;
+    upPath = downPath;
+    areaPath = '';
+  }
   return h('.spark', null,
     svg('svg', { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', role: 'img', 'aria-label': '实时下载与上传速率曲线' },
       svg('line', { x1: pad, y1: H / 2, x2: W - pad, y2: H / 2, class: 'spark-grid' }),
-      svg('path', { d: areaPath, class: 'spark-area' }),
+      areaPath && svg('path', { d: areaPath, class: 'spark-area' }),
       svg('path', { d: upPath, class: 'spark-up' }),
-      svg('path', { d: downPath, class: 'spark-down' })),
+      svg('path', { d: downPath, class: 'spark-down' }),
+      ...dots),
     h('.spark-legend', null,
       h('span', null, h('i.dot', { style: { '--c': 'var(--primary)' } }), '下载'),
       h('span', null, h('i.dot', { style: { '--c': 'var(--terminus)' } }), '上传'),
-      h('span.quiet.small', null, '峰值 ' + bytes(peak) + '/秒')));
+      h('span.quiet.small', null, '峰值 ' + bytes(realPeak) + '/秒')));
 }
 
 function heroCard(v, redraw) {
@@ -230,7 +252,9 @@ function bentoTodayCard(u) {
       : h('p.quiet.small', null, '今天还没有走代理的流量记录'));
 }
 
-export async function home(page) {
+export async function home(page, opts = {}) {
+  const rt = opts.rt ?? currentRoute();
+  const alive = () => isRoute(rt);
   const bannerBox = h('div');
   const heroBox = h('div');
   const qgBox = h('div');
@@ -239,10 +263,12 @@ export async function home(page) {
   const quotaSlot = h('div');
   const todaySlot = h('div');
   bentoBox.replaceChildren(liveSlot, quotaSlot, todaySlot);
+  if (!alive()) return;
   page.replaceChildren(bannerBox, heroBox, qgBox, bentoBox);
 
   const drawHero = async () => {
     const [u, v] = await Promise.all([api('GET', '/api/update'), api('GET', '/api/switch')]);
+    if (!alive()) return;
     refresh(bannerBox, [updateBanner(u, drawAll)]);
     refresh(heroBox, [heroCard(v, drawAll)]);
   };
@@ -250,22 +276,26 @@ export async function home(page) {
   const drawGroups = async () => {
     if (qgBox.contains(document.activeElement)) return;
     const r = await api('GET', '/api/groups').catch(() => null);
+    if (!alive()) return;
     refresh(qgBox, [r && quickGroupsCard(r.groups, drawAll)]);
   };
 
   const drawLive = async () => {
     const l = await api('GET', '/api/live');
+    if (!alive()) return;
     if (l.running) pushSpeed(l.down, l.up);
     refresh(liveSlot, [bentoLiveCard(l)]);
   };
 
   const drawQuota = async (force = false) => {
     const q = await api(force ? 'POST' : 'GET', force ? '/api/quota/refresh' : '/api/quota');
+    if (!alive()) return;
     refresh(quotaSlot, [bentoQuotaCard(q, act(() => drawQuota(true)))]);
   };
 
   const drawToday = async () => {
     const u = await api('GET', '/api/usage?range=today');
+    if (!alive()) return;
     refresh(todaySlot, [bentoTodayCard(u)]);
   };
 
@@ -274,7 +304,8 @@ export async function home(page) {
   };
 
   await Promise.all([drawHero(), drawGroups(), drawLive(), drawQuota(), drawToday()]);
-  live(2000, drawLive);
-  live(6000, drawAll);
-  live(15000, () => Promise.all([drawQuota(false), drawToday()]));
+  if (!alive()) return;
+  live(2000, drawLive, rt);
+  live(6000, drawAll, rt);
+  live(15000, () => Promise.all([drawQuota(false), drawToday()]), rt);
 }

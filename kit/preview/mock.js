@@ -123,15 +123,24 @@
     return end in DELAY ? DELAY[end] : -1;
   };
 
+  let changeSeq = 10;
+  let importSeq = 0;
+  const makeChange = (what, by, snap = null, at = new Date()) => ({
+    id: String(++changeSeq),
+    at,
+    by,
+    what,
+    undone: false,
+    before: snap?.before ?? null,
+    after: snap?.after ?? null,
+    routeSnap: snap?.routeSnap ?? null,
+  });
+
   const sw = st.sw = {
     on: true, way: 'tun', mode: 'rule', guard: 'off', to: 'HK',
     custom: { claude: 'US' },
     sites: [['example-school.edu', 'direct'], ['process:Telegram.exe', 'SG']],
-    changes: [
-      ['单独走 美国组', 'Claude', '网页'],
-      ['导入 1 条订阅链接，新增 14 个节点', '', '网页'],
-      ['加上国家 / 地区分组：日本、新加坡、台湾', '', 'Claude Code'],
-    ],
+    changes: [],
   };
   const toGroupName = (k) => k === 'auto' ? '自动选择' : (LABEL[k] ? LABEL[k] + '组' : k);
   const best = (k) => {
@@ -219,6 +228,12 @@ rules:
   - RULE-SET,ai,美国组
   - RULE-SET,cn,DIRECT
   - MATCH,默认出口`;
+
+  sw.changes = [
+    makeChange('Claude 单独走 美国组', '网页', { before: configText, after: configText, routeSnap: { custom: {}, sites: [['example-school.edu', 'direct'], ['process:Telegram.exe', 'SG']] } }, new Date(Date.now() - 12 * 6e4)),
+    makeChange('导入 1 条订阅链接，新增 14 个节点', '网页', null, new Date(Date.now() - 49 * 6e4)),
+    makeChange('加上国家 / 地区分组：日本、新加坡、台湾', 'Claude Code', { before: configText, after: configText }, new Date(Date.now() - 86 * 6e4)),
+  ];
 
   function sliceSection(text, sec) {
     if (!sec) return text;
@@ -335,9 +350,24 @@ rules:
     };
   };
   R['GET /api/routes'] = routesView;
-  const note = (what) => sw.changes.unshift([what, '', '网页']);
-  R['PUT /api/routes/service'] = (q, b) => { down(b); if (b.to) sw.custom[b.service] = b.to; else delete sw.custom[b.service]; note(S[b.service][0].split(' / ')[0] + (b.to ? ' 单独走 ' + (LABEL[b.to] || b.to) : ' 恢复跟着规则走')); return routesView(q); };
-  R['PUT /api/routes/site'] = (q, b) => { down(b); if (!b.match) throw new Error('写成网址（example.com）、IP 段（1.2.3.0/24）或程序名（chrome.exe）'); sw.sites = sw.sites.filter((x) => x[0] !== b.match); if (b.to) sw.sites.unshift([b.match, b.to]); note(b.match + (b.to ? ' 走 ' + (LABEL[b.to] || b.to) : ' 不再单独指定')); return routesView(q); };
+  const cloneRouteSnap = () => ({ custom: { ...sw.custom }, sites: sw.sites.map((x) => [...x]) });
+  const note = (what, snap = null) => sw.changes.unshift(makeChange(what, '网页', snap));
+  R['PUT /api/routes/service'] = (q, b) => {
+    down(b);
+    const snap = cloneRouteSnap();
+    if (b.to) sw.custom[b.service] = b.to; else delete sw.custom[b.service];
+    note(S[b.service][0].split(' / ')[0] + (b.to ? ' 单独走 ' + (LABEL[b.to] || b.to) : ' 恢复跟着规则走'), { before: configText, after: configText, routeSnap: snap });
+    return routesView(q);
+  };
+  R['PUT /api/routes/site'] = (q, b) => {
+    down(b);
+    if (!b.match) throw new Error('写成网址（example.com）、IP 段（1.2.3.0/24）或程序名（chrome.exe）');
+    const snap = cloneRouteSnap();
+    sw.sites = sw.sites.filter((x) => x[0] !== b.match);
+    if (b.to) sw.sites.unshift([b.match, b.to]);
+    note(b.match + (b.to ? ' 走 ' + (LABEL[b.to] || b.to) : ' 不再单独指定'), { before: configText, after: configText, routeSnap: snap });
+    return routesView(q);
+  };
   R['GET /api/explain'] = (q) => {
     const host = (q.get('host') || 'claude.ai').trim();
     if (/claude|anthropic/i.test(host)) return { host, service: 'Claude', rule: 'DomainSuffix,claude.ai', chain: resolveChain('Claude'), region: 'US', delay: delayOf('Claude'), unsure: false };
@@ -389,20 +419,52 @@ rules:
     return { tested: b.group || '全部节点', delays };
   };
 
+  const extractImportedNodeNames = (text) => {
+    const names = [];
+    for (const m of text.matchAll(/^\s*-\s*(?:\{\s*)?name:\s*['"]?([^'",}\r\n]+)['"]?/gm)) {
+      const n = m[1].trim();
+      if (n && !names.includes(n)) names.push(n);
+    }
+    for (const m of text.matchAll(/(?:vless|vmess|trojan|ss|ssr|hysteria2|hy2|tuic|anytls|socks5):\/\/[^\s#]+#([^\s]+)/gi)) {
+      let n = m[1];
+      try { n = decodeURIComponent(n); } catch { /* keep raw */ }
+      n = n.trim();
+      if (n && !names.includes(n)) names.push(n);
+    }
+    if (!names.length) names.push(`🇭🇰 演示导入节点 ${++importSeq}`);
+    return names;
+  };
+
   R['POST /api/import'] = (q, b = {}) => {
     const text = String(b.text || '').trim();
     if (!text) throw Object.assign(new Error('请粘贴订阅链接、分享链接或 Clash 节点配置'), { code: 'no_text' });
     const subs = (text.match(/https?:\/\/\S+/gi) || []).length;
     const links = (text.match(/(?:vless|vmess|trojan|ss|ssr|hysteria2|hy2|tuic|anytls|socks5):\/\/\S+/gi) || []).length;
     const yaml = /^\s*proxies:\s*$/m.test(text) || /^\s*-\s*name:\s*/m.test(text);
+    const addedNames = extractImportedNodeNames(text);
+    const addedActual = [];
+    for (const name of addedNames) {
+      if (!ALL_NODES.includes(name)) {
+        ALL_NODES.push(name);
+        DELAY[name] = 62 + ((ALL_NODES.length * 17) % 68);
+        const rCode = reg(name) || 'HK';
+        if (NODES[rCode] && !NODES[rCode].includes(name)) NODES[rCode].push(name);
+        const targetGroup = groupMap()[LABEL[rCode] ? LABEL[rCode] + '组' : '香港组'] || groupMap()['香港组'];
+        if (targetGroup && !targetGroup.members.includes(name)) targetGroup.members.push(name);
+        addedActual.push(name);
+      }
+    }
+    const pureSingleSub = subs === 1 && links === 0 && !yaml;
+    const replacedMain = Boolean(b.replace && pureSingleSub);
     const report = [];
-    if (subs) report.push(`已拉取 ${subs} 条订阅链接（${b.replace ? '替换主订阅' : '追加模式'}）`);
+    if (subs) report.push(`已拉取 ${subs} 条订阅链接（${replacedMain ? '替换主订阅' : '追加模式'}）`);
     if (links) report.push(`已解析 ${links} 条节点分享链接并合并至节点池`);
     if (yaml) report.push('已校验并合并 Clash YAML 节点片段');
     if (!report.length) report.push('已按 Base64 / 通用节点文本解析并写入配置');
-    report.push('内核热加载成功，策略组与测速数据已就绪');
-    note('导入订阅 / 节点（' + (b.replace ? '替换' : '追加') + '）');
-    return { ok: true, report };
+    if (addedActual.length) report.push(`已新增演示节点：${addedActual.join('、')}`);
+    if (st.kernel.running) report.push('内核热加载成功，策略组与测速数据已就绪');
+    note('导入订阅 / 节点（' + (replacedMain ? '替换' : '追加') + '）', null);
+    return { ok: true, reloaded: st.kernel.running, replaced: replacedMain, added: addedActual, report };
   };
 
   R['GET /api/connections'] = (q) => {
@@ -412,8 +474,8 @@ rules:
       ...c,
       up: c.up + connTick * (1200 + i * 310),
       down: c.down + connTick * (28000 + i * 4200),
-    })).filter((c) => !want || c.host.toLowerCase().includes(want) || c.service.toLowerCase().includes(want) || c.app.toLowerCase().includes(want));
-    return { total: list.length, connections: list };
+    })).filter((c) => !want || c.host.toLowerCase().includes(want));
+    return { total: list.length, connections: list.slice(0, 100) };
   };
 
   R['GET /api/log'] = (q) => {
@@ -437,13 +499,26 @@ rules:
     if (hits === 0) throw Object.assign(new Error('config.yaml 里没有这段原文'), { code: 'not_found' });
     if (hits > 1) throw Object.assign(new Error(`这段原文出现了 ${hits} 次，请多带几行上下文`), { code: 'not_unique' });
     if (b.dry_run) return { ok: true, changed: false };
-    configText = configText.replace(old, repl);
-    note(what);
+    const next = configText.replace(old, repl);
+    if (next === configText) return { ok: true, changed: false };
+    const before = configText;
+    configText = next;
+    note(what, { before, after: next });
     return { ok: true, changed: true };
   };
 
-  R['GET /api/changes'] = () => ({ changes: sw.changes.map(([w, s, by], i) => ({ id: String(i), at: new Date(Date.now() - i * 37 * 6e4), by, what: s ? s + ' ' + w : w })) });
-  R['POST /api/undo'] = () => { const c = sw.changes.shift(); if (!c) throw new Error('没有可以撤销的改动'); return { undone: { what: c[0] } }; };
+  R['GET /api/changes'] = () => ({ changes: sw.changes.map(({ id, at, by, what, undone }) => ({ id, at, by, what, undone: !!undone })) });
+  R['POST /api/undo'] = () => {
+    const entry = sw.changes.find((c) => !c.undone && c.before !== null && c.before !== undefined);
+    if (!entry) throw Object.assign(new Error('没有可以撤销的改动'), { code: 'nothing' });
+    configText = entry.before;
+    if (entry.routeSnap) {
+      sw.custom = { ...entry.routeSnap.custom };
+      sw.sites = entry.routeSnap.sites.map((x) => [...x]);
+    }
+    entry.undone = true;
+    return { undone: { id: entry.id, at: entry.at, by: entry.by, what: entry.what, undone: true } };
+  };
   R['GET /api/agent'] = () => ({ cli: 'C:\\mihomo\\bin\\kit.exe', root: 'C:\\mihomo', api: 'http://127.0.0.1:9098', token_file: 'C:\\mihomo\\data\\token', guide: 'C:\\mihomo\\AGENTS.md', windows: true });
   R['POST /api/token/reset'] = () => ({ token: 'demo' });
   R['GET /api/panel'] = () => ({ url: 'about:blank' });

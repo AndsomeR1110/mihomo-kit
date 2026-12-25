@@ -3,8 +3,9 @@ import { h, api, act, toast, token, copyText } from './core.js';
 const block = (text, label) => h('.copy', null, h('pre', { tabindex: '0', 'aria-label': label }, text), h('button', { type: 'button', onclick: act(() => copyText(text)) }, h('i.ico.sheets', { 'aria-hidden': 'true' }), '复制'));
 const way = (name, how, text) => h('.way', null, h('h3', null, name), how && h('p.quiet.small', null, how), block(text, name));
 
-export async function renderAgent(box) {
+export async function renderAgent(box, isAlive = () => true) {
   const a = await api('GET', '/api/agent');
+  if (!isAlive()) return;
   const q = /\s/.test(a.cli) ? `"${a.cli}"` : a.cli;
   const say = `请帮我调整这台电脑上的代理套件 mihomo-kit。先读 ${a.guide}，照里面的规矩来。\n命令行程序是 ${a.cli}，加 --json 输出给程序读的结果；也可以用它的 mcp 命令当 MCP 服务接进来。\n不要读 config/private 里的文件和 data/token 的内容。\n\n我想做的是：`;
   const json = `{\n  "mcpServers": {\n    "mihomo-kit": { "command": ${JSON.stringify(a.cli)}, "args": ["mcp"] }\n  }\n}`;
@@ -26,6 +27,6 @@ export async function renderAgent(box) {
         h('button', { type: 'button', onclick: act(async () => { const r = await api('POST', '/api/token/reset'); token.set(r.token); toast('已换新钥匙'); }) }, '换钥匙'))));
 }
 
-export async function agent(page) {
-  await renderAgent(page);
+export async function agent(page, opts = {}) {
+  await renderAgent(page, opts.isAlive);
 }

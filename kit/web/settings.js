@@ -1,4 +1,4 @@
-import { h, api, act, toast, toggle, live, refresh, hashQuery } from './core.js';
+import { h, api, act, toast, toggle, live, refresh, hashQuery, currentRoute, isRoute, nextSub, isSub } from './core.js';
 import { lookPicker } from './theme.js';
 import { seg } from './charts.js';
 import { updateCard, lastUpdate, checkNow } from './update.js';
@@ -9,27 +9,31 @@ import { renderAgent } from './agent.js';
 const TABS = [['general', '常规与外观'], ['agent', 'Agent 与 MCP']];
 const setting = (title, text, control) => h('.setting', null, h('div', null, h('h3', null, title), text && h('p.quiet.small', null, text)), control);
 
-export async function settings(page, opts) {
+export async function settings(page, opts = {}) {
+  const rt = opts.rt ?? currentRoute();
   let tab = (opts?.alias === 'agent' || hashQuery().get('tab') === 'agent') ? 'agent' : 'general';
-  let stopTimer = null;
 
   const tabBar = h('.row.spread.subtab-bar');
   const body = h('.sections');
+  if (!isRoute(rt)) return;
   page.replaceChildren(tabBar, body);
 
-  const drawGeneral = async () => {
+  const drawGeneral = async (st) => {
+    const alive = () => isRoute(rt) && isSub(st);
     const [set, u, v] = await Promise.all([api('GET', '/api/settings'), api('GET', '/api/update'), api('GET', '/api/switch')]);
+    if (!alive()) return;
     const patch = (k) => (val) => api('PATCH', '/api/settings', { [k]: val });
     const checked = u.checked_at ? '上次查新版：' + new Date(u.checked_at).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }) : '还没查过新版';
+    const reloadGeneral = () => drawGeneral(st);
     refresh(body, [
-      updateCard({ ...u, showAll: true }, drawGeneral),
+      updateCard({ ...u, showAll: true }, reloadGeneral),
       h('section.card', null,
         h('header', null, h('h2', null, '外观与 8 套配色'), h('span.quiet.small', null, '实时切换，仅影响当前浏览器')), lookPicker()),
-      advanced(v, drawGeneral),
+      advanced(v, reloadGeneral),
       h('section.card', null,
         h('header', null, h('h2', null, '更新')),
         setting('套件 ' + u.current, u.supported ? checked : '这是自己编译的开发版，不能自动更新',
-          u.supported && h('button', { type: 'button', onclick: act(async () => { await checkNow(); await drawGeneral(); }) }, '查一下新版')),
+          u.supported && h('button', { type: 'button', onclick: act(async () => { await checkNow(); await reloadGeneral(); }) }, '查一下新版')),
         setting('自动查新版', '一天两次，有新版就在托盘和首页提示，不会自己装', toggle(set.update_check, '自动查新版', patch('update_check'))),
         u.error && !u.available && h('p.small.bad', null, u.error),
         lastUpdate(u)),
@@ -50,21 +54,34 @@ export async function settings(page, opts) {
   };
 
   const switchTab = async (next) => {
+    if (!isRoute(rt)) return;
+    const st = nextSub();
+    const alive = () => isRoute(rt) && isSub(st);
     tab = next;
-    stopTimer?.();
-    stopTimer = null;
     drawBar();
     body.replaceChildren(h('p.quiet', null, '正在读取…'));
-    if (tab === 'agent') {
-      await renderAgent(body);
-    } else {
-      await drawGeneral();
-      stopTimer = live(4000, async () => { const u = await api('GET', '/api/update'); if (u.state !== 'idle') await drawGeneral(); });
+    try {
+      if (tab === 'agent') {
+        await renderAgent(body, alive);
+      } else {
+        await drawGeneral(st);
+        if (!alive()) return;
+        live(4000, async () => {
+          const u = await api('GET', '/api/update');
+          if (alive() && u.state !== 'idle') await drawGeneral(st);
+        }, { rt, sub: st });
+      }
+    } catch (e) {
+      if (!alive()) return;
+      body.replaceChildren(h('section.card.stack', null,
+        h('h2', null, tab === 'agent' ? 'Agent 接入信息读取失败' : '设置读取失败'),
+        h('p.quiet', null, e?.message || '请稍后重试'),
+        h('.row', null, h('button.primary', { type: 'button', onclick: () => { switchTab(tab); } }, '重试'))));
     }
   };
 
   const drawBar = () => tabBar.replaceChildren(
-    seg(TABS, tab, switchTab, '设置分组'),
+    seg(TABS, tab, (k) => switchTab(k), '设置分组'),
     h('span.quiet.small', null, tab === 'agent' ? '通过自然语言、CLI 或 MCP 协议让 AI Agent 安全接管配置' : '主题外观、代理接管方式、自动更新与用量隐私设置'));
 
   drawBar();

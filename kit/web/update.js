@@ -12,7 +12,7 @@ export function updateBanner(u, done) {
       h('progress', { max: 100, value: u.state === 'applying' ? 100 : u.progress || 0 }));
   }
   if (!u.available || !u.notify) return null;
-  const post = (path, body) => act(async (e) => { e.stopPropagation(); await api('POST', path, body); done(); });
+  const post = (path, body) => act(async (e) => { e.stopPropagation(); await api('POST', path, body); await done?.(); });
   const meta = [u.date, u.size && bytes(u.size)].filter(Boolean).join(' · ');
   return h('details.update-strip', null,
     h('summary', null,
@@ -38,7 +38,7 @@ export function updateCard(u, done) {
       h('p.quiet', null, u.state === 'applying' ? '正在换上新版，本页会自己刷新。上网不受影响' : '正在下载，上网不受影响'));
   }
   if (!u.available || (!u.notify && !u.showAll)) return null;
-  const post = (path, body) => act(async () => { await api('POST', path, body); done(); });
+  const post = (path, body) => act(async () => { await api('POST', path, body); await done?.(); });
   return h('section.card.new.stack', null,
     h('.row.spread', null, h('h2', null, '有新版 ' + u.latest), h('span.quiet.small', null, [u.date, u.size && bytes(u.size)].filter(Boolean).join('，'))),
     u.notes && notes(u.notes),

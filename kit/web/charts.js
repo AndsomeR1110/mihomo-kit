@@ -1,10 +1,19 @@
-import { h, bytes } from './core.js';
+import { h, bytes, toast } from './core.js';
+
+function safeCall(fn, arg) {
+  try {
+    const r = fn?.(arg);
+    if (r && typeof r.then === 'function') r.catch((err) => toast(err?.message || '操作失败'));
+  } catch (err) {
+    toast(err?.message || '操作失败');
+  }
+}
 
 export const CATS = [['ai', 'AI'], ['video', '视频'], ['web', '搜索与常用网站'], ['social', '社交'], ['dev', '开发'], ['game', '游戏'], ['update', '下载与更新'], ['ip', 'IP 直连'], ['other', '其他']];
 export const color = (cat) => `var(--c-${CATS.some((c) => c[0] === cat) ? cat : 'other'})`;
 
 export const seg = (items, cur, pick, label) => h('.seg', { role: 'group', 'aria-label': label }, items.map(([k, t]) =>
-  h('button', { type: 'button', 'aria-pressed': String(k === cur), onclick: () => pick(k) }, t)));
+  h('button', { type: 'button', 'aria-pressed': String(k === cur), onclick: () => safeCall(pick, k) }, t)));
 
 // 数值大、单位小：62.4 GB、1.2 MB/秒
 export const amount = (n, per = '') => { const [x, unit] = bytes(n).split(' '); return [x, h('small', null, ' ' + unit + per)]; };
@@ -63,7 +72,7 @@ export function columns(list, { label, tick, onpick }) {
       [1, 0.5].map((f) => h('.rule', { style: { bottom: f * 100 + '%' } }, h('span', null, bytes(max * f).replace(/\.0+ /, ' ')))),
       list.map((b) => {
         const parts = CATS.map(([k, t]) => [k, t, b.by?.[k] || 0]).filter((p) => p[2] > 0);
-        const el = h('button', { type: 'button', disabled: !b.bytes || !onpick, 'aria-label': `${label(b.key)} ${bytes(b.bytes)}`, onclick: () => onpick(b.key) },
+        const el = h('button', { type: 'button', disabled: !b.bytes || !onpick, 'aria-label': `${label(b.key)} ${bytes(b.bytes)}`, onclick: () => safeCall(onpick, b.key) },
           [...parts].reverse().map((p) => h('i', { style: { '--c': color(p[0]), height: `calc(${p[2] / max * 100}% - 2px)` } })));
         if (b.bytes) hover(el, `${label(b.key)}　${bytes(b.bytes)}`, [...parts].sort((x, y) => y[2] - x[2]));
         return el;

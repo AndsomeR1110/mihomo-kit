@@ -1,4 +1,4 @@
-import { h, api, act, toast, toggle, live, plain, refresh } from './core.js';
+import { h, api, act, toast, toggle, live, plain, refresh, currentRoute, isRoute } from './core.js';
 import { color, seg, CATS } from './charts.js';
 import { tone as toneOf, msText, regionCode } from './parse.js';
 
@@ -45,7 +45,7 @@ function serviceRow(s, r, redraw) {
 
 // 服务分流：常用 / 全部，再按分类筛
 const view = { all: false, cat: '' };
-export function servicesCard(r, redraw) {
+export function servicesCard(r, onFilter, onMutate = onFilter) {
   const cats = CATS.filter(([k]) => r.services.some((s) => s.category === k));
   if (view.cat && !cats.some(([k]) => k === view.cat)) view.cat = '';
   const list = r.services.filter((s) => !view.cat || s.category === view.cat);
@@ -53,10 +53,10 @@ export function servicesCard(r, redraw) {
   return h('section.card', null,
     h('header', null, h('h2', null, '服务分流'), h('span.quiet.small', null, `${list.length} 个服务 · ${r.services.filter((s) => s.custom).length} 个单独指定`)),
     h('.row.filters', null,
-      seg([['used', '常用'], ['all', '全部']], view.all ? 'all' : 'used', async (k) => { view.all = k === 'all'; await redraw(); }, '服务范围'),
-      seg([['', '全部分类'], ...cats], view.cat, async (k) => { view.cat = k; await redraw(); }, '按分类筛')),
+      seg([['used', '常用'], ['all', '全部']], view.all ? 'all' : 'used', async (k) => { view.all = k === 'all'; await onFilter(); }, '服务范围'),
+      seg([['', '全部分类'], ...cats], view.cat, async (k) => { view.cat = k; await onFilter(); }, '按分类筛')),
     note && h('p.small.warn', null, note),
-    list.length ? h('ul.routes', null, list.map((s) => serviceRow(s, r, redraw))) : h('p.quiet.small', null, '这个分类下还没有服务'));
+    list.length ? h('ul.routes', null, list.map((s) => serviceRow(s, r, onMutate))) : h('p.quiet.small', null, '这个分类下还没有服务'));
 }
 
 function sitesCard(r, redraw) {
@@ -79,13 +79,16 @@ function sitesCard(r, redraw) {
 
 // 域名去向排查：命中哪条规则、经过哪些分组、最后哪个节点
 let lastHost = '';
-function explainCard() {
+function explainCard(alive = () => true) {
   const input = h('input', { type: 'text', placeholder: '输入域名，如 claude.ai、github.com', autocomplete: 'off', spellcheck: false, 'aria-label': '要排查的域名', value: lastHost });
   const out = h('.trace-out', { 'aria-live': 'polite' });
+  let explainSeq = 0;
   const run = act(async () => {
     const host = input.value.trim();
     if (!host) { input.focus(); return; }
+    const seq = ++explainSeq;
     const e = await api('GET', '/api/explain?host=' + encodeURIComponent(host));
+    if (!alive() || seq !== explainSeq) return;
     lastHost = e.host;
     out.replaceChildren(traceView(e));
   });
@@ -96,7 +99,7 @@ function explainCard() {
     h('.row.examples', null, h('span.quiet.small', null, '试试'), ['claude.ai', 'github.com', 'youtube.com', 'bilibili.com'].map((x) =>
       h('button.chip', { type: 'button', onclick: () => { input.value = x; run(); } }, x))),
     out);
-  if (lastHost) queueMicrotask(() => run());
+  if (lastHost) queueMicrotask(() => { if (alive()) run(); });
   return card;
 }
 
@@ -136,29 +139,52 @@ export function advanced(v, redraw) {
     v.other_proxy && h('p.small.warn', null, '系统代理现在指着别的地址：' + v.other_proxy));
 }
 
+const isImportChange = (c) => /^导入/.test(String(c?.what || '').trim());
+
 export function changesCard(list, redraw, title = '改动记录') {
-  const last = list.find((c) => !c.undone);
+  const items = Array.isArray(list) ? list : [];
+  const undoTarget = items.find((c) => !c.undone && !isImportChange(c));
+  const newestActive = items.find((c) => !c.undone);
+  const importAfterUndo = Boolean(undoTarget && newestActive && newestActive !== undoTarget && isImportChange(newestActive));
   const when = (t) => new Date(t).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const scopeNote = importAfterUndo
+    ? '导入记录不含配置快照；撤销将尝试回退最近一次配置修改（若导入已改写配置，需用 rollback 还原）'
+    : undoTarget
+      ? '撤销将回退最近一次配置修改，导入记录不含配置快照'
+      : '当前没有可直接撤销的配置修改快照（导入记录需使用 rollback 还原）';
+  const metaText = (c) => {
+    if (c.undone) return '已撤销';
+    if (isImportChange(c)) return `${c.by} · 无快照`;
+    if (c === undoTarget) return `${c.by} · 可撤销`;
+    return c.by;
+  };
   return h('section.card', null,
-    h('header', null, h('h2', null, title), last && h('button', { type: 'button', onclick: act(async () => { const r = await api('POST', '/api/undo'); toast('已撤销：' + r.undone.what); await redraw(true); }) }, '撤销最近一次')),
-    list.length ? h('ul.changes', null, list.slice(0, 12).map((c) => h('li', { class: c.undone ? 'undone' : '' }, h('time', null, when(c.at)), h('span', null, c.what), h('small', null, c.undone ? '已撤销' : c.by))))
+    h('header', null, h('h2', null, title), undoTarget && h('button', { type: 'button', onclick: act(async () => { const r = await api('POST', '/api/undo'); toast('已撤销：' + r.undone.what); await redraw(true); }) }, '撤销最近一次')),
+    items.length > 0 && h('p.quiet.small', null, scopeNote),
+    items.length ? h('ul.changes', null, items.slice(0, 12).map((c) => h('li', { class: c.undone ? 'undone' : '' }, h('time', null, when(c.at)), h('span', null, c.what), h('small', null, metaText(c)))))
       : h('p.quiet.small', null, '还没改过配置。以后网页、命令行和 Agent 的每次改动都记在这里，能一步步退回'));
 }
 
-export async function routes(page) {
+export async function routes(page, opts = {}) {
+  const rt = opts.rt ?? currentRoute();
+  const alive = () => isRoute(rt);
   const top = h('div'), svc = h('div'), rest = h('.sections');
   const drawSvc = async () => {
     const r = await api('GET', '/api/routes' + (view.all ? '?all=1' : ''));
-    refresh(svc, [servicesCard(r, drawSvc)]);
+    if (!alive()) return null;
+    refresh(svc, [servicesCard(r, drawSvc, draw)]);
     return r;
   };
   const draw = async () => {
     const [r, c] = await Promise.all([drawSvc(), api('GET', '/api/changes')]);
+    if (!alive() || !r) return;
     refresh(rest, [sitesCard(r, draw), changesCard(c.changes, draw)]);
   };
-  top.append(explainCard());
+  top.append(explainCard(alive));
+  if (!alive()) return;
   page.replaceChildren(top, svc, rest);
   await draw();
+  if (!alive()) return;
   // 正在选下拉框、打字的时候不重画
-  live(6000, async () => { if (!svc.contains(document.activeElement)) await drawSvc(); });
+  live(6000, async () => { if (!svc.contains(document.activeElement)) await drawSvc(); }, rt);
 }

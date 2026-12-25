@@ -66,8 +66,10 @@ export async function api(method, path, body) {
 }
 
 export function toast(text) {
+  const host = document.getElementById('toast');
+  if (!host) return;
   const el = h('div.glass-strong', null, text);
-  document.getElementById('toast').append(el);
+  host.append(el);
   setTimeout(() => el.remove(), 5000);
 }
 export async function copyText(text, okMsg = '已复制') {
@@ -78,7 +80,7 @@ export function act(fn) {
   return async (e) => {
     const b = e?.currentTarget;
     if (b) b.disabled = true;
-    try { await fn(e); } catch (err) { toast(err.message); } finally { if (b) b.disabled = false; }
+    try { await fn(e); } catch (err) { toast(err?.message || '操作失败'); } finally { if (b) b.disabled = false; }
   };
 }
 // 拨开关：失败拨回去
@@ -86,25 +88,84 @@ export function toggle(checked, label, fn, props) {
   return h('input.switch', { type: 'checkbox', role: 'switch', checked, 'aria-label': label, ...props, onchange: async (e) => {
     const b = e.currentTarget;
     b.disabled = true;
-    try { await fn(b.checked); } catch (err) { b.checked = !b.checked; toast(err.message); } finally { b.disabled = false; }
+    try { await fn(b.checked); } catch (err) { b.checked = !b.checked; toast(err?.message || '操作失败'); } finally { b.disabled = false; }
   } });
 }
 
-// 页面在看着的时候才轮询；换页时停，也支持子签单独停
+// 路由与子签生命周期令牌：切页或切子签时立刻作废旧异步任务并清理旧轮询
+let routeToken = 0;
+let subToken = 0;
+let routeRetryTimer = null;
 const timers = new Set();
-export function live(ms, fn) {
-  let on = true, timer;
+const subTimers = new Set();
+
+export function currentRoute() { return routeToken; }
+export function isRoute(t) { return t === routeToken; }
+export function nextRoute() {
+  if (routeRetryTimer != null) { clearTimeout(routeRetryTimer); routeRetryTimer = null; }
+  stopLive();
+  subToken++;
+  return ++routeToken;
+}
+export function scheduleRouteRetry(rt, fn, ms) {
+  if (!isRoute(rt)) return null;
+  if (routeRetryTimer != null) clearTimeout(routeRetryTimer);
+  routeRetryTimer = setTimeout(() => {
+    routeRetryTimer = null;
+    if (isRoute(rt)) fn();
+  }, ms);
+  return routeRetryTimer;
+}
+
+export function currentSub() { return subToken; }
+export function isSub(t) { return t === subToken; }
+export function nextSub() {
+  stopSubLive();
+  return ++subToken;
+}
+export function stopSubLive() {
+  for (const stop of [...subTimers]) stop();
+}
+export function stopLive() {
+  stopSubLive();
+  for (const stop of [...timers]) stop();
+}
+export function liveCount() { return timers.size + subTimers.size; }
+
+// 页面在看着的时候才轮询；支持 live(ms, fn, guard) 或 live(fn, ms, guard)
+// guard 可为 routeToken 数字、{ rt, sub } 对象，或自定义存活断言函数
+export function live(a, b, guard) {
+  const fn = typeof a === 'function' ? a : b;
+  const ms = typeof a === 'function' ? b : a;
+  const rt = typeof guard === 'number'
+    ? guard
+    : (guard && typeof guard === 'object' ? (guard.rt ?? guard.route ?? routeToken) : routeToken);
+  const st = guard && typeof guard === 'object' ? (guard.sub ?? guard.subToken ?? null) : null;
+  const alive = typeof guard === 'function'
+    ? () => isRoute(rt) && guard()
+    : () => isRoute(rt) && (st == null || isSub(st));
+  const noop = () => {};
+  if (!alive()) return noop;
+  const bucket = st != null ? subTimers : timers;
+  let on = true, timer = null;
+  const stop = () => {
+    on = false;
+    if (timer != null) { clearTimeout(timer); timer = null; }
+    bucket.delete(stop);
+  };
   const run = async () => {
-    if (!on) return;
-    if (!document.hidden) await fn().catch(() => {});
-    if (on) timer = setTimeout(run, ms);
+    timer = null;
+    if (!on || !alive()) { stop(); return; }
+    if (!document.hidden) {
+      try { await fn(); } catch { /* 轮询静默容错，下次重试 */ }
+    }
+    if (!on || !alive()) { stop(); return; }
+    timer = setTimeout(run, ms);
   };
   timer = setTimeout(run, ms);
-  const stop = () => { on = false; clearTimeout(timer); timers.delete(stop); };
-  timers.add(stop);
+  bucket.add(stop);
   return stop;
 }
-export function stopLive() { for (const stop of [...timers]) stop(); }
 
 // 定时重画用：内容没变的卡片原样留着，变了的只换里面，悬停、焦点和呼吸灯不会每隔几秒断一下。
 // cards 的外框上只能有类名，别的属性和监听写在里面的元素上

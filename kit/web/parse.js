@@ -76,11 +76,14 @@ const q = (v) => "'" + String(v).replace(/'/g, "''") + "'";
 // 检查并拼成导入脚本认的 proxies: 块；不合格抛出中文原因
 export function proxyYaml(n) {
   const type = n.type;
-  const name = String(n.name || '').trim(), server = String(n.server || '').trim(), port = Number(n.port);
+  const name = String(n.name || '').trim(), server = String(n.server || '').trim();
+  const rawPort = String(n.port ?? '').trim();
+  const port = /^\d+$/.test(rawPort) ? Number.parseInt(rawPort, 10) : NaN;
   const secret = String(n.secret || '').trim();
   if (!PROTOCOLS.some((p) => p[0] === type)) throw new Error('选一种协议');
   if (!name) throw new Error('给节点起个名字');
-  if (/[\x00-\x1f\x7f\u2028\u2029]/.test(name + server + secret + (n.sni || '') + (n.user || '') + (n.dialer || ''))) throw new Error('各项里不能有换行或控制字符');
+  const allFields = [n.name, n.server, n.port, n.secret, n.sni, n.user, n.dialer, n.cipher].map((v) => String(v ?? '')).join('');
+  if (/[\x00-\x1f\x7f\u0085\u2028\u2029]/.test(allFields)) throw new Error('各项里不能有换行或控制字符');
   if (!server || /\s/.test(server)) throw new Error('服务器写域名或 IP，不带空格');
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('端口是 1 到 65535 的整数');
   if (type !== 'socks5' && !secret) throw new Error(type === 'vless' ? '填上 UUID' : '填上密码');
