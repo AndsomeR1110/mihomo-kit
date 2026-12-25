@@ -83,7 +83,7 @@ export function proxyYaml(n) {
   if (!PROTOCOLS.some((p) => p[0] === type)) throw new Error('选一种协议');
   if (!name) throw new Error('给节点起个名字');
   const allFields = [n.name, n.server, n.port, n.secret, n.sni, n.user, n.dialer, n.cipher].map((v) => String(v ?? '')).join('');
-  if (/[\x00-\x1f\x7f\u0085\u2028\u2029]/.test(allFields)) throw new Error('各项里不能有换行或控制字符');
+  if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(allFields)) throw new Error('各项里不能有换行或控制字符');
   if (!server || /\s/.test(server)) throw new Error('服务器写域名或 IP，不带空格');
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('端口是 1 到 65535 的整数');
   if (type !== 'socks5' && !secret) throw new Error(type === 'vless' ? '填上 UUID' : '填上密码');

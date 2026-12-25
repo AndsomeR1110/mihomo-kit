@@ -60,8 +60,30 @@ export async function api(method, path, body) {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch { throw new ApiError('offline', '连不上助手，它可能正在重启'); }
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new ApiError(j.error?.code || 'error', j.error?.message || '出错了（' + r.status + '）');
+  let txt = '';
+  try {
+    txt = typeof r.text === 'function' ? await r.text() : JSON.stringify(await r.json());
+  } catch {
+    if (!r.ok) throw new ApiError('error', '出错了（' + r.status + '）');
+    throw new ApiError('bad_response', '接口返回格式异常，请稍后重试或刷新确认');
+  }
+  let j = null;
+  let parsed = false;
+  if (typeof txt === 'string' && txt.trim()) {
+    try {
+      j = JSON.parse(txt);
+      parsed = true;
+    } catch {
+      parsed = false;
+    }
+  }
+  if (!r.ok) {
+    const errObj = parsed && j && typeof j === 'object' ? j.error : null;
+    throw new ApiError(errObj?.code || 'error', errObj?.message || '出错了（' + r.status + '）');
+  }
+  if (!parsed || j === null || typeof j !== 'object' || Array.isArray(j)) {
+    throw new ApiError('bad_response', '接口返回格式异常，请稍后重试或刷新确认');
+  }
   return j;
 }
 

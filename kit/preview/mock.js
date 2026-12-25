@@ -529,6 +529,6 @@ rules:
     try { body = f ? f(u.searchParams, o.body ? JSON.parse(o.body) : undefined) : (status = 404, { error: { code: 'not_found', message: '预览里没有这个功能' } }); }
     catch (e) { status = 400; body = { error: { code: e.code || 'demo', message: e.message } }; }
     const text = JSON.stringify(body);
-    return { ok: status < 300, status, json: async () => JSON.parse(text) };
+    return { ok: status < 300, status, text: async () => text, json: async () => JSON.parse(text) };
   };
 })();

@@ -127,8 +127,8 @@ async function mountUsage(body, ctx) {
 }
 
 async function mountConnections(body, ctx) {
-  let latest = { total: 0, connections: [] };
-  let unfiltered = null;
+  let latest = { total: 0, connections: [], queried: '' };
+  let connError = null;
   let connSeq = 0;
   const stat = h('span.quiet.small');
   const tableBox = h('div');
@@ -143,7 +143,29 @@ async function mountConnections(body, ctx) {
     oninput: (e) => { state.connQuery = e.currentTarget.value; load(); },
   });
 
-  const pauseBtn = h('button', { type: 'button', onclick: () => { state.connPaused = !state.connPaused; syncPause(); renderTable(state.connQuery.trim()); } });
+  const connKey = (c) => (c?.id != null
+    ? 'id:' + String(c.id)
+    : [c?.host || '', c?.app || '', c?.service || '', c?.rule || '', (c?.chain || []).join('>')].join('\x1f'));
+
+  const renderError = () => {
+    const suffix = state.connPaused ? '（已暂停）' : '';
+    stat.textContent = (connError?.code === 'kernel_down' ? '内核未运行' : '读取失败') + suffix;
+    refresh(tableBox, [tabErrorCard(
+      connError?.code === 'kernel_down' ? '内核未运行，无法获取实时连接' : '实时连接读取失败',
+      connError,
+      () => { load(); },
+    )]);
+  };
+
+  const pauseBtn = h('button', {
+    type: 'button',
+    onclick: () => {
+      state.connPaused = !state.connPaused;
+      syncPause();
+      if (connError) renderError();
+      else renderTable(latest.queried);
+    },
+  });
   const syncPause = () => {
     pauseBtn.textContent = state.connPaused ? '继续刷新' : '暂停刷新';
     pauseBtn.setAttribute('aria-pressed', String(state.connPaused));
@@ -151,30 +173,15 @@ async function mountConnections(body, ctx) {
   syncPause();
 
   const renderTable = (queried = state.connQuery.trim()) => {
-    const q = queried.toLowerCase();
-    const matchLocal = (c) => [c.host, c.service, c.app, c.rule, ...(c.chain || [])].some((v) => String(v || '').toLowerCase().includes(q));
-    const rawList = latest.connections || [];
-    const total = Number(latest.total) || rawList.length;
-    let list = q ? rawList.filter(matchLocal) : rawList;
-    let fallbackLocal = false;
-    if (q && !list.length && unfiltered?.connections?.length) {
-      const localHits = unfiltered.connections.filter(matchLocal);
-      if (localHits.length) {
-        list = localHits;
-        fallbackLocal = true;
-      }
-    }
+    const list = latest.connections || [];
+    const total = Number(latest.total) || list.length;
     const suffix = state.connPaused ? '（已暂停）' : ' · 每 2 秒更新';
-    if (!q) {
-      stat.textContent = rawList.length < total
-        ? `已按流量展示前 ${rawList.length} 条 / 共 ${total} 条连接（输入关键词可查更多）${suffix}`
+    if (!queried) {
+      stat.textContent = list.length < total
+        ? `已按流量展示前 ${list.length} 条 / 共 ${total} 条连接（输入关键词可查更多）${suffix}`
         : `共 ${total} 条活跃连接${suffix}`;
-    } else if (fallbackLocal) {
-      stat.textContent = `按应用/服务/规则在已展示的 ${unfiltered.connections.length} / ${unfiltered.total} 条中匹配 ${list.length} 条${suffix}`;
-    } else if (rawList.length < total) {
-      stat.textContent = `匹配「${queried}」：已按流量展示前 ${list.length} 条 / 共 ${total} 条连接${suffix}`;
     } else {
-      stat.textContent = `匹配 ${list.length} / ${total} 条连接${suffix}`;
+      stat.textContent = `匹配「${queried}」共 ${list.length} 条（域名按全部连接检索，应用/服务/规则按流量前 100 条匹配）${suffix}`;
     }
     refresh(tableBox, [
       h('section.card', null,
@@ -199,28 +206,49 @@ async function mountConnections(body, ctx) {
                 h('td.num', null, bytes(c.down)),
                 h('td.num', null, bytes(c.up)));
             }))))
-          : h('p.quiet.small', null, q ? `没有包含「${queried}」的活跃连接` : '当前没有活跃连接')),
+          : h('p.quiet.small', null, queried ? `没有包含「${queried}」的活跃连接` : '当前没有活跃连接')),
     ]);
   };
 
   const load = async () => {
     const seq = ++connSeq;
     const q = state.connQuery.trim();
-    const url = q ? '/api/connections?host=' + encodeURIComponent(q) : '/api/connections';
     try {
-      const res = await api('GET', url);
-      if (!ctx.alive() || seq !== connSeq) return;
-      latest = res || { total: 0, connections: [] };
-      if (!q) unfiltered = latest;
+      if (!q) {
+        const res = await api('GET', '/api/connections');
+        if (!ctx.alive() || seq !== connSeq) return;
+        connError = null;
+        latest = { total: Number(res?.total) || (res?.connections || []).length, connections: res?.connections || [], queried: '' };
+      } else {
+        const [allRes, hostRes] = await Promise.all([
+          api('GET', '/api/connections'),
+          api('GET', '/api/connections?host=' + encodeURIComponent(q)),
+        ]);
+        if (!ctx.alive() || seq !== connSeq) return;
+        const ql = q.toLowerCase();
+        const matchLocal = (c) => [c.host, c.service, c.app, c.rule, ...(c.chain || [])].some((v) => String(v || '').toLowerCase().includes(ql));
+        const hostList = hostRes?.connections || [];
+        const hostCounts = new Map();
+        for (const c of hostList) {
+          const k = connKey(c);
+          hostCounts.set(k, (hostCounts.get(k) || 0) + 1);
+        }
+        const merged = [...hostList];
+        for (const c of (allRes?.connections || []).filter(matchLocal)) {
+          const k = connKey(c);
+          const n = hostCounts.get(k) || 0;
+          if (n > 0) hostCounts.set(k, n - 1);
+          else merged.push(c);
+        }
+        merged.sort((a, b) => ((Number(b.up) || 0) + (Number(b.down) || 0)) - ((Number(a.up) || 0) + (Number(a.down) || 0)));
+        connError = null;
+        latest = { total: merged.length, connections: merged, queried: q };
+      }
       renderTable(q);
     } catch (e) {
       if (!ctx.alive() || seq !== connSeq) return;
-      stat.textContent = e.code === 'kernel_down' ? '内核未运行' : '读取失败';
-      refresh(tableBox, [tabErrorCard(
-        e.code === 'kernel_down' ? '内核未运行，无法获取实时连接' : '实时连接读取失败',
-        e,
-        () => { load(); },
-      )]);
+      connError = e;
+      renderError();
     }
   };
 
@@ -240,6 +268,7 @@ async function mountConnections(body, ctx) {
 
 async function mountLogs(body, ctx) {
   let latest = { file: '', lines: [] };
+  let logError = null;
   let logSeq = 0;
   const srcWrap = h('.row');
   const linesWrap = h('.row');
@@ -257,7 +286,24 @@ async function mountLogs(body, ctx) {
     oninput: (e) => { state.logGrep = e.currentTarget.value; load(); },
   });
 
-  const autoBtn = h('button', { type: 'button', onclick: () => { state.logAuto = !state.logAuto; syncAuto(); } });
+  const renderError = () => {
+    stat.textContent = (logError?.code === 'kernel_down' ? '内核未运行' : '日志读取失败') + (state.logAuto ? '' : '（自动刷新已关）');
+    refresh(logBox, [tabErrorCard(
+      logError?.code === 'kernel_down' ? '内核未运行，无法读取实时日志' : '实时日志读取失败',
+      logError,
+      () => { load(); },
+    )]);
+  };
+
+  const autoBtn = h('button', {
+    type: 'button',
+    onclick: () => {
+      state.logAuto = !state.logAuto;
+      syncAuto();
+      if (logError) renderError();
+      else renderLogs();
+    },
+  });
   const syncAuto = () => {
     autoBtn.textContent = state.logAuto ? '自动刷新：开' : '自动刷新：关';
     autoBtn.setAttribute('aria-pressed', String(state.logAuto));
@@ -293,23 +339,20 @@ async function mountLogs(body, ctx) {
     try {
       const res = await api('GET', '/api/log?' + qs.toString());
       if (!ctx.alive() || seq !== logSeq) return;
+      logError = null;
       latest = res || { file: '', lines: [] };
       renderLogs();
     } catch (e) {
       if (!ctx.alive() || seq !== logSeq) return;
-      stat.textContent = e.code === 'kernel_down' ? '内核未运行' : '日志读取失败';
-      refresh(logBox, [tabErrorCard(
-        e.code === 'kernel_down' ? '内核未运行，无法读取实时日志' : '实时日志读取失败',
-        e,
-        () => { load(); },
-      )]);
+      logError = e;
+      renderError();
     }
   };
 
   const drawSegs = () => {
     srcWrap.replaceChildren(seg(LOG_SOURCES, state.logOf, (k) => { state.logOf = k; drawSegs(); return load(); }, '日志来源'));
     linesWrap.replaceChildren(seg(LOG_LINES, state.logLines, (k) => { state.logLines = k; drawSegs(); return load(); }, '显示行数'));
-    lvlWrap.replaceChildren(seg(LOG_LEVELS, state.logLevel, (k) => { state.logLevel = k; drawSegs(); renderLogs(); }, '日志级别'));
+    lvlWrap.replaceChildren(seg(LOG_LEVELS, state.logLevel, (k) => { state.logLevel = k; drawSegs(); if (logError) renderError(); else renderLogs(); }, '日志级别'));
   };
   drawSegs();
 
