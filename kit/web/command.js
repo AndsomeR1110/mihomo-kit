@@ -1,10 +1,12 @@
 // 全局命令面板（⌘K / Ctrl+K）与锚定式策略组选线弹层
-import { h, api, toast, plain } from './core.js';
+import { h, api, toast, plain, currentRoute, isRoute, onRouteCleanup } from './core.js';
 import { PALETTES, MODES, choose } from './theme.js';
 import { cc, latency, testAll, openPanel } from './proxies.js';
 import { regionCode } from './parse.js';
+import { go } from './switch.js';
 import {
-  notify,
+  setProxySwitch,
+  selectGroup,
   reloadKernel,
   flushFakeIp,
   setAllowLan,
@@ -66,7 +68,7 @@ export function openCommand(opts = {}) {
   return Promise.resolve();
 }
 
-export function mountCommand(bar, { show, go } = {}) {
+export function mountCommand(bar, { show } = {}) {
   if (!bar) return null;
   const existing = document.getElementById('cmdTrigger');
   if (existing) return existing;
@@ -115,8 +117,10 @@ export function mountCommand(bar, { show, go } = {}) {
   document.body.append(dialog);
 
   let items = [];
-  let visible = [];
+  let renderedItems = [];
+  let renderedButtons = [];
   let activeIdx = 0;
+  let openGen = 0;
   let groupFilter = '';
   let running = false;
 
@@ -124,6 +128,7 @@ export function mountCommand(bar, { show, go } = {}) {
 
   const closeDialog = () => {
     if (!dialog.open) return;
+    ++openGen;
     if (typeof dialog.close === 'function') dialog.close();
     else dialog.open = false;
   };
@@ -181,7 +186,7 @@ export function mountCommand(bar, { show, go } = {}) {
         title: '全部节点测速',
         sub: '测试所有可用节点延迟',
         alias: 'cesu cs ping latency test all',
-        run: async () => { await testAll(); notify('kernel'); },
+        run: testAll,
       },
       {
         id: 'op:subs',
@@ -266,9 +271,8 @@ export function mountCommand(bar, { show, go } = {}) {
           active: !!c.now,
           alias: `xianlu xl qiehuan qh exit ${c.key} ${c.label}`,
           run: async () => {
-            const fn = go || ((p, m, b) => api(m, p, b));
-            const r = await fn('/api/exit', 'POST', { to: c.key });
-            if (r) { toast('已切到 ' + c.label); notify('kernel'); }
+            const r = await go('/api/exit', 'POST', { to: c.key });
+            if (r) toast('已切到 ' + c.label);
           },
         });
       }
@@ -280,9 +284,8 @@ export function mountCommand(bar, { show, go } = {}) {
           sub: sw.on ? '当前代理运行中' : '当前已暂停代理',
           alias: 'daili dl kaiguan kg proxy toggle on off',
           run: async () => {
-            await api('POST', '/api/switch', { on: !sw.on });
+            await setProxySwitch({ on: !sw.on });
             toast(!sw.on ? '已开启代理' : '已关闭代理');
-            notify('kernel');
           },
         },
         {
@@ -292,7 +295,7 @@ export function mountCommand(bar, { show, go } = {}) {
           sub: sw.mode === 'rule' ? '当前模式' : '按规则智能分流',
           active: sw.mode === 'rule',
           alias: 'guize gz rule mode moshi',
-          run: async () => { await api('POST', '/api/switch', { mode: 'rule' }); toast('已切到规则模式'); notify('kernel'); },
+          run: async () => { await setProxySwitch({ mode: 'rule' }); toast('已切到规则模式'); },
         },
         {
           id: 'sw:mode:global',
@@ -301,7 +304,7 @@ export function mountCommand(bar, { show, go } = {}) {
           sub: sw.mode === 'global' ? '当前模式' : '所有流量走同一出口',
           active: sw.mode === 'global',
           alias: 'quanju qj global mode moshi',
-          run: async () => { await api('POST', '/api/switch', { mode: 'global' }); toast('已切到全局模式'); notify('kernel'); },
+          run: async () => { await setProxySwitch({ mode: 'global' }); toast('已切到全局模式'); },
         },
         {
           id: 'sw:mode:direct',
@@ -310,7 +313,7 @@ export function mountCommand(bar, { show, go } = {}) {
           sub: sw.mode === 'direct' ? '当前模式' : '全部网站直连',
           active: sw.mode === 'direct',
           alias: 'zhilian zl direct mode moshi',
-          run: async () => { await api('POST', '/api/switch', { mode: 'direct' }); toast('已切到直连模式'); notify('kernel'); },
+          run: async () => { await setProxySwitch({ mode: 'direct' }); toast('已切到直连模式'); },
         },
         {
           id: 'sw:way:tun',
@@ -319,7 +322,7 @@ export function mountCommand(bar, { show, go } = {}) {
           sub: sw.way === 'tun' ? '当前方式' : '所有程序统一接管',
           active: sw.way === 'tun',
           alias: 'tun quanju jieguan way',
-          run: async () => { await api('POST', '/api/switch', { way: 'tun' }); toast('已切到 TUN 全局'); notify('kernel'); },
+          run: async () => { await setProxySwitch({ way: 'tun' }); toast('已切到 TUN 全局'); },
         },
         ...(sw.can_system_proxy || sw.way === 'system' ? [{
           id: 'sw:way:system',
@@ -328,7 +331,7 @@ export function mountCommand(bar, { show, go } = {}) {
           sub: sw.way === 'system' ? '当前方式' : '仅浏览器与支持系统代理的应用走代理',
           active: sw.way === 'system',
           alias: 'xitong xt system proxy way',
-          run: async () => { await api('POST', '/api/switch', { way: 'system' }); toast('已切到系统代理'); notify('kernel'); },
+          run: async () => { await setProxySwitch({ way: 'system' }); toast('已切到系统代理'); },
         }] : []),
         {
           id: 'sw:dns',
@@ -338,9 +341,8 @@ export function mountCommand(bar, { show, go } = {}) {
           alias: 'dns fangxielou fxl guard',
           run: async () => {
             const next = sw.dns_guard !== 'on';
-            await api('POST', '/api/switch', { dns_guard: next });
+            await setProxySwitch({ dns_guard: next });
             toast(next ? '已开启防 DNS 泄露' : '已关闭防 DNS 泄露');
-            notify('kernel');
           },
         },
       );
@@ -359,9 +361,8 @@ export function mountCommand(bar, { show, go } = {}) {
           active: m.name === g.now,
           alias: `jiedian jd xuanxian xx ${plain(g.name)} ${plain(m.name)} ${m.region || ''}`,
           run: async () => {
-            await api('POST', '/api/groups/select', { group: g.name, name: m.name });
+            await selectGroup(g.name, m.name);
             toast(`${plain(g.name)} → ${plain(m.name)}`);
-            notify('kernel');
           },
         });
       }
@@ -381,8 +382,10 @@ export function mountCommand(bar, { show, go } = {}) {
       }, label)));
   };
 
-  const runItem = async (item) => {
-    if (!item || running) return;
+  const runItem = async (index, button) => {
+    if (running || !isOpen() || index < 0 || index >= renderedItems.length
+        || !button || renderedButtons[index] !== button || button.parentNode !== listEl) return;
+    const item = renderedItems[index];
     running = true;
     closeDialog();
     try {
@@ -396,33 +399,35 @@ export function mountCommand(bar, { show, go } = {}) {
 
   const renderList = () => {
     const q = input.value;
-    visible = items.filter((it) => (!groupFilter || it.group === groupFilter) && matchesQuery(it, q));
-    if (activeIdx >= visible.length) activeIdx = Math.max(0, visible.length - 1);
-    countEl.textContent = `${visible.length} 项命令`;
+    const matched = items.filter((it) => (!groupFilter || it.group === groupFilter) && matchesQuery(it, q));
+    const limit = q.trim() || groupFilter ? 60 : 32;
+    renderedItems = matched.slice(0, limit);
+    renderedButtons = [];
+    activeIdx = Math.min(Math.max(0, activeIdx), renderedItems.length - 1);
+    const count = matched.length + ' 项命令';
+    countEl.textContent = renderedItems.length < matched.length ? '显示 ' + renderedItems.length + ' / ' + count : count;
 
-    if (!visible.length) {
+    if (!renderedItems.length) {
       listEl.replaceChildren(h('p.quiet.small.cmd-empty', null, `没有匹配「${q.trim()}」的命令`));
       return;
     }
     const nodes = [];
     let lastGroup = '';
-    const limit = q.trim() || groupFilter ? 60 : 32;
-    const shown = visible.slice(0, limit);
-    shown.forEach((it, idx) => {
+    renderedItems.forEach((it, idx) => {
       if (it.group !== lastGroup) {
         lastGroup = it.group;
         nodes.push(h('div.cmd-group', { 'aria-hidden': 'true' }, GROUP_LABELS[it.group] || it.group));
       }
-      nodes.push(h('button.cmd-item' + (idx === activeIdx ? '.is-active' : '') + (it.danger ? '.is-danger' : ''), {
+      const button = h('button.cmd-item' + (idx === activeIdx ? '.is-active' : '') + (it.danger ? '.is-danger' : ''), {
         type: 'button',
         role: 'option',
         'aria-selected': String(idx === activeIdx),
         onpointerenter: () => {
-          if (activeIdx === idx) return;
+          if (activeIdx === idx || renderedButtons[idx] !== button) return;
           activeIdx = idx;
           syncActive();
         },
-        onclick: () => runItem(it),
+        onclick: () => runItem(idx, button),
       },
       it.code ? cc(it.code) : null,
       h('span.cmd-main', null,
@@ -430,16 +435,18 @@ export function mountCommand(bar, { show, go } = {}) {
         it.sub && h('small', null, it.sub)),
       h('span.cmd-tail', null,
         it.delay != null && it.delay >= 0 ? latency(it.delay) : null,
-        it.active ? h('i.ico.check', { 'aria-hidden': 'true' }) : null)));
+        it.active ? h('i.ico.check', { 'aria-hidden': 'true' }) : null));
+      renderedButtons.push(button);
+      nodes.push(button);
     });
     listEl.replaceChildren(...nodes);
+    syncActive();
   };
 
   const syncActive = () => {
-    const buttons = listEl.querySelectorAll('button.cmd-item');
-    buttons.forEach((b, i) => {
+    renderedButtons.forEach((b, i) => {
       const on = i === activeIdx;
-      b.className = 'cmd-item' + (on ? ' is-active' : '') + (visible[i]?.danger ? ' is-danger' : '');
+      b.className = 'cmd-item' + (on ? ' is-active' : '') + (renderedItems[i].danger ? ' is-danger' : '');
       b.setAttribute('aria-selected', String(on));
       if (on) b.scrollIntoView?.({ block: 'nearest' });
     });
@@ -450,14 +457,13 @@ export function mountCommand(bar, { show, go } = {}) {
     if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      if (visible.length) { activeIdx = (activeIdx + 1) % Math.min(visible.length, 60); syncActive(); }
+      if (renderedItems.length) { activeIdx = (activeIdx + 1) % renderedItems.length; syncActive(); }
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      if (visible.length) { const n = Math.min(visible.length, 60); activeIdx = (activeIdx - 1 + n) % n; syncActive(); }
+      if (renderedItems.length) { const n = renderedItems.length; activeIdx = (activeIdx - 1 + n) % n; syncActive(); }
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      const target = visible[activeIdx];
-      if (target) runItem(target);
+      runItem(activeIdx, renderedButtons[activeIdx]);
     } else if (e.key === 'Escape') {
       e.preventDefault();
       closeDialog();
@@ -468,7 +474,13 @@ export function mountCommand(bar, { show, go } = {}) {
     if (e.target === dialog) closeDialog();
   });
 
+  dialog.addEventListener('cancel', (e) => {
+    e.preventDefault();
+    closeDialog();
+  });
+
   openCmdImpl = async (opts = {}) => {
+    const gen = ++openGen;
     groupFilter = opts.group && GROUP_LABELS[opts.group] ? opts.group : '';
     input.value = opts.query || '';
     activeIdx = 0;
@@ -487,7 +499,7 @@ export function mountCommand(bar, { show, go } = {}) {
       api('GET', '/api/groups').catch(() => null),
       api('GET', '/api/kernel').catch(() => null),
     ]);
-    if (!isOpen()) return;
+    if (gen !== openGen || !isOpen()) return;
     const dynamic = buildDynamicItems(sw, groupsRes, kernelState);
     const merged = [...dynamic, ...buildStaticItems()];
     const order = (g) => GROUP_ORDER.indexOf(g);
@@ -519,7 +531,8 @@ export function closeActivePicker() {
   }
 }
 
-export function openPicker({ anchor, title, subtitle, items = [], current = '', readonlyNote = '', onPick, footerActions = [], onClose } = {}) {
+export function openPicker({ anchor, rt = currentRoute(), title, subtitle, items = [], current = '', readonlyNote = '', onPick, footerActions = [], onClose } = {}) {
+  if (!isRoute(rt)) return;
   closeActivePicker();
 
   const search = items.length > 8
@@ -540,7 +553,8 @@ export function openPicker({ anchor, title, subtitle, items = [], current = '', 
   const close = () => {
     if (closed) return;
     closed = true;
-    activePickerCleanup = null;
+    if (activePickerCleanup === close) activePickerCleanup = null;
+    unregisterCleanup();
     document.removeEventListener('pointerdown', onOutside);
     document.removeEventListener('keydown', onKey);
     window.removeEventListener?.('resize', place);
@@ -564,6 +578,7 @@ export function openPicker({ anchor, title, subtitle, items = [], current = '', 
         'aria-selected': String(on),
         disabled: busy || Boolean(readonlyNote),
         onclick: async () => {
+          if (closed || !isRoute(rt)) return;
           if (busy || readonlyNote || on) { if (on) close(); return; }
           busy = true;
           render();
@@ -571,6 +586,7 @@ export function openPicker({ anchor, title, subtitle, items = [], current = '', 
             await onPick?.(m.name);
             close();
           } catch (err) {
+            if (closed || !isRoute(rt)) return;
             busy = false;
             render();
             toast(err?.message || '切换失败');
@@ -587,10 +603,6 @@ export function openPicker({ anchor, title, subtitle, items = [], current = '', 
 
   if (search) {
     search.addEventListener('input', () => { query = search.value; render(); });
-    search.addEventListener('keydown', (e) => {
-      if (e.isComposing || e.keyCode === 229) return;
-      if (e.key === 'Escape') { e.preventDefault(); close(); }
-    });
   }
 
   const footer = footerActions.length
@@ -598,6 +610,7 @@ export function openPicker({ anchor, title, subtitle, items = [], current = '', 
       h('button.mini.plain', {
         type: 'button',
         onclick: async () => {
+          if (closed || !isRoute(rt)) return;
           close();
           try { await onClick?.(); } catch (err) { toast(err?.message || '操作失败'); }
         },
@@ -624,11 +637,12 @@ export function openPicker({ anchor, title, subtitle, items = [], current = '', 
     if (anchor && typeof anchor.getBoundingClientRect === 'function') {
       const r = anchor.getBoundingClientRect();
       const left = Math.max(12, Math.min(r.left, vw - w - 12));
-      const below = vh - r.bottom - 16;
-      const top = below >= 220 ? r.bottom + 8 : Math.max(12, r.top - Math.min(380, vh - 24) - 8);
+      const below = Math.max(12, Math.min(vh - 12, r.bottom + 8));
+      const above = Math.max(12, Math.min(vh - 12, r.top - 8));
+      const openBelow = vh - 12 - below >= 220 || vh - below >= above;
       panel.style.left = left + 'px';
-      panel.style.top = top + 'px';
-      panel.style.maxHeight = Math.max(180, vh - top - 16) + 'px';
+      panel.style.maxHeight = Math.min(380, openBelow ? vh - 12 - below : above - 12) + 'px';
+      panel.style.top = (openBelow ? below : above - panel.getBoundingClientRect().height) + 'px';
     }
   };
   place();
@@ -638,13 +652,18 @@ export function openPicker({ anchor, title, subtitle, items = [], current = '', 
   };
   const onKey = (e) => {
     if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === 'Escape') { e.preventDefault(); close(); }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      close();
+      if (isRoute(rt)) anchor?.focus();
+    }
   };
 
   document.addEventListener('pointerdown', onOutside);
   document.addEventListener('keydown', onKey);
   window.addEventListener?.('resize', place);
   activePickerCleanup = close;
+  const unregisterCleanup = onRouteCleanup(close);
 
   if (search) search.focus?.();
   return { panel, close };

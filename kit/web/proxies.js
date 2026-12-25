@@ -1,7 +1,7 @@
-import { h, api, act, toast, live, plain, refresh, currentRoute, isRoute } from './core.js';
+import { h, api, act, toast, live, plain, refresh, currentRoute, isRoute, onRouteCleanup } from './core.js';
 import { seg } from './charts.js';
 import { tone, msText, signalBars, regionCode, nodeTags } from './parse.js';
-import { onExternalWrite } from './ops.js';
+import { selectGroup, testNodes, onExternalWrite } from './ops.js';
 
 // 节点页和首页共用的小零件
 export const cc = (code) => h('i.cc' + (code ? '' : '.none'), { 'aria-hidden': 'true' }, code || '··');
@@ -35,7 +35,7 @@ export async function openPanel() {
 }
 
 export async function testAll(after) {
-  const r = await api('POST', '/api/test', {});
+  const r = await testNodes();
   toast(`测完了，${Object.keys(r.delays).length} 个节点能用`);
   await after?.();
 }
@@ -52,7 +52,7 @@ function nodeCard(g, m, mutate) {
     onclick: act(async () => {
       if (auto || on) return;
       await mutate(async () => {
-        await api('POST', '/api/groups/select', { group: g.name, name: m.name });
+        await selectGroup(g.name, m.name);
         toast(`${plain(g.name)} → ${plain(m.name)}`);
       });
     }),
@@ -67,10 +67,10 @@ function nodeCard(g, m, mutate) {
       e.stopPropagation();
       await mutate(async () => {
         if (m.group) {
-          const r = await api('POST', '/api/test', { group: m.name });
+          const r = await testNodes({ group: m.name });
           toast(`${plain(m.name)}：${Object.keys(r.delays).length} 个能用`);
         } else {
-          const r = await api('POST', '/api/test', { node: m.name });
+          const r = await testNodes({ node: m.name });
           const d = r.delays[m.name];
           toast(d ? `${plain(m.name)}：${d} ms` : `${plain(m.name)} 测不通`);
         }
@@ -108,7 +108,7 @@ function groupCard(g, list, mutate, onToggle) {
         h('button.mini', {
           type: 'button',
           onclick: act(() => mutate(async () => {
-            const r = await api('POST', '/api/test', { group: g.name });
+            const r = await testNodes({ group: g.name });
             toast(`${plain(g.name)}：${Object.keys(r.delays).length} 个能用`);
           })),
         },
@@ -125,6 +125,7 @@ export async function proxies(page, opts = {}) {
   let mutGen = 0;
   const box = h('.sections'), stat = h('p.quiet.small.pstat');
   const mutate = async (fn) => {
+    if (!alive()) return;
     mutatingCount++;
     mutGen++;
     readSeq++;
@@ -191,10 +192,12 @@ export async function proxies(page, opts = {}) {
     stat);
   if (!alive()) return;
   page.replaceChildren(bar, box);
+  onRouteCleanup(onExternalWrite(alive, (slot) => {
+    if (slot === 'kernel' || slot === 'subscription') {
+      load().catch((err) => { if (alive()) toast(err.message); });
+    }
+  }));
   await load();
   if (!alive()) return;
-  onExternalWrite(alive, (slot) => {
-    if (slot === 'kernel' || slot === 'subscription') mutate(async () => {});
-  });
   live(10000, async () => { if (!box.contains(document.activeElement)) await load(); }, rt);
 }

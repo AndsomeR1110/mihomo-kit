@@ -1,16 +1,16 @@
 // 共享并发写锁与运维动作枢纽：页面与全局命令面板共用同一套锁和校验，防止并发冲突或状态失步
 import { api, ApiError, providerUpdateResult } from './core.js';
 
-export const writes = { kernel: null, subscription: null, connections: new Set() };
+export const writes = { kernel: null, subscription: null, closingAll: false, connections: new Set() };
 const listeners = new Set();
 
-export function notify(slot) {
+export function notify(slot, phase = 'done') {
   for (const item of [...listeners]) {
     if (!item.alive()) {
       listeners.delete(item);
       continue;
     }
-    try { item.fn(slot); } catch { /* 单个订阅者异常不影响其他视图 */ }
+    try { item.fn(slot, phase); } catch { /* 单个订阅者异常不影响其他视图 */ }
   }
 }
 
@@ -36,17 +36,33 @@ export async function exclusive(slot, fn) {
   }
 }
 
-export async function trackConnectionWrite(fn) {
-  let release;
-  const pending = new Promise((resolve) => { release = resolve; });
-  writes.connections.add(pending);
-  try {
-    return await fn();
-  } finally {
-    writes.connections.delete(pending);
-    release();
-    notify('connections');
-  }
+export function setProxySwitch(body) {
+  return exclusive('kernel', () => api('POST', '/api/switch', body));
+}
+
+export function selectGroup(group, name) {
+  return exclusive('kernel', async () => {
+    let r;
+    try {
+      r = await api('POST', '/api/groups/select', { group, name }, 200);
+    } catch (e) {
+      throw new ApiError(e.code, e.message + '，请刷新列表核实节点状态');
+    }
+    const selected = Array.isArray(r.groups) && r.groups.find((g) => g?.name === group);
+    if (r.ok === false || selected?.type !== 'select' || selected.now !== name
+        || !Array.isArray(selected.members) || !selected.members.some((m) => m?.name === name)) {
+      throw new ApiError('bad_response', '返回状态不明确，请刷新列表核实节点状态');
+    }
+    return r;
+  });
+}
+
+export function testNodes(body = {}) {
+  return exclusive('kernel', () => api('POST', '/api/test', body));
+}
+
+export function importPayload(body) {
+  return exclusive('subscription', () => api('POST', '/api/import', body));
 }
 
 export function reloadKernel() {
@@ -93,25 +109,36 @@ export function updateSubscriptions(name) {
   });
 }
 
-export function closeConnection(id) {
+export async function closeConnection(id) {
   const clean = typeof id === 'string' ? id.trim() : '';
   if (!clean) throw new Error('缺少连接 ID，无法单独断开');
-  return trackConnectionWrite(async () => {
+  if (writes.closingAll || writes.connections.has(clean)) throw new Error('上一个连接操作还没结束，请稍候');
+  writes.connections.add(clean);
+  notify('connections', 'start');
+  try {
     const r = await api('DELETE', '/api/connections?id=' + encodeURIComponent(clean));
     if (r?.ok !== true || r.closed !== 'one' || r.id !== clean) {
       throw new ApiError('bad_response', '返回状态不明确，请刷新列表核实');
     }
     return r;
-  });
+  } finally {
+    writes.connections.delete(clean);
+    notify('connections');
+  }
 }
 
-export function closeAllConnections() {
-  if (writes.connections.size > 0) throw new Error('上一个连接操作还没结束，请稍候');
-  return trackConnectionWrite(async () => {
+export async function closeAllConnections() {
+  if (writes.closingAll || writes.connections.size) throw new Error('上一个连接操作还没结束，请稍候');
+  writes.closingAll = true;
+  notify('connections', 'start');
+  try {
     const r = await api('DELETE', '/api/connections');
     if (r?.ok !== true || r.closed !== 'all') {
       throw new ApiError('bad_response', '返回状态不明确，请刷新列表核实');
     }
     return r;
-  });
+  } finally {
+    writes.closingAll = false;
+    notify('connections');
+  }
 }

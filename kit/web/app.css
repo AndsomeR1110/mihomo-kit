@@ -333,7 +333,8 @@ a.small:hover { background: var(--primary-subtle); }
   display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0;
   padding: 3px 10px 3px 6px; border-radius: var(--r-full); font-size: 13px; line-height: 1.35;
 }
-.route b { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.route b { font-weight: 600; min-width: 0; }
+.route.proxy b { white-space: normal; overflow-wrap: anywhere; }
 .route .ico { width: 14px; height: 14px; }
 .route.direct { padding-left: 9px; color: var(--text); background: transparent; border: 1px solid var(--line); }
 .route.direct .ico.direct { color: var(--good); }
@@ -362,9 +363,9 @@ button.qg-card:active { transform: none; }
 .qg-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .qg-name { font-size: 12.5px; font-weight: 500; color: var(--dim); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qg-ping { position: absolute; top: 8px; right: 8px; margin: 0; }
-.qg-now { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; font-size: 15px; }
+.qg-now { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
 .qg-now .route-cell { min-width: 0; flex: 1; }
-.qg-now .route { padding: 0; border: 0; background: none; font-size: 15px; color: var(--text); }
+.qg-now .route { padding: 0; border: 0; background: none; font-size: 1rem; color: var(--text); }
 .qg-now .route.proxy { color: var(--text); }
 .qg-tail { flex: none; display: inline-flex; align-items: center; gap: 6px; }
 .qg-tail .ico.chevron { width: 14px; height: 14px; color: var(--dim); transform: rotate(-90deg); }
@@ -406,9 +407,10 @@ button.cmd-item.is-danger.is-active, button.cmd-item.is-danger:hover { backgroun
 .cmd-empty { padding: 20px 12px; text-align: center; }
 
 .group-picker {
-  position: fixed; z-index: 12; display: grid; grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  position: fixed; z-index: 12; display: flex; flex-direction: column;
   border-radius: var(--r-m); overflow: hidden; animation: rise .14s ease-out;
 }
+.picker-head, .picker-note, .picker-search-wrap, .picker-foot { flex: none; }
 .picker-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
 .picker-head > div { display: grid; min-width: 0; }
 .picker-head b { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -417,7 +419,7 @@ button.cmd-item.is-danger.is-active, button.cmd-item.is-danger:hover { backgroun
 .picker-search-wrap { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--line); }
 .picker-search-wrap .ico { color: var(--dim); width: 15px; height: 15px; }
 .picker-search { font-size: 13.5px; min-height: 32px; }
-.picker-list { overflow-y: auto; overscroll-behavior: contain; padding: 6px; display: grid; gap: 2px; max-height: 280px; }
+.picker-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 6px; display: grid; gap: 2px; max-height: 280px; }
 .picker-name { flex: 1; min-width: 0; font-size: 13.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 button.picker-item.is-current .picker-name { color: var(--primary); font-weight: 600; }
 .picker-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--line); background: color-mix(in srgb, var(--surface-muted) 65%, transparent); }

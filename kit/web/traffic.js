@@ -1,4 +1,4 @@
-import { h, api, live, act, toast, bytes, plain, refresh, copyText, hashQuery, currentRoute, isRoute, nextSub, isSub } from './core.js';
+import { h, api, live, act, toast, bytes, plain, refresh, copyText, hashQuery, currentRoute, isRoute, nextSub, isSub, onSubCleanup } from './core.js';
 import { amount, bars, categoryBar, color, columns, hideTip, moments, percent, quotaCard, seg, tile } from './charts.js';
 import { logLine, splitRule, ruleLabel } from './parse.js';
 import { routePill } from './route.js';
@@ -133,11 +133,8 @@ async function mountConnections(body, ctx) {
   let latest = { total: 0, connections: [], queried: '' };
   let connError = null;
   let readSeq = 0;
-  let mutatingCount = 0;
-  let mutGen = 0;
-  let closingAll = false;
   let hovering = false;
-  const closing = new Set();
+  let pendingSnapshot = null;
   const rows = new Map();
   const stat = h('span.quiet.small');
 
@@ -175,13 +172,15 @@ async function mountConnections(body, ctx) {
   tbody.addEventListener('pointerleave', () => {
     if (!hovering) return;
     hovering = false;
-    if (!connError && latest.connections?.length) paintRows(latest.connections);
+    const snapshot = pendingSnapshot;
+    pendingSnapshot = null;
+    if (snapshot && !connError) renderTable(snapshot);
   });
 
   const createRow = () => {
     let cur = null;
-    let routeSig = '';
-    let ruleSig = '';
+    let routeSig = null;
+    let ruleSig = null;
     let isGone = false;
 
     const badge = h('i.app-badge', { 'aria-hidden': 'true' });
@@ -215,20 +214,29 @@ async function mountConnections(body, ctx) {
 
     const syncButton = () => {
       const id = connId(cur);
-      const busy = id !== '' && closing.has(id);
-      cutBtn.disabled = isGone || !id || busy || closingAll;
+      const busy = writes.connections.has(id);
+      cutBtn.disabled = isGone || !id || busy || writes.closingAll;
       cutBtn.className = 'mini danger-soft conn-cut' + (busy ? ' is-busy' : '');
       cutBtn.setAttribute('aria-label', `断开 ${cur?.host || '这条连接'}`);
       cutBtn.setAttribute('title', id ? `断开 ${cur?.host || '这条连接'}` : '缺少连接 ID，无法单独断开');
       cutText.textContent = busy ? '断开中' : '断开';
     };
 
+    const paintFlow = (c, peak) => {
+      isGone = false;
+      tr.className = '';
+      downEl.textContent = '↓ ' + bytes(c.down);
+      upEl.textContent = '↑ ' + bytes(c.up);
+      const pct = Math.max(4, Math.min(100, Math.round(Math.sqrt(totalBytes(c) / Math.max(1, peak)) * 100)));
+      barFill.style.setProperty('width', pct + '%');
+      syncButton();
+    };
+
     return {
       tr,
+      paintFlow,
       paint(c, peak) {
         cur = c;
-        isGone = false;
-        tr.className = '';
         const cat = c.category || 'other';
         const initial = [...(c.service || c.app || c.host || '?')][0] || '?';
         badge.textContent = initial.toUpperCase();
@@ -258,11 +266,7 @@ async function mountConnections(body, ctx) {
           tdRoute.replaceChildren(routePill(chain));
         }
 
-        downEl.textContent = '↓ ' + bytes(c.down);
-        upEl.textContent = '↑ ' + bytes(c.up);
-        const pct = Math.max(4, Math.min(100, Math.round(Math.sqrt(totalBytes(c) / Math.max(1, peak)) * 100)));
-        barFill.style.setProperty('width', pct + '%');
-        syncButton();
+        paintFlow(c, peak);
       },
       gone() {
         isGone = true;
@@ -284,12 +288,16 @@ async function mountConnections(body, ctx) {
       seen.set(base, n + 1);
       const key = base + '\x1f' + n;
       let row = rows.get(key);
+      liveKeys.add(key);
+      if (hovering) {
+        row?.paintFlow(c, peak);
+        continue;
+      }
       if (!row) {
         row = createRow();
         rows.set(key, row);
       }
       row.paint(c, peak);
-      liveKeys.add(key);
       order.push(row.tr);
     }
     for (const [k, row] of rows) {
@@ -302,10 +310,7 @@ async function mountConnections(body, ctx) {
         }
       }
     }
-    const next = hovering
-      ? [...tbody.children, ...order.filter((tr) => tr.parentNode !== tbody)]
-      : order;
-    next.forEach((tr, i) => {
+    order.forEach((tr, i) => {
       const cur = tbody.children[i] || null;
       if (cur !== tr) tbody.insertBefore(tr, cur);
     });
@@ -327,23 +332,12 @@ async function mountConnections(body, ctx) {
   const rerender = () => {
     if (!ctx.alive()) return;
     if (connError) renderError();
-    else renderTable(latest.queried);
+    else renderTable();
   };
 
   const closeFailMsg = (e, what) => (e?.code === 'kernel_down'
     ? `内核未运行，无法${what}`
     : `${what}失败：${e?.message || '请稍后重试'}`);
-
-  const mutate = async (fn) => {
-    mutatingCount++;
-    mutGen++;
-    readSeq++;
-    try {
-      return await fn();
-    } finally {
-      if (--mutatingCount === 0 && ctx.alive()) await load();
-    }
-  };
 
   const syncAllRowButtons = () => {
     for (const row of rows.values()) row.syncButton();
@@ -351,21 +345,12 @@ async function mountConnections(body, ctx) {
 
   const closeOne = async (c) => {
     const id = connId(c);
-    if (!id || closing.has(id) || closingAll || !ctx.alive()) return;
-    closing.add(id);
-    syncCloseAll();
-    syncAllRowButtons();
+    if (!id || writes.connections.has(id) || writes.closingAll || !ctx.alive()) return;
     try {
-      await mutate(async () => {
-        await closeConnection(id);
-        if (!ctx.alive()) return;
-        toast(`已断开 ${c.host || '该连接'}`);
-      });
+      await closeConnection(id);
+      if (ctx.alive()) toast('已断开 ' + (c.host || '该连接'));
     } catch (e) {
       if (ctx.alive()) toast(closeFailMsg(e, '断开连接'));
-    } finally {
-      closing.delete(id);
-      if (ctx.alive()) { syncCloseAll(); syncAllRowButtons(); }
     }
   };
 
@@ -373,28 +358,19 @@ async function mountConnections(body, ctx) {
     type: 'button',
     title: '断开当前全部活跃连接，程序会自动重连',
     onclick: async () => {
-      if (closingAll || writes.connections.size || !ctx.alive()) return;
+      if (writes.closingAll || writes.connections.size || !ctx.alive()) return;
       if (!confirm('断开当前全部活跃连接？程序会自动重连。')) return;
-      closingAll = true;
-      syncCloseAll();
-      syncAllRowButtons();
       try {
-        await mutate(async () => {
-          await closeAllConnections();
-          if (!ctx.alive()) return;
-          toast('已断开全部活跃连接，程序会自动重连');
-        });
+        await closeAllConnections();
+        if (ctx.alive()) toast('已断开全部活跃连接，程序会自动重连');
       } catch (e) {
         if (ctx.alive()) toast(closeFailMsg(e, '全部断开'));
-      } finally {
-        closingAll = false;
-        if (ctx.alive()) { syncCloseAll(); syncAllRowButtons(); }
       }
     },
   });
   const syncCloseAll = () => {
-    closeAllBtn.disabled = closingAll || closing.size > 0 || writes.connections.size > 0;
-    closeAllBtn.textContent = closingAll ? '正在断开…' : '全部断开';
+    closeAllBtn.disabled = writes.closingAll || writes.connections.size > 0;
+    closeAllBtn.textContent = writes.closingAll ? '正在断开…' : '全部断开';
   };
   syncCloseAll();
 
@@ -412,43 +388,35 @@ async function mountConnections(body, ctx) {
   };
   syncPause();
 
-  const renderTable = (queried = state.connQuery.trim()) => {
-    const list = latest.connections || [];
-    const total = Number(latest.total) || list.length;
+  const renderTable = (snapshot = latest) => {
+    const { connections: list, queried } = snapshot;
+    const total = Number(snapshot.total) || list.length;
     const suffix = state.connPaused ? '（已暂停）' : ' · 每 2 秒更新';
     if (!queried) {
       stat.textContent = list.length < total
         ? `已按流量展示前 ${list.length} 条 / 共 ${total} 条连接（输入关键词可查更多）${suffix}`
         : `共 ${total} 条活跃连接${suffix}`;
-    } else if (latest.hostTruncated || latest.localTruncated) {
-      const hostLimit = latest.hostTruncated ? '，后端最多返回前 100 条' : '';
-      stat.textContent = `匹配「${queried}」当前展示 ${list.length} 条（域名命中 ${latest.hostTotal} 条${hostLimit}，应用/服务/规则按流量前 100 条匹配）${suffix}`;
+    } else if (snapshot.hostTruncated || snapshot.localTruncated) {
+      const hostLimit = snapshot.hostTruncated ? '，后端最多返回前 100 条' : '';
+      stat.textContent = `匹配「${queried}」当前展示 ${list.length} 条（域名命中 ${snapshot.hostTotal} 条${hostLimit}，应用/服务/规则按流量前 100 条匹配）${suffix}`;
     } else {
       stat.textContent = `匹配「${queried}」共 ${list.length} 条（域名按全部连接检索，应用/服务/规则按流量前 100 条匹配）${suffix}`;
     }
     errorWrap.hidden = true;
-    if (list.length) {
-      emptyCard.hidden = true;
-      tableCard.hidden = false;
-      paintRows(list);
-    } else {
-      hovering = false;
-      for (const row of rows.values()) row.tr.remove();
-      rows.clear();
-      tableCard.hidden = true;
-      emptyCard.hidden = false;
+    if (hovering) pendingSnapshot = snapshot;
+    paintRows(list);
+    const showTable = hovering || list.length > 0;
+    tableCard.hidden = !showTable;
+    emptyCard.hidden = showTable;
+    if (!showTable) {
       emptyCard.replaceChildren(h('p.quiet.small', null, queried ? `没有包含「${queried}」的活跃连接` : '当前没有活跃连接'));
     }
   };
 
   const load = async () => {
-    if (!ctx.alive() || mutatingCount > 0) return;
+    if (!ctx.alive() || writes.closingAll || writes.connections.size > 0) return;
     const seq = ++readSeq;
-    const startMutGen = mutGen;
-    if (writes.connections.size) await Promise.all([...writes.connections]);
-    const isCurrent = () => ctx.alive() && seq === readSeq && startMutGen === mutGen && mutatingCount === 0;
-    if (!isCurrent()) return;
-    syncCloseAll();
+    const isCurrent = () => ctx.alive() && seq === readSeq;
     const q = state.connQuery.trim();
     try {
       if (!q) {
@@ -484,7 +452,7 @@ async function mountConnections(body, ctx) {
         latest = { connections: merged, queried: q, hostTotal,
           hostTruncated: hostTotal > hostItems.length, localTruncated: Number(allRes?.total) > allItems.length };
       }
-      renderTable(q);
+      renderTable();
     } catch (e) {
       if (!isCurrent()) return;
       connError = e;
@@ -503,11 +471,15 @@ async function mountConnections(body, ctx) {
 
   if (!ctx.alive()) return;
   body.replaceChildren(toolbar, viewWrap);
+  onSubCleanup(onExternalWrite(ctx.alive, (slot, phase) => {
+    if (slot !== 'connections') return;
+    syncCloseAll();
+    syncAllRowButtons();
+    if (phase === 'start') ++readSeq;
+    else load();
+  }));
   await load();
   if (!ctx.alive()) return;
-  onExternalWrite(ctx.alive, (slot) => {
-    if (slot === 'connections' && mutatingCount === 0) load();
-  });
   live(2000, async () => { if (!state.connPaused) await load(); }, { rt: ctx.rt, sub: ctx.sub });
 }
 
@@ -652,8 +624,7 @@ async function mountLogs(body, ctx) {
 
 export async function traffic(page, opts = {}) {
   const rt = opts.rt ?? currentRoute();
-  const qTab = hashQuery().get('tab');
-  if (qTab && TABS.some((t) => t[0] === qTab)) state.tab = qTab;
+  let activeTab = null;
 
   const tabBar = h('.row.spread.subtab-bar');
   const body = h('.sections');
@@ -664,7 +635,7 @@ export async function traffic(page, opts = {}) {
     if (!isRoute(rt)) return;
     const st = nextSub();
     const ctx = { rt, sub: st, alive: () => isRoute(rt) && isSub(st) };
-    state.tab = next;
+    activeTab = state.tab = next;
     hideTip();
     drawBar();
     body.replaceChildren(h('p.quiet', null, '正在读取…'));
@@ -682,6 +653,11 @@ export async function traffic(page, opts = {}) {
     seg(TABS, state.tab, (k) => switchTab(k), '监控视图'),
     h('span.quiet.small', null, state.tab === 'usage' ? '按时间、分类、应用与出口洞察流量去向' : state.tab === 'connections' ? '实时查看当前活跃连接、命中规则与转发链路' : '实时查看内核与助手运行日志'));
 
-  drawBar();
-  await switchTab(state.tab);
+  const showTab = (query) => {
+    const requested = query.get('tab');
+    const next = TABS.some(([key]) => key === requested) ? requested : state.tab;
+    if (next !== activeTab) return switchTab(next);
+  };
+  opts.registerSamePage?.(showTab);
+  await showTab(opts.query ?? hashQuery());
 }

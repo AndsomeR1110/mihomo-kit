@@ -1,4 +1,4 @@
-import { h, api, act, toast, toggle, live, refresh, hashQuery, currentRoute, isRoute, nextSub, isSub, providerDate, providerUpdateResult, ApiError } from './core.js';
+import { h, api, act, toast, toggle, live, refresh, hashQuery, currentRoute, isRoute, nextSub, isSub, onSubCleanup, providerDate, providerUpdateResult, ApiError } from './core.js';
 import { lookPicker } from './theme.js';
 import { seg } from './charts.js';
 import { updateCard, lastUpdate, checkNow } from './update.js';
@@ -139,19 +139,17 @@ async function drawKernel(body, alive, scope) {
     }
   }
 
+  onSubCleanup(onExternalWrite(alive, (slot) => {
+    if (slot === 'kernel' && mutatingCount === 0) load();
+  }));
   await load();
-  if (alive()) {
-    onExternalWrite(alive, (slot) => {
-      if (slot === 'kernel' && mutatingCount === 0) load();
-    });
-    live(5000, load, scope);
-  }
+  if (alive()) live(5000, load, scope);
 }
 
 export async function settings(page, opts = {}) {
   const rt = opts.rt ?? currentRoute();
-  const requested = opts.alias === 'agent' ? 'agent' : hashQuery().get('tab');
-  let tab = TABS.some(([key]) => key === requested) ? requested : 'general';
+  let tab = null;
+  let generalReqSeq = 0;
 
   const tabBar = h('.row.spread.subtab-bar');
   const body = h('.sections');
@@ -159,16 +157,20 @@ export async function settings(page, opts = {}) {
   page.replaceChildren(tabBar, body);
 
   const drawGeneral = async (st) => {
-    const alive = () => isRoute(rt) && isSub(st);
-    const [set, u, v] = await Promise.all([api('GET', '/api/settings'), api('GET', '/api/update'), api('GET', '/api/switch')]);
-    if (!alive()) return;
+    if (!isRoute(rt) || !isSub(st)) return;
+    const reqSeq = ++generalReqSeq;
+    const isCurrent = () => isRoute(rt) && isSub(st) && reqSeq === generalReqSeq;
+    const result = await Promise.all([api('GET', '/api/settings'), api('GET', '/api/update'), api('GET', '/api/switch')])
+      .catch((err) => { if (isCurrent()) throw err; });
+    if (!isCurrent() || !result) return;
+    const [set, u, v] = result;
     const patch = (k) => (val) => api('PATCH', '/api/settings', { [k]: val });
     const checked = u.checked_at ? '上次查新版：' + new Date(u.checked_at).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }) : '还没查过新版';
     const reloadGeneral = () => drawGeneral(st);
     // V4 常规区顺序：代理方式 → 助手 → 更新 → 用量 → 外观
     refresh(body, [
       updateCard({ ...u, showAll: true }, reloadGeneral),
-      advanced(v, reloadGeneral),
+      advanced(v),
       h('section.card', null,
         h('header', null, h('h2', null, '助手与进阶面板')),
         setting('随登录启动', '关掉后不影响上网，但不再提示更新、不再记流量', toggle(set.autostart, '随登录启动', patch('autostart'))),
@@ -207,6 +209,11 @@ export async function settings(page, opts = {}) {
       } else if (tab === 'kernel') {
         await drawKernel(body, alive, { rt, sub: st });
       } else {
+        onSubCleanup(onExternalWrite(alive, (slot) => {
+          if (slot === 'kernel' || slot === 'switch') {
+            drawGeneral(st).catch((err) => { if (alive()) toast(err.message); });
+          }
+        }));
         await drawGeneral(st);
         if (!alive()) return;
         live(4000, async () => {
@@ -232,5 +239,11 @@ export async function settings(page, opts = {}) {
     }
   };
 
-  await switchTab(tab);
+  const showTab = (query, alias) => {
+    const requested = alias === 'agent' ? 'agent' : query.get('tab');
+    const next = TABS.some(([key]) => key === requested) ? requested : 'general';
+    if (next !== tab) return switchTab(next);
+  };
+  opts.registerSamePage?.(showTab);
+  await showTab(opts.query ?? hashQuery(), opts.alias);
 }

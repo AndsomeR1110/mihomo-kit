@@ -1,8 +1,8 @@
-import { h, api, act, toast, copyText, refresh, hashQuery, currentRoute, isRoute, bytes, providerDate, providerUpdateResult, ApiError } from './core.js';
+import { h, api, act, toast, copyText, refresh, hashQuery, currentRoute, isRoute, nextSub, isSub, onSubCleanup, bytes, providerDate, providerUpdateResult, ApiError } from './core.js';
 import { amount, meter, seg } from './charts.js';
 import { changesCard } from './switch.js';
 import { detectImport, PROTOCOLS, SS_CIPHERS, proxyYaml } from './parse.js';
-import { writes, exclusive, onExternalWrite } from './ops.js';
+import { writes, exclusive, importPayload, onExternalWrite } from './ops.js';
 
 const SUB_TABS = [
   ['subs', '订阅源'],
@@ -217,7 +217,7 @@ function pasteImportCard(onImported, alive) {
     clearBtn.disabled = true;
     let r;
     try {
-      r = await api('POST', '/api/import', { text, replace: ui.replace });
+      r = await importPayload({ text, replace: ui.replace });
     } catch (e) {
       if (!alive()) return;
       if (e?.code === 'reload_failed') {
@@ -364,7 +364,7 @@ function manualNodeCard(onImported, alive) {
     setDisabled(true);
     let r;
     try {
-      r = await api('POST', '/api/import', { text: yaml, replace: false });
+      r = await importPayload({ text: yaml, replace: false });
     } catch (e) {
       if (!alive()) return;
       if (e?.code === 'reload_failed') {
@@ -928,12 +928,12 @@ function subscriptionManager(alive, refreshConfig, goAdd) {
     }
   }
 
-  onExternalWrite(alive, (slot) => {
+  const watch = (st) => onSubCleanup(onExternalWrite(() => alive() && isSub(st), (slot) => {
     if (slot === 'subscription' && mutatingCount === 0) load();
-  });
+  }));
 
   draw();
-  return { card, load };
+  return { card, load, watch };
 }
 
 function definition(label, value) {
@@ -954,8 +954,7 @@ function validSubscriptionUrl(raw) {
 export async function imports(page, opts = {}) {
   const rt = opts.rt ?? currentRoute();
   const alive = () => isRoute(rt);
-  const reqTab = hashQuery().get('tab');
-  let activeTab = SUB_TABS.some(([k]) => k === reqTab) ? reqTab : 'subs';
+  let activeTab = null;
 
   const tabBar = h('.row.spread.subtab-bar');
   const changesWrap = h('div');
@@ -1009,7 +1008,16 @@ export async function imports(page, opts = {}) {
       : '查看脱敏 config.yaml、安全片段替换与改动撤销');
 
   switchTab = (next) => {
-    activeTab = SUB_TABS.some(([k]) => k === next) ? next : 'subs';
+    if (!alive()) return;
+    const tab = SUB_TABS.some(([k]) => k === next) ? next : 'subs';
+    if (tab === activeTab) return;
+    const hadTab = activeTab != null;
+    activeTab = tab;
+    const st = nextSub();
+    if (tab === 'subs') {
+      subscriptions.watch(st);
+      if (hadTab) subscriptions.load();
+    }
     subsPane.hidden = activeTab !== 'subs';
     addPane.hidden = activeTab !== 'add';
     configPane.hidden = activeTab !== 'config';
@@ -1020,7 +1028,9 @@ export async function imports(page, opts = {}) {
 
   if (!alive()) return;
   page.replaceChildren(tabBar, subsPane, addPane, configPane);
-  switchTab(activeTab);
+  const showTab = (query) => switchTab(query.get('tab'));
+  opts.registerSamePage?.(showTab);
+  showTab(opts.query ?? hashQuery());
 
   const loadPlatform = async () => {
     try {

@@ -1,7 +1,8 @@
-import { h, api, act, toast, toggle, live, plain, refresh, currentRoute, isRoute } from './core.js';
+import { h, api, act, toast, toggle, live, plain, refresh, currentRoute, isRoute, onRouteCleanup } from './core.js';
 import { color, seg, CATS } from './charts.js';
 import { tone as toneOf, msText, splitRule, ruleLabel } from './parse.js';
 import { routePill } from './route.js';
+import { exclusive, setProxySwitch, onExternalWrite } from './ops.js';
 
 export const REGION_NAME = { HK: '香港', TW: '台湾', MO: '澳门', JP: '日本', KR: '韩国', SG: '新加坡', US: '美国', CA: '加拿大', GB: '英国', DE: '德国', FR: '法国', NL: '荷兰' };
 // 延迟的分档和节点页一样：绿 < 150 ms，黄 < 450 ms，红是更慢或不通；没测过不显示
@@ -11,11 +12,14 @@ export const badge = (code) => /^[A-Z]{2}$/.test(code || '') && h('i.cc', { 'ari
 
 // 换出口：整个国家都不通时问一句，不闷头切过去断网
 export async function go(path, method, body, back = '还是要切过去吗？') {
-  try { return await api(method, path, body); } catch (e) {
-    if (e.code === 'region_down' && confirm(e.message + '。' + back)) return api(method, path, { ...body, force: true });
-    if (e.code === 'region_down') return null;
-    throw e;
-  }
+  const request = async () => {
+    try { return await api(method, path, body); } catch (e) {
+      if (e.code === 'region_down' && confirm(e.message + '。' + back)) return api(method, path, { ...body, force: true });
+      if (e.code === 'region_down') return null;
+      throw e;
+    }
+  };
+  return path === '/api/exit' ? exclusive('kernel', request) : request();
 }
 
 const TO = { exit: '跟首页选的', auto: '自动选最快', direct: '直连', block: '不让访问' };
@@ -220,16 +224,16 @@ function traceView(e) {
 const setting = (title, text, control) => h('.setting', null, h('div', null, h('h3', null, title), text && h('p.quiet.small', null, text)), control);
 
 // 代理方式：设置页「常规」里用；首页有同样的快捷胶囊
-export function advanced(v, redraw) {
-  const set = (body) => async () => { try { await api('POST', '/api/switch', body); } catch (e) { toast(e.message); } await redraw(true); };
+export function advanced(v) {
+  const set = (body) => setProxySwitch(body).catch((e) => toast(e.message));
   const MODES = [['rule', '规则'], ['global', '全局'], ['direct', '直连']];
   return h('section.card', null,
     h('header', null, h('h2', null, '代理方式')),
     setting('接管方式', 'TUN 全局：所有程序都算，推荐。系统代理：只有浏览器这类听话的程序走，和别的 VPN 冲突时用',
-      seg([['tun', 'TUN 全局'], ...(v.can_system_proxy || v.way === 'system' ? [['system', '系统代理']] : [])], v.way, (way) => set({ way })(), '接管方式')),
-    setting('代理模式', '全局模式下所有网站都走同一个出口，分流不起作用', seg(MODES, v.mode, (mode) => set({ mode })(), '代理模式')),
+      seg([['tun', 'TUN 全局'], ...(v.can_system_proxy || v.way === 'system' ? [['system', '系统代理']] : [])], v.way, (way) => set({ way }), '接管方式')),
+    setting('代理模式', '全局模式下所有网站都走同一个出口，分流不起作用', seg(MODES, v.mode, (mode) => set({ mode }), '代理模式')),
     setting('防 DNS 泄露', v.dns_guard === 'custom' ? 'config.yaml 里是自己改过的 DNS 写法，打开会换成套件的方案' : '域名都用境外 DNS 查。打开后校园网登录页这类内网网站会打不开',
-      toggle(v.dns_guard === 'on', '防 DNS 泄露', async (on) => { await api('POST', '/api/switch', { dns_guard: on }); await redraw(true); })),
+      toggle(v.dns_guard === 'on', '防 DNS 泄露', (on) => setProxySwitch({ dns_guard: on }))),
     v.other_proxy && h('p.small.warn', null, '系统代理现在指着别的地址：' + v.other_proxy));
 }
 
@@ -256,9 +260,14 @@ export async function routes(page, opts = {}) {
 
   const loadRoutes = async () => {
     const seq = ++routesReqSeq;
-    const r = await api('GET', '/api/routes' + (view.all ? '?all=1' : ''));
-    if (!alive() || seq !== routesReqSeq) return null;
-    return r;
+    const isCurrent = () => alive() && seq === routesReqSeq;
+    try {
+      const r = await api('GET', '/api/routes' + (view.all ? '?all=1' : ''));
+      return isCurrent() ? r : null;
+    } catch (err) {
+      if (isCurrent()) throw err;
+      return null;
+    }
   };
 
   const drawChanges = async () => {
@@ -284,6 +293,11 @@ export async function routes(page, opts = {}) {
   top.append(explainCard(alive));
   if (!alive()) return;
   page.replaceChildren(top, svc, sitesCtrl.card, changesWrap);
+  onRouteCleanup(onExternalWrite(alive, (slot) => {
+    if (slot === 'kernel' || slot === 'switch') {
+      drawSvc().catch((err) => { if (alive()) toast(err.message); });
+    }
+  }));
   await drawAll();
   if (!alive()) return;
   // 正在选下拉框、打字的时候不重画

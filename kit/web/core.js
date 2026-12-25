@@ -51,7 +51,7 @@ export async function signIn() {
 }
 
 export class ApiError extends Error { constructor(code, msg) { super(msg); this.code = code; } }
-export async function api(method, path, body) {
+export async function api(method, path, body, expectedStatus) {
   let r;
   try {
     r = await fetch(path, {
@@ -81,7 +81,7 @@ export async function api(method, path, body) {
     const errObj = parsed && j && typeof j === 'object' ? j.error : null;
     throw new ApiError(errObj?.code || 'error', errObj?.message || '出错了（' + r.status + '）');
   }
-  if (!parsed || j === null || typeof j !== 'object' || Array.isArray(j)) {
+  if ((expectedStatus != null && r.status !== expectedStatus) || !parsed || j === null || typeof j !== 'object' || Array.isArray(j)) {
     throw new ApiError('bad_response', '接口返回格式异常，请稍后重试或刷新确认');
   }
   return j;
@@ -137,14 +137,31 @@ let subToken = 0;
 let routeRetryTimer = null;
 const timers = new Set();
 const subTimers = new Set();
+const routeCleanups = new Set();
+const subCleanups = new Set();
+
+function onCleanup(bucket, fn) {
+  bucket.add(fn);
+  return () => bucket.delete(fn);
+}
+function runCleanups(bucket) {
+  const cleanups = [...bucket];
+  bucket.clear();
+  for (const fn of cleanups) fn();
+}
+export function onRouteCleanup(fn) { return onCleanup(routeCleanups, fn); }
+export function onSubCleanup(fn) { return onCleanup(subCleanups, fn); }
 
 export function currentRoute() { return routeToken; }
 export function isRoute(t) { return t === routeToken; }
 export function nextRoute() {
   if (routeRetryTimer != null) { clearTimeout(routeRetryTimer); routeRetryTimer = null; }
   stopLive();
-  subToken++;
-  return ++routeToken;
+  const rt = ++routeToken;
+  ++subToken;
+  runCleanups(subCleanups);
+  runCleanups(routeCleanups);
+  return rt;
 }
 export function scheduleRouteRetry(rt, fn, ms) {
   if (!isRoute(rt)) return null;
@@ -160,7 +177,9 @@ export function currentSub() { return subToken; }
 export function isSub(t) { return t === subToken; }
 export function nextSub() {
   stopSubLive();
-  return ++subToken;
+  const st = ++subToken;
+  runCleanups(subCleanups);
+  return st;
 }
 export function stopSubLive() {
   for (const stop of [...subTimers]) stop();
