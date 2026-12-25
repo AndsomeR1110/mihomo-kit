@@ -1,43 +1,20 @@
 import { h, api, act, toast, toggle, live, plain, refresh } from './core.js';
-import { color, seg } from './charts.js';
+import { color, seg, CATS } from './charts.js';
+import { tone as toneOf, msText, regionCode } from './parse.js';
 
 export const REGION_NAME = { HK: '香港', TW: '台湾', MO: '澳门', JP: '日本', KR: '韩国', SG: '新加坡', US: '美国', CA: '加拿大', GB: '英国', DE: '德国', FR: '法国', NL: '荷兰' };
-const ms = (d) => d > 0 ? d + ' ms' : d === 0 ? '不通' : '';
-// 快慢的分法和托盘、菜单栏一样：300 ms 内算快，800 ms 内算慢，再慢和不通都算差；-1 是没测过
-const tone = (d) => d < 0 ? '' : d > 0 && d < 300 ? '.good' : d > 0 && d < 800 ? '.warn' : '.bad';
-const signal = (d) => ms(d) ? h('small.signal' + tone(d), null, ms(d)) : null;
-const badge = (code) => /^[A-Z]{2}$/.test(code || '') && h('i.cc', { 'aria-hidden': 'true' }, code);
+// 延迟的分档和节点页一样：绿 < 150 ms，黄 < 450 ms，红是更慢或不通；没测过不显示
+const tone = (d) => { const t = toneOf(d); return t === 'idle' ? '' : '.' + t; };
+export const signal = (d) => (d >= 0 ? h('small.signal' + tone(d), null, msText(d)) : null);
+export const badge = (code) => /^[A-Z]{2}$/.test(code || '') && h('i.cc', { 'aria-hidden': 'true' }, code);
 
 // 换出口：整个国家都不通时问一句，不闷头切过去断网
-async function go(path, method, body, back = '还是要切过去吗？') {
+export async function go(path, method, body, back = '还是要切过去吗？') {
   try { return await api(method, path, body); } catch (e) {
     if (e.code === 'region_down' && confirm(e.message + '。' + back)) return api(method, path, { ...body, force: true });
     if (e.code === 'region_down') return null;
     throw e;
   }
-}
-
-// 首页最上面那块：开关、现在从哪出去、一排国家
-export function switchCard(v, redraw) {
-  const x = v.exit, way = v.way === 'system' ? '系统代理' : '全局接管';
-  const turn = h('label.power', null, toggle(v.on, '代理开关', async (on) => { await api('POST', '/api/switch', { on }); await redraw(); }, { class: 'switch big' }));
-  const hero = (off, state, lead, title, note, stops, places) => h('section.hero.liquid-glass' + (off ? '.off' : ''), null,
-    h('.now', null, h('div', null,
-      h('.lead', null, h('span.state', null, h('i'), state), lead && h('small', null, lead)),
-      h('b', null, title), note && h('p.note', null, note)), turn),
-    h('ol.stops', null, stops.map(([role, name]) => h('li', null, h('span', { title: name }, name), h('small', null, role)))),
-    places);
-  const away = [['出发', '本机'], ['去向', '不经过代理']];
-  if (!v.running || !x) return hero(true, v.running ? '读不到出口' : '内核没在运行', '', v.running ? '分组写法认不出来' : '直连', '', away);
-  const mode = { global: '全局模式', direct: '直连模式' }[v.mode];
-  const via = x.chain.slice(0, -1).map(plain).join(' › ');
-  const places = v.choices.length > 0 && h('.places', { role: 'group', 'aria-label': '从哪个国家或地区出去' }, v.choices.map((c) => h('button', {
-    type: 'button', 'aria-pressed': String(c.now), title: `${c.nodes} 个节点`,
-    onclick: act(async (e) => { e.currentTarget.classList.add('busy'); if (await go('/api/exit', 'POST', { to: c.key })) toast('已切到' + c.label); await redraw(); }),
-  }, badge(c.key), h('span', null, c.label), signal(c.delay) || h('small', null, c.nodes + ' 个'))));
-  if (!v.on) return hero(true, '已暂停', '代理关着', '直连', '流量不经过代理，下面选好的国家打开后生效', away, places);
-  return hero(false, '已开启', '现在从这里出去', plain(x.node), [signal(x.delay) || h('small', null, '没测过延迟'), h('small', null, mode || way)],
-    [['出发', '本机'], via && ['分组', via], ['出口', plain(x.node)]].filter(Boolean), places);
 }
 
 const TO = { exit: '跟首页选的', auto: '自动选最快', direct: '直连', block: '不让访问' };
@@ -66,86 +43,122 @@ function serviceRow(s, r, redraw) {
     }, s.label + ' 走哪'));
 }
 
-export function servicesCard(r, redraw, { limit, more } = {}) {
-  const list = limit ? [...r.services].sort((a, b) => b.custom - a.custom).slice(0, limit) : r.services;
+// 服务分流：常用 / 全部，再按分类筛
+const view = { all: false, cat: '' };
+export function servicesCard(r, redraw) {
+  const cats = CATS.filter(([k]) => r.services.some((s) => s.category === k));
+  if (view.cat && !cats.some(([k]) => k === view.cat)) view.cat = '';
+  const list = r.services.filter((s) => !view.cat || s.category === view.cat);
   const note = { global: '现在是全局模式，下面的分流暂时不起作用', direct: '现在是直连模式，下面的分流暂时不起作用' }[r.mode];
   return h('section.card', null,
-    h('header', null, h('h2', null, '哪个服务走哪'), more),
+    h('header', null, h('h2', null, '服务分流'), h('span.quiet.small', null, `${list.length} 个服务 · ${r.services.filter((s) => s.custom).length} 个单独指定`)),
+    h('.row.filters', null,
+      seg([['used', '常用'], ['all', '全部']], view.all ? 'all' : 'used', async (k) => { view.all = k === 'all'; await redraw(); }, '服务范围'),
+      seg([['', '全部分类'], ...cats], view.cat, async (k) => { view.cat = k; await redraw(); }, '按分类筛')),
     note && h('p.small.warn', null, note),
-    h('ul.routes', null, list.map((s) => serviceRow(s, r, redraw))));
+    list.length ? h('ul.routes', null, list.map((s) => serviceRow(s, r, redraw))) : h('p.quiet.small', null, '这个分类下还没有服务'));
 }
 
 function sitesCard(r, redraw) {
-  const input = h('input', { type: 'text', id: 'site', placeholder: 'example.com 或 chrome.exe', autocomplete: 'off', spellcheck: false, 'aria-label': '网址或程序名' });
-  const answer = h('p.answer.small', { hidden: true });
+  const input = h('input', { type: 'text', id: 'site', placeholder: 'example.com、1.2.3.0/24 或 chrome.exe', autocomplete: 'off', spellcheck: false, 'aria-label': '网址、IP 段或程序名' });
   const target = h('select', { 'aria-label': '走哪' }, [...r.choices.map((c) => [c.key, c.label]), ['exit', '跟首页选的'], ['direct', '直连'], ['block', '不让访问']].map(([k, t]) => h('option', { value: k }, t)));
-  const ask = act(async () => {
-    const e = await api('GET', '/api/explain?host=' + encodeURIComponent(input.value));
-    answer.hidden = false;
-    answer.replaceChildren(h('b', null, e.host), '（' + e.service + '）从 ', h('b', null, plain(e.chain.at(-1))), ' 出去', e.chain.length > 1 ? '，经过 ' + e.chain.slice(0, -1).map(plain).join('、') : '', e.note ? '。' + e.note : '');
+  // 卡片没变时 refresh 留着旧的那份，所以动手时按 id 现找输入框
+  const add = act(async () => {
+    const box = document.getElementById('site'), to = box?.closest('.siteform')?.querySelector('select')?.value;
+    if (await go('/api/routes/site', 'PUT', { match: box.value, to })) { box.value = ''; toast('已加上规则'); await redraw(true); }
   });
   return h('section.card', null,
-    h('header', null, h('h2', null, '指定网站或程序')),
-    h('.row.siteform', null, input, h('button', { onclick: ask }, '查它现在走哪'), target,
-      h('button.primary', { onclick: act(async () => { if (await go('/api/routes/site', 'PUT', { match: input.value, to: target.value })) { input.value = ''; await redraw(true); } }) }, '指定')),
-    answer,
+    h('header', null, h('h2', null, '自定义规则'), h('span.quiet.small', null, '网站连同子域名一起算；程序写成 chrome.exe')),
+    h('.row.siteform', null, input, target, h('button.primary', { type: 'button', onclick: add }, '添加规则')),
     r.sites.length ? h('ul.routes.sites', null, r.sites.map((s) => h('li', null,
-      h('.name', null, h('b', { title: s.match }, s.match.replace(/^process:/, '程序 '))),
+      h('.name', null, h('b', { title: s.match }, s.match.replace(/^process:/, '程序 ')), h('small', null, /^process:/.test(s.match) ? '程序' : /\/\d+$/.test(s.match) ? 'IP 段' : '网站')),
       h('.where', null, badge(s.region), h('span', null, toName(s.to, s.target)), s.region && h('small', null, plain(s.node))),
-      h('button.plain', { onclick: act(async () => { await api('PUT', '/api/routes/site', { match: s.match, to: '' }); await redraw(true); }) }, '去掉'))))
-      : h('p.quiet.small', null, '还没有单独指定的。网址会连同它的子域名一起算'));
+      h('button.plain', { type: 'button', onclick: act(async () => { await api('PUT', '/api/routes/site', { match: s.match, to: '' }); await redraw(true); }) }, '去掉'))))
+      : h('p.quiet.small', null, '还没有自定义规则。上面的排查器查到哪个网站走错了，可以一键加到这里'));
+}
+
+// 域名去向排查：命中哪条规则、经过哪些分组、最后哪个节点
+let lastHost = '';
+function explainCard() {
+  const input = h('input', { type: 'text', placeholder: '输入域名，如 claude.ai、github.com', autocomplete: 'off', spellcheck: false, 'aria-label': '要排查的域名', value: lastHost });
+  const out = h('.trace-out', { 'aria-live': 'polite' });
+  const run = act(async () => {
+    const host = input.value.trim();
+    if (!host) { input.focus(); return; }
+    const e = await api('GET', '/api/explain?host=' + encodeURIComponent(host));
+    lastHost = e.host;
+    out.replaceChildren(traceView(e));
+  });
+  input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); run(); } });
+  const card = h('section.card.explain', null,
+    h('header', null, h('h2', null, '域名去向排查'), h('span.quiet.small', null, '照着内核正在用的规则算，网站打不开时先查这里')),
+    h('.row.siteform', null, input, h('button.primary', { type: 'button', onclick: run }, '排查')),
+    h('.row.examples', null, h('span.quiet.small', null, '试试'), ['claude.ai', 'github.com', 'youtube.com', 'bilibili.com'].map((x) =>
+      h('button.chip', { type: 'button', onclick: () => { input.value = x; run(); } }, x))),
+    out);
+  if (lastHost) queueMicrotask(() => run());
+  return card;
+}
+
+function traceView(e) {
+  const end = e.chain.at(-1);
+  const code = regionCode(end, e.region);
+  const steps = [
+    h('li.t-host', null, h('small', null, '域名'), h('b', { title: e.host }, e.host)),
+    e.rule && h('li.t-rule', null, h('small', null, '命中规则'), h('b', { title: e.rule }, e.rule.replace(',', ' · '))),
+    ...e.chain.slice(0, -1).map((g) => h('li', null, h('small', null, '策略组'), h('b', { title: g }, plain(g)))),
+    h('li.t-end', null, h('small', null, '最终出口'), h('b', { title: end }, badge(code), h('span', null, plain(end)), signal(e.delay))),
+  ].filter(Boolean);
+  return h('.trace', null,
+    h('ol.chain', null, steps),
+    h('.row.spread', null,
+      h('p.small.quiet', null, h('b', null, e.service || '其他网站'), e.note ? '：' + e.note : '：按当前规则推算'),
+      h('button', { type: 'button', onclick: () => {
+        const box = document.getElementById('site');
+        if (!box) return;
+        box.value = e.host; box.scrollIntoView({ behavior: 'smooth', block: 'center' }); box.focus({ preventScroll: true });
+      } }, '为该域名设分流')));
 }
 
 const setting = (title, text, control) => h('.setting', null, h('div', null, h('h3', null, title), text && h('p.quiet.small', null, text)), control);
 
-function advanced(v, redraw) {
-  const set = (body) => act(async () => { await api('POST', '/api/switch', body); await redraw(true); });
-  const MODES = [['rule', '按规则'], ['global', '全局'], ['direct', '直连']];
+// 代理方式：设置页「常规」里用；首页有同样的快捷胶囊
+export function advanced(v, redraw) {
+  const set = (body) => async () => { try { await api('POST', '/api/switch', body); } catch (e) { toast(e.message); } await redraw(true); };
+  const MODES = [['rule', '规则'], ['global', '全局'], ['direct', '直连']];
   return h('section.card', null,
-    h('header', null, h('h2', null, '进阶')),
-    setting('打开代理用哪种办法', '全局接管：所有程序都算，推荐。系统代理：只有浏览器这类听话的程序走，和别的 VPN 冲突时用',
-      seg([['tun', '全局接管'], ...(v.can_system_proxy || v.way === 'system' ? [['system', '系统代理']] : [])], v.way, (way) => set({ way })({ currentTarget: {} }), '接管办法')),
-    setting('代理模式', '全局模式下所有网站都走同一个出口，分流不起作用', seg(MODES, v.mode, (mode) => set({ mode })({ currentTarget: {} }), '代理模式')),
+    h('header', null, h('h2', null, '代理方式')),
+    setting('接管方式', 'TUN 全局：所有程序都算，推荐。系统代理：只有浏览器这类听话的程序走，和别的 VPN 冲突时用',
+      seg([['tun', 'TUN 全局'], ...(v.can_system_proxy || v.way === 'system' ? [['system', '系统代理']] : [])], v.way, (way) => set({ way })(), '接管方式')),
+    setting('代理模式', '全局模式下所有网站都走同一个出口，分流不起作用', seg(MODES, v.mode, (mode) => set({ mode })(), '代理模式')),
     setting('防 DNS 泄露', v.dns_guard === 'custom' ? 'config.yaml 里是自己改过的 DNS 写法，打开会换成套件的方案' : '域名都用境外 DNS 查。打开后校园网登录页这类内网网站会打不开',
       toggle(v.dns_guard === 'on', '防 DNS 泄露', async (on) => { await api('POST', '/api/switch', { dns_guard: on }); await redraw(true); })),
     v.other_proxy && h('p.small.warn', null, '系统代理现在指着别的地址：' + v.other_proxy));
 }
 
-const openGroups = new Set();
-function groupsCard(list, redraw) {
-  return h('section.card', null,
-    h('header', null, h('h2', null, '每个分组选哪个节点'), h('button', { onclick: act(async () => { const r = await api('POST', '/api/test', {}); toast(`测完了，${Object.keys(r.delays).length} 个能用`); await redraw(true); }) }, '全部测速')),
-    list.map((g) => h('details.group', { open: openGroups.has(g.name), ontoggle: (e) => { if (e.currentTarget.open) openGroups.add(g.name); else openGroups.delete(g.name); } },
-      h('summary', null, h('b', null, plain(g.name)), h('span.quiet', null, plain(g.now) + (g.type === 'auto' ? '（自动）' : '')), h('i.ico.chevron', { 'aria-hidden': 'true' })),
-      h('.nodes', null, g.members.map((m) => h('button', { type: 'button', disabled: g.type === 'auto', 'aria-pressed': String(m.name === g.now),
-        onclick: act(async () => { await api('POST', '/api/groups/select', { group: g.name, name: m.name }); await redraw(true); }) },
-      h('i.led' + tone(m.delay)), h('span', null, plain(m.name)), h('small' + tone(m.delay), null, ms(m.delay))))))));
-}
-
-function changesCard(list, redraw) {
+export function changesCard(list, redraw, title = '改动记录') {
   const last = list.find((c) => !c.undone);
   const when = (t) => new Date(t).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
   return h('section.card', null,
-    h('header', null, h('h2', null, '改过什么'), last && h('button', { onclick: act(async () => { const r = await api('POST', '/api/undo'); toast('已撤销：' + r.undone.what); await redraw(true); }) }, '撤销最近一次')),
+    h('header', null, h('h2', null, title), last && h('button', { type: 'button', onclick: act(async () => { const r = await api('POST', '/api/undo'); toast('已撤销：' + r.undone.what); await redraw(true); }) }, '撤销最近一次')),
     list.length ? h('ul.changes', null, list.slice(0, 12).map((c) => h('li', { class: c.undone ? 'undone' : '' }, h('time', null, when(c.at)), h('span', null, c.what), h('small', null, c.undone ? '已撤销' : c.by))))
       : h('p.quiet.small', null, '还没改过配置。以后网页、命令行和 Agent 的每次改动都记在这里，能一步步退回'));
 }
 
 export async function routes(page) {
-  let all = false;
-  const top = h('div'), rest = h('.sections');
-  const drawTop = async () => {
-    const r = await api('GET', '/api/routes' + (all ? '?all=1' : ''));
-    const more = h('button.plain', { onclick: act(async () => { all = !all; await drawTop(); }) }, all ? '只看用过的' : '显示全部服务');
-    refresh(top, [servicesCard(r, drawTop, { more })]);
+  const top = h('div'), svc = h('div'), rest = h('.sections');
+  const drawSvc = async () => {
+    const r = await api('GET', '/api/routes' + (view.all ? '?all=1' : ''));
+    refresh(svc, [servicesCard(r, drawSvc)]);
     return r;
   };
   const draw = async () => {
-    const [r, v, g, c] = await Promise.all([drawTop(), api('GET', '/api/switch'), api('GET', '/api/groups'), api('GET', '/api/changes')]);
-    refresh(rest, [sitesCard(r, draw), advanced(v, draw), groupsCard(g.groups, draw), changesCard(c.changes, draw)]);
+    const [r, c] = await Promise.all([drawSvc(), api('GET', '/api/changes')]);
+    refresh(rest, [sitesCard(r, draw), changesCard(c.changes, draw)]);
   };
-  page.replaceChildren(top, rest);
+  top.append(explainCard());
+  page.replaceChildren(top, svc, rest);
   await draw();
   // 正在选下拉框、打字的时候不重画
-  live(6000, async () => { if (!top.contains(document.activeElement)) await drawTop(); });
+  live(6000, async () => { if (!svc.contains(document.activeElement)) await drawSvc(); });
 }

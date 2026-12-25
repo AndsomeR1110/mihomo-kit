@@ -1,23 +1,25 @@
 import { h, signIn, stopLive } from './core.js';
 import { mountLook } from './theme.js';
 import { home } from './home.js';
+import { proxies } from './proxies.js';
+import { imports } from './imports.js';
 import { routes } from './switch.js';
 import { traffic } from './traffic.js';
-import { agent } from './agent.js';
 import { settings } from './settings.js';
 
-const PAGES = [['', '首页', home], ['routes', '分流', routes], ['traffic', '流量', traffic], ['agent', 'Agent', agent], ['settings', '设置', settings]];
+const PAGES = [['', '概览', home], ['proxies', '节点', proxies], ['import', '订阅', imports], ['routes', '分流', routes], ['traffic', '监控', traffic], ['settings', '设置', settings]];
 const page = document.getElementById('page');
 const nav = document.getElementById('nav');
 
 async function show() {
   stopLive();
-  const key = location.hash.replace(/^#\/?/, '').split('?')[0];
+  const raw = location.hash.replace(/^#\/?/, '').split('?')[0];
+  const key = raw === 'agent' ? 'settings' : raw;
   const [path, title, draw] = PAGES.find((p) => p[0] === key) || PAGES[0];
   document.title = title + ' · mihomo-kit';
   nav.replaceChildren(...PAGES.map(([p, t]) => h('a', { href: '#/' + p, 'aria-current': p === path && 'page' }, t)));
   page.replaceChildren(h('p.quiet', null, '正在读取…'));
-  try { await draw(page); } catch (e) {
+  try { await draw(page, { alias: raw }); } catch (e) {
     page.replaceChildren(h('section.card.stack', null, h('h2', null, e.code === 'unauthorized' ? '请重新打开这个页面' : '没读到'),
       h('p', null, e.code === 'unauthorized' ? '这个页面只认从本机打开的链接。Windows：双击套件里的 kit.cmd，或双击托盘图标；macOS：双击 macos/kit.command，或按住 ⌥ 点菜单栏图标。' : e.message),
       e.code !== 'unauthorized' && h('.row', null, h('button.primary', { onclick: show }, '再试一次'))));

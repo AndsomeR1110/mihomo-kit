@@ -1,9 +1,29 @@
-import { h, api, live, act, bytes, plain, refresh } from './core.js';
+import { h, api, live, act, bytes, plain, refresh, copyText, hashQuery } from './core.js';
 import { amount, bars, categoryBar, color, columns, hideTip, moments, percent, quotaCard, seg, tile } from './charts.js';
+import { cc } from './proxies.js';
+import { regionCode, logLine } from './parse.js';
 
+const TABS = [['usage', '流量分析'], ['connections', '实时连接'], ['logs', '实时日志']];
 const RANGES = [['today', '今天'], ['yesterday', '昨天'], ['7d', '近 7 天'], ['30d', '近 30 天'], ['month', '本月']];
 const VIAS = [['proxy', '走代理'], ['direct', '直连'], ['all', '全部']];
-const state = { range: 'today', via: 'proxy', table: false };
+const LOG_SOURCES = [['kernel', '内核日志'], ['helper', '助手日志']];
+const LOG_LINES = [['80', '80 行'], ['200', '200 行'], ['500', '500 行']];
+const LOG_LEVELS = [['', '全部'], ['INFO', 'INFO'], ['WARN', 'WARN'], ['ERROR', 'ERROR']];
+
+const state = {
+  tab: 'usage',
+  range: 'today',
+  via: 'proxy',
+  table: false,
+  connQuery: '',
+  connPaused: false,
+  logOf: 'kernel',
+  logLines: '80',
+  logGrep: '',
+  logLevel: '',
+  logAuto: true,
+};
+
 const dayName = (d) => { const [, m, x] = d.split('-').map(Number); return `${m} 月 ${x} 日`; };
 
 export function liveStrip(l) {
@@ -17,7 +37,14 @@ export function liveStrip(l) {
       : h('p.quiet', null, '代理没在运行，或刚启动还没量到'));
 }
 
-export async function traffic(page) {
+function usageTable(list) {
+  return h('.scroll', null, h('table', null,
+    h('thead', null, h('tr', null, ['去向', '分类', '主要网站'].map((t) => h('th', null, t)), ['占比', '下载', '上传', '合计'].map((t) => h('th.num', null, t)))),
+    h('tbody', null, list.map((i) => h('tr', null, h('td', null, i.label), h('td', null, i.category_label || ''), h('td', null, (i.sites || []).join('、')),
+      h('td.num', null, percent(i.share)), h('td.num', null, bytes(i.down)), h('td.num', null, bytes(i.up)), h('td.num', null, bytes(i.bytes)))))));
+}
+
+async function mountUsage(body, addTimer) {
   const quotaBox = h('.cols'), liveBox = h('div'), box = h('.sections');
   const pick = (k) => (v) => { state[k] = v; hideTip(); draw(); };
   const drawQuota = async (path = 'GET') => {
@@ -44,7 +71,7 @@ export async function traffic(page) {
     const other = state.via === 'proxy' ? `直连 ${bytes(r.direct)}，不耗套餐` : state.via === 'direct' ? `走代理 ${bytes(r.proxy)}` : `走代理 ${bytes(r.proxy)}，直连 ${bytes(r.direct)}`;
     refresh(box, [filters,
       h('section.card', null,
-        h('header', null, h('h2', null, '流量去向'), h('button.plain', { onclick: () => { state.table = !state.table; draw(); } }, state.table ? '看图' : '看表格')),
+        h('header', null, h('h2', null, '流量去向'), h('button.plain', { type: 'button', onclick: () => { state.table = !state.table; draw(); } }, state.table ? '看图' : '看表格')),
         h('p.total', null, h('small', null, word), h('b.figure', null, amount(r.bytes))),
         h('p.quiet.small', null, other, r.untracked > r.bytes * 0.02 && `；另有 ${bytes(r.untracked)} 是一闪而过的短连接，分不清去向`),
         categoryBar(r.categories),
@@ -58,16 +85,191 @@ export async function traffic(page) {
         h('section.card', null, h('header', null, h('h2', null, '哪个应用用的')), bars(r.apps, { neutral: true, tight: true, limit: 8 })),
         h('section.card', null, h('header', null, h('h2', null, '从哪里出去')), bars(r.exits.map((e) => ({ ...e, label: plain(e.label) })), { neutral: true, tight: true, limit: 8 })))]);
   };
-  page.replaceChildren(quotaBox, liveBox, box);
+  body.replaceChildren(quotaBox, liveBox, box);
   await Promise.all([drawQuota(), drawLive(), draw()]);
-  live(2000, drawLive);
-  live(15000, () => drawQuota());
-  live(20000, async () => { if (state.range === 'today' && !document.querySelector('.tip:not([hidden])')) await draw(); });
+  addTimer(live(2000, drawLive));
+  addTimer(live(15000, () => drawQuota()));
+  addTimer(live(20000, async () => { if (state.range === 'today' && !document.querySelector('.tip:not([hidden])')) await draw(); }));
 }
 
-function usageTable(list) {
-  return h('.scroll', null, h('table', null,
-    h('thead', null, h('tr', null, ['去向', '分类', '主要网站'].map((t) => h('th', null, t)), ['占比', '下载', '上传', '合计'].map((t) => h('th.num', null, t)))),
-    h('tbody', null, list.map((i) => h('tr', null, h('td', null, i.label), h('td', null, i.category_label || ''), h('td', null, (i.sites || []).join('、')),
-      h('td.num', null, percent(i.share)), h('td.num', null, bytes(i.down)), h('td.num', null, bytes(i.up)), h('td.num', null, bytes(i.bytes)))))));
+async function mountConnections(body, addTimer) {
+  let latest = { total: 0, connections: [] };
+  const stat = h('span.quiet.small');
+  const tableBox = h('div');
+
+  const search = h('input.search', {
+    type: 'search',
+    value: state.connQuery,
+    placeholder: '过滤域名、应用、服务或规则…',
+    autocomplete: 'off',
+    spellcheck: false,
+    'aria-label': '过滤实时连接',
+    oninput: (e) => { state.connQuery = e.currentTarget.value; renderTable(); },
+  });
+
+  const pauseBtn = h('button', { type: 'button', onclick: () => { state.connPaused = !state.connPaused; syncPause(); } });
+  const syncPause = () => {
+    pauseBtn.textContent = state.connPaused ? '继续刷新' : '暂停刷新';
+    pauseBtn.setAttribute('aria-pressed', String(state.connPaused));
+  };
+  syncPause();
+
+  const renderTable = () => {
+    const q = state.connQuery.trim().toLowerCase();
+    const list = (latest.connections || []).filter((c) => {
+      if (!q) return true;
+      return [c.host, c.service, c.app, c.rule, ...(c.chain || [])].some((v) => String(v || '').toLowerCase().includes(q));
+    });
+    stat.textContent = q ? `匹配 ${list.length} / ${latest.total} 条连接` : `共 ${latest.total} 条活跃连接` + (state.connPaused ? '（已暂停）' : ' · 每 2 秒更新');
+    refresh(tableBox, [
+      h('section.card', null,
+        list.length
+          ? h('.scroll', null, h('table.conn-table', null,
+            h('thead', null, h('tr', null,
+              h('th', null, '应用'),
+              h('th', null, '目标域名 / 服务'),
+              h('th', null, '命中规则'),
+              h('th', null, '路由链路'),
+              h('th.num', null, '下载'),
+              h('th.num', null, '上传'))),
+            h('tbody', null, list.map((c) => {
+              const chain = c.chain || [];
+              const end = chain[chain.length - 1] || '';
+              const code = regionCode(end);
+              return h('tr', null,
+                h('td', null, h('span.app-badge', null, c.app || '系统')),
+                h('td', null, h('.conn-host', null, h('b', { title: c.host }, c.host || '—'), c.service && h('small', null, c.service))),
+                h('td', null, h('span.pill.soft.rule-pill', { title: c.rule }, (c.rule || '—').replace(',', ' · '))),
+                h('td', null, h('.conn-chain', null, code && cc(code), h('span', { title: chain.join(' → ') }, chain.map(plain).join(' → ') || '—'))),
+                h('td.num', null, bytes(c.down)),
+                h('td.num', null, bytes(c.up)));
+            }))))
+          : h('p.quiet.small', null, q ? `没有包含「${state.connQuery}」的活跃连接` : '当前没有活跃连接')),
+    ]);
+  };
+
+  const load = async () => {
+    latest = await api('GET', '/api/connections');
+    renderTable();
+  };
+
+  const toolbar = h('section.card.toolbar', null,
+    h('.row.tool-main', null,
+      h('label.searchbox', null, h('i.ico.search', { 'aria-hidden': 'true' }), search),
+      pauseBtn,
+      h('button.plain', { type: 'button', onclick: act(load) }, '刷新')),
+    stat);
+
+  body.replaceChildren(toolbar, tableBox);
+  await load();
+  addTimer(live(2000, async () => { if (!state.connPaused) await load(); }));
+}
+
+async function mountLogs(body, addTimer) {
+  let latest = { file: '', lines: [] };
+  const srcWrap = h('.row');
+  const linesWrap = h('.row');
+  const lvlWrap = h('.row');
+  const stat = h('span.quiet.small');
+  const logBox = h('div');
+
+  const grepInput = h('input.search', {
+    type: 'search',
+    value: state.logGrep,
+    placeholder: '按关键词过滤日志（域名、节点、规则等）…',
+    autocomplete: 'off',
+    spellcheck: false,
+    'aria-label': '关键词过滤日志',
+    oninput: (e) => { state.logGrep = e.currentTarget.value; load(); },
+  });
+
+  const autoBtn = h('button', { type: 'button', onclick: () => { state.logAuto = !state.logAuto; syncAuto(); } });
+  const syncAuto = () => {
+    autoBtn.textContent = state.logAuto ? '自动刷新：开' : '自动刷新：关';
+    autoBtn.setAttribute('aria-pressed', String(state.logAuto));
+  };
+  syncAuto();
+
+  const renderLogs = () => {
+    const parsed = (latest.lines || []).map((raw) => ({ raw, ...logLine(raw) }));
+    const shown = state.logLevel ? parsed.filter((x) => x.level === state.logLevel) : parsed;
+    stat.textContent = `${latest.file || '日志'} · 显示 ${shown.length} / ${parsed.length} 行` + (state.logAuto ? ' · 自动刷新' : '');
+    refresh(logBox, [
+      h('section.card.log-card', null,
+        h('header', null,
+          h('h2', null, latest.file || (state.logOf === 'helper' ? '助手日志' : '内核日志')),
+          h('.row', null,
+            h('button', { type: 'button', onclick: act(() => copyText(shown.map((x) => x.raw).join('\n'), `已复制 ${shown.length} 行日志`)) },
+              h('i.ico.sheets', { 'aria-hidden': 'true' }), '复制日志'),
+            h('button.plain', { type: 'button', onclick: act(load) }, '刷新'))),
+        shown.length
+          ? h('.scroll.log-scroll', null,
+            h('ol.log-list', null, shown.map((x) => h('li', null,
+              x.time && h('span.log-time', null, x.time),
+              x.level && h('span.log-lv.lv-' + x.level.toLowerCase(), null, x.level),
+              h('span.log-msg', null, x.msg || x.raw)))))
+          : h('p.quiet.small', null, '没有符合条件的日志记录')),
+    ]);
+  };
+
+  const load = async () => {
+    const qs = new URLSearchParams({ of: state.logOf, lines: state.logLines });
+    if (state.logGrep.trim()) qs.set('grep', state.logGrep.trim());
+    latest = await api('GET', '/api/log?' + qs.toString());
+    renderLogs();
+  };
+
+  const drawSegs = () => {
+    srcWrap.replaceChildren(seg(LOG_SOURCES, state.logOf, (k) => { state.logOf = k; drawSegs(); load(); }, '日志来源'));
+    linesWrap.replaceChildren(seg(LOG_LINES, state.logLines, (k) => { state.logLines = k; drawSegs(); load(); }, '显示行数'));
+    lvlWrap.replaceChildren(seg(LOG_LEVELS, state.logLevel, (k) => { state.logLevel = k; drawSegs(); renderLogs(); }, '日志级别'));
+  };
+  drawSegs();
+
+  const toolbar = h('section.card.toolbar', null,
+    h('.row.tool-main', null,
+      h('label.searchbox', null, h('i.ico.search', { 'aria-hidden': 'true' }), grepInput),
+      autoBtn),
+    h('.row.spread.tool-sub', null,
+      h('.row', null, srcWrap, linesWrap),
+      lvlWrap),
+    stat);
+
+  body.replaceChildren(toolbar, logBox);
+  await load();
+  addTimer(live(2500, async () => { if (state.logAuto) await load(); }));
+}
+
+export async function traffic(page) {
+  const qTab = hashQuery().get('tab');
+  if (qTab && TABS.some((t) => t[0] === qTab)) state.tab = qTab;
+
+  let tabStops = [];
+  const clearTabTimers = () => {
+    for (const stop of tabStops) stop();
+    tabStops = [];
+  };
+  const addTimer = (stop) => { tabStops.push(stop); };
+
+  const tabBar = h('.row.spread.subtab-bar');
+  const body = h('.sections');
+  page.replaceChildren(tabBar, body);
+
+  const switchTab = async (next) => {
+    state.tab = next;
+    hideTip();
+    clearTabTimers();
+    drawBar();
+    body.replaceChildren(h('p.quiet', null, '正在读取…'));
+    if (next === 'connections') await mountConnections(body, addTimer);
+    else if (next === 'logs') await mountLogs(body, addTimer);
+    else await mountUsage(body, addTimer);
+  };
+
+  const drawBar = () => tabBar.replaceChildren(
+    seg(TABS, state.tab, switchTab, '监控视图'),
+    h('span.quiet.small', null, state.tab === 'usage' ? '按时间、分类、应用与出口洞察流量去向' : state.tab === 'connections' ? '实时查看当前活跃连接、命中规则与转发链路' : '实时查看内核与助手运行日志'));
+
+  drawBar();
+  await switchTab(state.tab);
 }

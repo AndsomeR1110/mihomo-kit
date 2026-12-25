@@ -1,6 +1,35 @@
 import { h, api, act, toast, notes, bytes } from './core.js';
 
-// 有新版时的卡片；没有就返回 null。done 在状态变了之后重画
+// 首页顶部的紧凑可展开更新胶囊条（不霸屏）
+export function updateBanner(u, done) {
+  if (!u) return null;
+  if (u.state === 'downloading' || u.state === 'applying') {
+    return h('section.update-strip.busy', null,
+      h('.update-strip-top', null,
+        h('span.pill.accent', null, '更新中'),
+        h('span.update-strip-msg', null, u.state === 'applying' ? `正在换上 ${u.latest}，本页将自动刷新` : `正在下载 ${u.latest}（${u.progress || 0}%）`),
+        h('span.quiet.small', null, '上网不受影响')),
+      h('progress', { max: 100, value: u.state === 'applying' ? 100 : u.progress || 0 }));
+  }
+  if (!u.available || !u.notify) return null;
+  const post = (path, body) => act(async (e) => { e.stopPropagation(); await api('POST', path, body); done(); });
+  const meta = [u.date, u.size && bytes(u.size)].filter(Boolean).join(' · ');
+  return h('details.update-strip', null,
+    h('summary', null,
+      h('span.pill.accent', null, '新版本 ' + u.latest),
+      h('span.update-strip-msg', null, `当前 ${u.current}` + (meta ? ` · ${meta}` : '')),
+      h('span.update-strip-hint.quiet.small', null, '查看说明'),
+      h('i.ico.chevron', { 'aria-hidden': 'true' })),
+    h('.update-strip-body', null,
+      u.notes && notes(u.notes),
+      u.error && h('p.bad.small', null, u.error),
+      h('.row', null,
+        h('button.primary', { type: 'button', onclick: post('/api/update/apply') }, '立即更新'),
+        h('button', { type: 'button', onclick: post('/api/update/snooze', {}) }, '三天后再说'),
+        h('button.plain', { type: 'button', onclick: post('/api/update/skip', { version: u.latest }) }, '跳过此版'))));
+}
+
+// 设置页的完整更新卡片；没有就返回 null。done 在状态变了之后重画
 export function updateCard(u, done) {
   if (!u) return null;
   if (u.state === 'downloading' || u.state === 'applying') {

@@ -4,13 +4,20 @@
   let seed = 7;
   const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   const S = {
-    chatgpt: ['ChatGPT / GPT', 'ai', ['chatgpt.com', 'oaiusercontent.com'], 'Chrome', '🇺🇸 美国 02'], claude: ['Claude', 'ai', ['claude.ai', 'anthropic.com'], 'Claude', '🇺🇸 美国 02'],
-    gemini: ['Gemini / Google AI', 'ai', ['gemini.google.com'], 'Chrome', '🇺🇸 美国 02'], cursor: ['Cursor', 'ai', ['cursor.sh'], 'Cursor', '🇺🇸 美国 02'],
-    youtube: ['YouTube', 'video', ['googlevideo.com', 'ytimg.com'], 'Chrome', '🇭🇰 香港 01'], netflix: ['Netflix', 'video', ['nflxvideo.net'], 'Edge', '🇸🇬 新加坡 01'],
-    google: ['Google', 'web', ['google.com', 'gstatic.com'], 'Chrome', '🇭🇰 香港 01'], github: ['GitHub', 'dev', ['github.com', 'githubusercontent.com'], 'Git', '🇭🇰 香港 01'],
-    x: ['X / Twitter', 'social', ['x.com', 'twimg.com'], 'Chrome', '🇯🇵 日本 01'], telegram: ['Telegram', 'social', ['t.me'], 'Telegram', '🇭🇰 香港 01'],
-    steam: ['Steam', 'game', ['steamcontent.com'], 'Steam', 'DIRECT'], bilibili: ['哔哩哔哩', 'video', ['bilivideo.com'], 'Edge', 'DIRECT'],
-    'cat:other': ['其他网站', 'other', ['reuters.com', 'zlibrary.example'], 'Chrome', '🇭🇰 香港 01'], microsoft: ['Microsoft / VS Code', 'web', ['microsoft.com'], 'VS Code', '🇭🇰 香港 01'],
+    chatgpt: ['ChatGPT / GPT', 'ai', ['chatgpt.com', 'oaiusercontent.com'], 'Chrome', '🇺🇸 美国 02'],
+    claude: ['Claude', 'ai', ['claude.ai', 'anthropic.com'], 'Claude', '🇺🇸 美国 02'],
+    gemini: ['Gemini / Google AI', 'ai', ['gemini.google.com'], 'Chrome', '🇺🇸 美国 02'],
+    cursor: ['Cursor', 'ai', ['cursor.sh', 'api2.cursor.sh'], 'Cursor', '🇺🇸 美国 02'],
+    youtube: ['YouTube', 'video', ['googlevideo.com', 'ytimg.com'], 'Chrome', '🇭🇰 香港 01'],
+    netflix: ['Netflix', 'video', ['nflxvideo.net'], 'Edge', '🇸🇬 新加坡 01'],
+    google: ['Google', 'web', ['google.com', 'gstatic.com'], 'Chrome', '🇭🇰 香港 01'],
+    github: ['GitHub', 'dev', ['github.com', 'githubusercontent.com'], 'Git', '🇭🇰 香港 01'],
+    x: ['X / Twitter', 'social', ['x.com', 'twimg.com'], 'Chrome', '🇯🇵 日本 01'],
+    telegram: ['Telegram', 'social', ['t.me'], 'Telegram', '🇭🇰 香港 01'],
+    steam: ['Steam', 'game', ['steamcontent.com'], 'Steam', 'DIRECT'],
+    bilibili: ['哔哩哔哩', 'video', ['bilivideo.com'], 'Edge', 'DIRECT'],
+    'cat:other': ['其他网站', 'other', ['reuters.com', 'zlibrary.example'], 'Chrome', '🇭🇰 香港 01'],
+    microsoft: ['Microsoft / VS Code', 'web', ['microsoft.com'], 'VS Code', '🇭🇰 香港 01'],
   };
   const W = { chatgpt: 90, claude: 160, gemini: 30, cursor: 60, youtube: 900, netflix: 260, google: 70, github: 120, x: 80, telegram: 45, steam: 700, bilibili: 500, 'cat:other': 60, microsoft: 25 };
   const BUSY = [0.5, 0.2, 0, 0, 0, 0, 0, 0.1, 0.4, 0.9, 1, 0.8, 0.5, 0.7, 1, 1, 0.9, 0.8, 0.6, 1, 1.6, 2, 1.8, 1.1];
@@ -24,7 +31,7 @@
     if (b) rows.push({ day: day(d), h: hr, k, up: Math.round(b * 0.06), down: b, node: S[k][4], app: S[k][3] });
   }
   const CAT = { ai: 'AI', video: '视频', web: '搜索与常用网站', social: '社交', dev: '开发', game: '游戏', update: '下载与更新', ip: 'IP 直连', other: '其他' };
-  const REG = [['HK', /香港/], ['US', /美国/], ['SG', /新加坡/], ['JP', /日本/]];
+  const REG = [['HK', /香港/], ['US', /美国/], ['SG', /新加坡/], ['JP', /日本/], ['TW', /台湾/]];
   const group = (list, key, extra) => {
     const m = new Map();
     for (const r of list) { const k = key(r), t = m.get(k) || { key: k, up: 0, down: 0, bytes: 0 }; t.up += r.up; t.down += r.down; t.bytes += r.up + r.down; m.set(k, t); }
@@ -50,65 +57,402 @@
     const [d] = span(q), list = rows.filter((r) => r.day === d).filter(via(q));
     return { day: d, hours: [...Array(24)].map((_, i) => 23 - i).map((h) => { const l = list.filter((r) => r.h === h); return { hour: h, bytes: l.reduce((a, r) => a + r.up + r.down, 0), items: group(l, (r) => r.k, svc) }; }).filter((m) => m.bytes) };
   }
+
   const GB = 1024 ** 3;
   const st = window.kitMock = {
     kernel: { running: true, version: 'v1.19.32', mode: 'rule', tun: true, mixed_port: 7897, chain: ['默认出口', '香港组', '🇭🇰 香港 01'], delay: 86 },
-    update: { current: '1.2.0', latest: '1.3.0', available: true, notify: true, date: '2026-12-22', size: 14e6, state: 'idle', supported: true, checked_at: new Date(), notes: '- 新增：首页可以直接点国家切换\n- 改进：流量看板按应用分开看\n- 修复：换网后偶尔要等半分钟才能上网' },
+    update: { current: '1.2.0', latest: '1.3.0', available: true, notify: true, date: '2026-12-22', size: 14e6, state: 'idle', supported: true, checked_at: new Date(), notes: '- 新增：节点网格专页、一键测速与订阅导入\n- 改进：首页内置代理模式、接管方式与策略组快捷选线\n- 修复：换网后偶尔要等半分钟才能上网' },
     settings: { update_check: true, autostart: true, usage_record: true, usage_sites: true, usage_days: 90, port: 9098 },
-    quota: { subscriptions: [{ id: 'nodes', title: '示例订阅', used: 37.6 * GB, total: 100 * GB, left: 62.4 * GB, expire: new Date(Date.now() + 9 * 864e5), estimated: true, at: new Date(Date.now() - 2e4), page: 'https://panel.example.com/', level: 'ok' }] },
+    quota: { subscriptions: [
+      { id: 'nodes', title: '星云专线 · 主订阅', used: 37.6 * GB, total: 100 * GB, left: 62.4 * GB, expire: new Date(Date.now() + 14 * 864e5), estimated: true, at: new Date(Date.now() - 2e4), page: 'https://panel.example.com/', level: 'ok' },
+      { id: 'backup', title: '自建落地节点池', used: 4.2 * GB, total: 50 * GB, left: 45.8 * GB, expire: new Date(Date.now() + 26 * 864e5), estimated: false, at: new Date(Date.now() - 8e5), level: 'ok' },
+    ] },
     routes: {},
   };
   st.usage = usage; st.day = day; st.S = S;
   const R = st.routes;
+
+  // ---- 策略组与节点 ----
+  const NODES = {
+    HK: ['🇭🇰 香港 01 · IEPL', '🇭🇰 香港 02 · BGP', '🇭🇰 香港 03 · 轻量', '🇭🇰 香港 04 · 备用'],
+    JP: ['🇯🇵 日本 01 · 东京', '🇯🇵 日本 02 · 大阪', '🇯🇵 日本 03 · IIJ'],
+    SG: ['🇸🇬 新加坡 01 · 狮城', '🇸🇬 新加坡 02 · 微软'],
+    US: ['🇺🇸 美国 01 · 圣何塞', '🇺🇸 美国 02 · 洛杉矶', '🇺🇸 美国 03 · 家宽'],
+    TW: ['🇹🇼 台湾 01 · 台北', '🇹🇼 台湾 02 · 彰化'],
+  };
+  const LABEL = { auto: '自动选最快', HK: '香港', TW: '台湾', JP: '日本', SG: '新加坡', US: '美国' };
+  const DELAY = {
+    '🇭🇰 香港 01 · IEPL': 48, '🇭🇰 香港 02 · BGP': 86, '🇭🇰 香港 03 · 轻量': 176, '🇭🇰 香港 04 · 备用': 512,
+    '🇯🇵 日本 01 · 东京': 71, '🇯🇵 日本 02 · 大阪': 94, '🇯🇵 日本 03 · IIJ': 138,
+    '🇸🇬 新加坡 01 · 狮城': 112, '🇸🇬 新加坡 02 · 微软': 224,
+    '🇺🇸 美国 01 · 圣何塞': 188, '🇺🇸 美国 02 · 洛杉矶': 164, '🇺🇸 美国 03 · 家宽': 486,
+    '🇹🇼 台湾 01 · 台北': 0, '🇹🇼 台湾 02 · 彰化': 0,
+    DIRECT: -1,
+  };
+  const ALL_NODES = Object.values(NODES).flat();
+  const groupDefs = [
+    { name: '默认出口', type: 'select', now: '香港组', members: ['香港组', '日本组', '新加坡组', '美国组', '自动选择', '台湾组', 'DIRECT'] },
+    { name: '香港组', type: 'select', now: '🇭🇰 香港 01 · IEPL', members: NODES.HK },
+    { name: '美国组', type: 'select', now: '🇺🇸 美国 02 · 洛杉矶', members: NODES.US },
+    { name: '日本组', type: 'auto', now: '🇯🇵 日本 01 · 东京', members: NODES.JP },
+    { name: '新加坡组', type: 'select', now: '🇸🇬 新加坡 01 · 狮城', members: NODES.SG },
+    { name: 'Claude', type: 'select', now: '美国组', members: ['美国组', '日本组', '新加坡组', '默认出口', ...NODES.US, ...NODES.JP] },
+    { name: '台湾组', type: 'select', now: '🇹🇼 台湾 01 · 台北', members: NODES.TW },
+  ];
+  const groupMap = () => Object.fromEntries(groupDefs.map((g) => [g.name, g]));
+  const isGroup = (n) => groupDefs.some((g) => g.name === n);
+  const resolveNode = (name, depth = 0) => {
+    if (depth > 6) return name;
+    const g = groupMap()[name];
+    return g ? resolveNode(g.now, depth + 1) : name;
+  };
+  const resolveChain = (start) => {
+    const chain = [start];
+    let cur = start;
+    for (let i = 0; i < 6; i++) {
+      const g = groupMap()[cur];
+      if (!g) break;
+      chain.push(g.now);
+      cur = g.now;
+    }
+    return chain;
+  };
+  const reg = (n) => Object.keys(NODES).find((k) => NODES[k].includes(n)) || (REG.find((x) => x[1].test(n)) || [''])[0];
+  const delayOf = (name) => {
+    const end = resolveNode(name);
+    return end in DELAY ? DELAY[end] : -1;
+  };
+
+  const sw = st.sw = {
+    on: true, way: 'tun', mode: 'rule', guard: 'off', to: 'HK',
+    custom: { claude: 'US' },
+    sites: [['example-school.edu', 'direct'], ['process:Telegram.exe', 'SG']],
+    changes: [
+      ['单独走 美国组', 'Claude', '网页'],
+      ['导入 1 条订阅链接，新增 14 个节点', '', '网页'],
+      ['加上国家 / 地区分组：日本、新加坡、台湾', '', 'Claude Code'],
+    ],
+  };
+  const toGroupName = (k) => k === 'auto' ? '自动选择' : (LABEL[k] ? LABEL[k] + '组' : k);
+  const best = (k) => {
+    if (k === 'auto') return '🇭🇰 香港 01 · IEPL';
+    const g = groupMap()[toGroupName(k)];
+    if (g) return resolveNode(g.name);
+    return (NODES[k] || [])[0] || '🇭🇰 香港 01 · IEPL';
+  };
+  const choices = () => ['auto', 'HK', 'JP', 'SG', 'US', 'TW'].map((k) => ({ key: k, label: LABEL[k], nodes: k === 'auto' ? ALL_NODES.length : NODES[k].length, delay: delayOf(best(k)), now: sw.to === k }));
+  const view = () => {
+    const chain = sw.to === 'auto' ? ['默认出口', '自动选择', best('auto')] : resolveChain('默认出口');
+    const end = chain[chain.length - 1];
+    return {
+      running: st.kernel.running, on: sw.on && sw.mode !== 'direct', way: sw.way, tun: sw.on && sw.way === 'tun',
+      system_proxy: sw.on && sw.way === 'system', can_system_proxy: true, mode: sw.mode, dns_guard: sw.guard, choices: choices(),
+      exit: { group: '默认出口', choice: sw.to, node: end, region: reg(end), delay: delayOf(end), chain },
+    };
+  };
+  const down = (b) => { if (b.to === 'TW' && !b.force) { const e = new Error('「台湾」的节点现在都连不上，没有切过去'); e.code = 'region_down'; throw e; } };
+
+  // ---- 脱敏示例 config.yaml ----
+  let configText = `mixed-port: 7897
+allow-lan: false
+mode: rule
+log-level: info
+external-controller: 127.0.0.1:9097
+secret: 〈已隐藏〉
+
+tun:
+  enable: true
+  stack: mixed
+  auto-route: true
+  auto-detect-interface: true
+  dns-hijack:
+    - any:53
+
+dns:
+  enable: true
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  default-nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+  nameserver:
+    - https://dns.alidns.com/dns-query
+    - https://doh.pub/dns-query
+
+proxy-providers:
+  nodes:
+    type: http
+    url: 〈已隐藏〉
+    interval: 3600
+    path: ./providers/nodes.yaml
+    health-check:
+      enable: true
+      url: https://www.gstatic.com/generate_204
+      interval: 300
+
+proxy-groups:
+  - name: 默认出口
+    type: select
+    proxies: [香港组, 日本组, 新加坡组, 美国组, 自动选择, 台湾组, DIRECT]
+  - name: 香港组
+    type: select
+    use: [nodes]
+    filter: "香港|HK"
+  - name: 美国组
+    type: select
+    use: [nodes]
+    filter: "美国|US"
+  - name: 日本组
+    type: url-test
+    use: [nodes]
+    filter: "日本|JP"
+    interval: 300
+  - name: Claude
+    type: select
+    proxies: [美国组, 日本组, 新加坡组, 默认出口]
+
+rules:
+  - DOMAIN-SUFFIX,example-school.edu,DIRECT
+  - PROCESS-NAME,Telegram.exe,新加坡组
+  - DOMAIN-SUFFIX,claude.ai,Claude
+  - DOMAIN-SUFFIX,anthropic.com,Claude
+  - RULE-SET,ai,美国组
+  - RULE-SET,cn,DIRECT
+  - MATCH,默认出口`;
+
+  function sliceSection(text, sec) {
+    if (!sec) return text;
+    const lines = text.split('\n');
+    const start = lines.findIndex((l) => l.startsWith(sec + ':'));
+    if (start < 0) throw Object.assign(new Error(`config.yaml 里没有顶层的 ${sec} 段`), { code: 'no_section' });
+    let end = lines.length;
+    for (let i = start + 1; i < lines.length; i++) {
+      if (/^[a-zA-Z0-9_-]+:/.test(lines[i])) { end = i; break; }
+    }
+    return lines.slice(start, end).join('\n').trimEnd();
+  }
+
+  // ---- 实时连接与日志 ----
+  let connTick = 0;
+  const CONNS = [
+    { host: 'rr4---sn-ogueln7z.googlevideo.com', service: 'YouTube', app: 'Chrome', chain: ['默认出口', '香港组', '🇭🇰 香港 01 · IEPL'], rule: 'RuleSet,youtube', up: 412000, down: 48200000 },
+    { host: 'claude.ai', service: 'Claude', app: 'Claude', chain: ['Claude', '美国组', '🇺🇸 美国 02 · 洛杉矶'], rule: 'DomainSuffix,claude.ai', up: 184000, down: 3420000 },
+    { host: 'api2.cursor.sh', service: 'Cursor', app: 'Cursor', chain: ['默认出口', '美国组', '🇺🇸 美国 02 · 洛杉矶'], rule: 'RuleSet,ai', up: 520000, down: 2150000 },
+    { host: 'github.com', service: 'GitHub', app: 'Git', chain: ['默认出口', '香港组', '🇭🇰 香港 01 · IEPL'], rule: 'RuleSet,dev', up: 680000, down: 9840000 },
+    { host: 'api.telegram.org', service: 'Telegram', app: 'Telegram', chain: ['新加坡组', '🇸🇬 新加坡 01 · 狮城'], rule: 'Process,Telegram.exe', up: 94000, down: 1290000 },
+    { host: 'chatgpt.com', service: 'ChatGPT / GPT', app: 'Chrome', chain: ['默认出口', '美国组', '🇺🇸 美国 02 · 洛杉矶'], rule: 'RuleSet,ai', up: 142000, down: 1860000 },
+    { host: 'ipv4-c018-sin001-ix.1.oca.nflxvideo.net', service: 'Netflix', app: 'Edge', chain: ['默认出口', '新加坡组', '🇸🇬 新加坡 01 · 狮城'], rule: 'RuleSet,netflix', up: 86000, down: 19400000 },
+    { host: 'x.com', service: 'X / Twitter', app: 'Chrome', chain: ['默认出口', '日本组', '🇯🇵 日本 01 · 东京'], rule: 'RuleSet,social', up: 62000, down: 780000 },
+    { host: 'steamcontent.com', service: 'Steam', app: 'Steam', chain: ['DIRECT'], rule: 'RuleSet,steam-cn', up: 210000, down: 64200000 },
+    { host: 'upos-sz-mirrorcos.bilivideo.com', service: '哔哩哔哩', app: 'Edge', chain: ['DIRECT'], rule: 'RuleSet,cn', up: 118000, down: 28900000 },
+  ];
+
+  const KERNEL_LOGS = [
+    'time="2026-12-25T17:58:02+08:00" level=info msg="Start initial configuration in progress"',
+    'time="2026-12-25T17:58:02+08:00" level=info msg="Geodata Loader mode: memconservative"',
+    'time="2026-12-25T17:58:03+08:00" level=info msg="Mixed(http+socks) proxy listening at: 127.0.0.1:7897"',
+    'time="2026-12-25T17:58:03+08:00" level=info msg="RESTful API listening at: 127.0.0.1:9097"',
+    'time="2026-12-25T17:58:03+08:00" level=info msg="Tun adapter listening at: Meta(198.18.0.1)"',
+    'time="2026-12-25T17:58:04+08:00" level=info msg="Initial configuration complete, total time: 1420ms"',
+    'time="2026-12-25T17:58:11+08:00" level=info msg="[TCP] 198.18.0.1:53120 --> claude.ai:443 match DomainSuffix(claude.ai) using Claude[🇺🇸 美国 02 · 洛杉矶]"',
+    'time="2026-12-25T17:58:14+08:00" level=info msg="[TCP] 198.18.0.1:53128 --> api2.cursor.sh:443 match RuleSet(ai) using 美国组[🇺🇸 美国 02 · 洛杉矶]"',
+    'time="2026-12-25T17:58:18+08:00" level=debug msg="[DNS] fake-ip lookup claude.ai -> 198.18.0.42"',
+    'time="2026-12-25T17:58:22+08:00" level=info msg="[TCP] 198.18.0.1:53144 --> github.com:443 match RuleSet(dev) using 默认出口[🇭🇰 香港 01 · IEPL]"',
+    'time="2026-12-25T17:58:29+08:00" level=warning msg="[HealthCheck] 🇹🇼 台湾 01 · 台北 timeout after 5000ms (context deadline exceeded)"',
+    'time="2026-12-25T17:58:31+08:00" level=warning msg="[HealthCheck] 🇹🇼 台湾 02 · 彰化 dial tcp i/o timeout"',
+    'time="2026-12-25T17:58:35+08:00" level=info msg="[TCP] 198.18.0.1:53162 --> rr4---sn-ogueln7z.googlevideo.com:443 match RuleSet(youtube) using 香港组[🇭🇰 香港 01 · IEPL]"',
+    'time="2026-12-25T17:58:42+08:00" level=info msg="[UDP] 198.18.0.1:61004 --> api.telegram.org:443 match Process(Telegram.exe) using 新加坡组[🇸🇬 新加坡 01 · 狮城]"',
+    'time="2026-12-25T17:58:49+08:00" level=info msg="[TCP] 198.18.0.1:53190 --> steamcontent.com:443 match RuleSet(steam-cn) using DIRECT"',
+    'time="2026-12-25T17:58:55+08:00" level=debug msg="[URLTest] 日本组 selected 🇯🇵 日本 01 · 东京 (71ms)"',
+    'time="2026-12-25T17:59:04+08:00" level=error msg="[TCP] dial 🇭🇰 香港 04 · 备用 failed: remote reset by peer, fallback retry succeeded"',
+    'time="2026-12-25T17:59:12+08:00" level=info msg="[TCP] 198.18.0.1:53214 --> chatgpt.com:443 match RuleSet(ai) using 美国组[🇺🇸 美国 02 · 洛杉矶]"',
+    'time="2026-12-25T17:59:19+08:00" level=info msg="[TCP] 198.18.0.1:53226 --> upos-sz-mirrorcos.bilivideo.com:443 match RuleSet(cn) using DIRECT"',
+    'time="2026-12-25T17:59:28+08:00" level=info msg="[Provider] nodes refreshed: 14 proxies active, 2 timed out"',
+  ];
+
+  const HELPER_LOGS = [
+    '2026-12-25 17:58:01 [INFO] kit helper v1.2.0 listening on http://127.0.0.1:9098',
+    '2026-12-25 17:58:03 [INFO] connected to mihomo kernel v1.19.32 (TUN mode)',
+    '2026-12-25 17:58:05 [INFO] usage collector attached to /connections stream',
+    '2026-12-25 17:58:12 [INFO] quota sync ok: 星云专线 · 主订阅 (62.4 GB left, 14 days)',
+    '2026-12-25 17:58:40 [INFO] route change recorded by 网页: Claude 单独走 美国组',
+    '2026-12-25 17:59:02 [WARNING] update check found v1.3.0 (notify enabled)',
+    '2026-12-25 17:59:15 [INFO] latency test completed: 12/14 nodes reachable',
+    '2026-12-25 17:59:24 [INFO] config snapshot saved to data/applied.yaml',
+  ];
+
+  // ---- 路由注册 ----
   R['GET /api/health'] = () => ({ app: 'mihomo-kit', version: st.update.current });
-  R['GET /api/status'] = () => ({ version: st.update.current, kernel: st.kernel, update: st.update });
+  R['GET /api/status'] = () => ({ version: st.update.current, kernel: { ...st.kernel, mode: sw.mode, tun: sw.way === 'tun', chain: view().exit.chain, delay: view().exit.delay }, update: st.update });
   R['GET /api/update'] = R['POST /api/update/check'] = () => st.update;
   R['POST /api/update/apply'] = () => { const u = st.update; u.state = 'downloading'; u.progress = 0; const t = setInterval(() => { u.progress += 9; if (u.progress >= 100) { clearInterval(t); u.state = 'applying'; setTimeout(() => { Object.assign(u, { state: 'idle', available: false, notify: false, last: { ok: true, from: '1.2.0', to: '1.3.0', at: new Date() } }); }, 2500); } }, 300); return u; };
   R['POST /api/update/skip'] = (q, b) => { st.update.skipped = !!b.version; st.update.notify = !b.version; return st.update; };
   R['POST /api/update/snooze'] = () => { st.update.notify = false; return st.update; };
   R['GET /api/settings'] = () => st.settings;
   R['PATCH /api/settings'] = (q, b) => Object.assign(st.settings, b);
-  R['GET /api/quota'] = R['POST /api/quota/refresh'] = () => st.quota;
+  R['GET /api/quota'] = R['POST /api/quota/refresh'] = () => { st.quota.subscriptions.forEach((s) => { s.at = new Date(); }); return st.quota; };
   R['GET /api/usage'] = usage;
   R['GET /api/usage/timeline'] = timeline;
   R['DELETE /api/usage'] = () => { rows.length = 0; return { ok: true }; };
-  R['GET /api/live'] = () => ({ running: st.kernel.running, connections: 48, up: Math.round(8e4 + 9e4 * Math.random()), down: Math.round(2.1e6 + 1.5e6 * Math.random()), items: [['youtube', 2.4e6], ['claude', 9.1e4], ['github', 3.3e4]].map(([k, n]) => ({ key: k, label: S[k][0], category: S[k][1], app: S[k][3], node: S[k][4], up: n * 0.03, down: n * (0.7 + 0.6 * Math.random()) })) });
-  // ---- 切换 ----
-  const NODES = { HK: ['🇭🇰 香港 01', '🇭🇰 香港 02', '🇭🇰 香港 03'], JP: ['🇯🇵 日本 01', '🇯🇵 日本 02'], SG: ['🇸🇬 新加坡 01'], US: ['🇺🇸 美国 01', '🇺🇸 美国 02'], TW: ['🇹🇼 台湾 01'] };
-  const LABEL = { auto: '自动选最快', HK: '香港', TW: '台湾', JP: '日本', SG: '新加坡', US: '美国' };
-  const DELAY = { '🇭🇰 香港 01': 86, '🇭🇰 香港 02': 92, '🇭🇰 香港 03': 140, '🇯🇵 日本 01': 71, '🇯🇵 日本 02': 78, '🇸🇬 新加坡 01': 118, '🇺🇸 美国 01': 188, '🇺🇸 美国 02': 164, '🇹🇼 台湾 01': 0 };
-  const sw = st.sw = { on: true, way: 'tun', mode: 'rule', guard: 'off', to: 'HK', custom: { claude: 'US' }, sites: [['example-school.edu', 'direct'], ['process:Telegram.exe', 'SG']], changes: [['单独走 美国组', 'Claude', '网页'], ['加上国家 / 地区分组：日本、新加坡、台湾', '', 'Claude Code']] };
-  const best = (k) => k === 'auto' ? '🇯🇵 日本 01' : (NODES[k] || [])[k === 'US' ? 1 : 0];
-  const reg = (n) => Object.keys(NODES).find((k) => NODES[k].includes(n)) || '';
-  const choices = () => ['auto', 'HK', 'TW', 'JP', 'SG', 'US'].map((k) => ({ key: k, label: LABEL[k], nodes: k === 'auto' ? 9 : NODES[k].length, delay: DELAY[best(k)], now: sw.to === k }));
-  const view = () => ({ running: st.kernel.running, on: sw.on && sw.mode !== 'direct', way: sw.way, tun: sw.on, system_proxy: false, can_system_proxy: true, mode: sw.mode, dns_guard: sw.guard, choices: choices(),
-    exit: { group: '默认出口', choice: sw.to, node: best(sw.to), region: reg(best(sw.to)), delay: DELAY[best(sw.to)], chain: ['默认出口', sw.to === 'auto' ? '自动选择' : LABEL[sw.to] + '组', best(sw.to)] } });
-  const down = (b) => { if (b.to === 'TW' && !b.force) { const e = new Error('「台湾」的节点现在都连不上，没有切过去'); e.code = 'region_down'; throw e; } };
+  R['GET /api/live'] = () => ({
+    running: st.kernel.running && sw.on,
+    connections: 44 + Math.round(8 * Math.random()),
+    up: Math.round(9e4 + 1.1e5 * Math.random()),
+    down: Math.round(2.1e6 + 1.8e6 * Math.random()),
+    items: [['youtube', 2.4e6], ['claude', 1.4e5], ['github', 8.5e4], ['cursor', 6.2e4]].map(([k, n]) => ({
+      key: k, label: S[k][0], category: S[k][1], app: S[k][3], node: S[k][4], up: n * 0.04, down: n * (0.7 + 0.6 * Math.random()),
+    })),
+  });
+
   R['GET /api/switch'] = view;
-  R['POST /api/switch'] = (q, b) => { if ('on' in b) { sw.on = b.on; if (b.on && sw.mode === 'direct') sw.mode = 'rule'; } if (b.way) sw.way = b.way; if (b.mode) sw.mode = b.mode; if ('dns_guard' in b) sw.guard = b.dns_guard ? 'on' : 'off'; return view(); };
-  R['POST /api/exit'] = (q, b) => { down(b); sw.to = b.to; return view(); };
+  R['POST /api/switch'] = (q, b) => {
+    if ('on' in b) { sw.on = b.on; if (b.on && sw.mode === 'direct') sw.mode = 'rule'; }
+    if (b.way) sw.way = b.way;
+    if (b.mode) sw.mode = b.mode;
+    if ('dns_guard' in b) sw.guard = b.dns_guard ? 'on' : 'off';
+    return view();
+  };
+  R['POST /api/exit'] = (q, b) => {
+    down(b);
+    sw.to = b.to;
+    const def = groupMap()['默认出口'];
+    const target = toGroupName(b.to);
+    if (def && def.members.includes(target)) def.now = target;
+    return view();
+  };
+
   const resolve = (to) => to === 'direct' ? ['direct', 'DIRECT'] : to === 'block' ? ['block', 'REJECT'] : to === 'exit' ? ['exit', best(sw.to)] : [to, best(to)];
-  const routesView = (q) => { const list = Object.keys(S).filter((k) => !k.startsWith('cat:') && (q.get('all') || !['netflix', 'microsoft'].includes(k)));
-    return { mode: sw.mode, exit: '默认出口', choices: choices(), services: list.map((k) => { const byRule = S[k][1] === 'ai' ? 'US' : S[k][4] === 'DIRECT' ? 'direct' : 'exit'; const [to, node] = resolve(sw.custom[k] || byRule);
-      return { key: k, label: S[k][0], category: S[k][1], category_label: CAT[S[k][1]], to, group: '', node, region: reg(node), delay: DELAY[node] ?? -1, custom: !!sw.custom[k], rule: 'RuleSet,ai', bytes: 0 }; }),
-      sites: sw.sites.map(([match, t]) => { const [to, node] = resolve(t); return { match, target: LABEL[t] ? LABEL[t] + '组' : t, to, node, region: reg(node) }; }) }; };
+  const routesView = (q) => {
+    const list = Object.keys(S).filter((k) => !k.startsWith('cat:') && (q.get('all') || !['netflix', 'microsoft'].includes(k)));
+    return {
+      mode: sw.mode, exit: '默认出口', choices: choices(),
+      services: list.map((k) => {
+        const byRule = S[k][1] === 'ai' ? 'US' : S[k][4] === 'DIRECT' ? 'direct' : 'exit';
+        const [to, node] = resolve(sw.custom[k] || byRule);
+        return { key: k, label: S[k][0], category: S[k][1], category_label: CAT[S[k][1]], to, group: '', node, region: reg(node), delay: delayOf(node), custom: !!sw.custom[k], rule: 'RuleSet,' + S[k][1], bytes: 0 };
+      }),
+      sites: sw.sites.map(([match, t]) => { const [to, node] = resolve(t); return { match, target: LABEL[t] ? LABEL[t] + '组' : t, to, node, region: reg(node) }; }),
+    };
+  };
   R['GET /api/routes'] = routesView;
   const note = (what) => sw.changes.unshift([what, '', '网页']);
   R['PUT /api/routes/service'] = (q, b) => { down(b); if (b.to) sw.custom[b.service] = b.to; else delete sw.custom[b.service]; note(S[b.service][0].split(' / ')[0] + (b.to ? ' 单独走 ' + (LABEL[b.to] || b.to) : ' 恢复跟着规则走')); return routesView(q); };
   R['PUT /api/routes/site'] = (q, b) => { down(b); if (!b.match) throw new Error('写成网址（example.com）、IP 段（1.2.3.0/24）或程序名（chrome.exe）'); sw.sites = sw.sites.filter((x) => x[0] !== b.match); if (b.to) sw.sites.unshift([b.match, b.to]); note(b.match + (b.to ? ' 走 ' + (LABEL[b.to] || b.to) : ' 不再单独指定')); return routesView(q); };
-  R['GET /api/explain'] = (q) => ({ host: q.get('host') || 'example.com', service: '其他网站', rule: 'Match', chain: view().exit.chain, region: 'HK', delay: 86, unsure: false });
-  R['GET /api/groups'] = () => ({ groups: [['默认出口', 'select', ['香港组', '美国组', '日本组', '全部节点', '自动选择', 'DIRECT']], ['香港组', 'select', NODES.HK], ['美国组', 'select', NODES.US], ['日本组', 'auto', NODES.JP], ['Claude', 'select', ['默认出口', '美国组', ...Object.values(NODES).flat()]]].map(([name, type, m]) => ({ name, type, now: m[0], members: m.map((n) => ({ name: n, region: reg(n), delay: DELAY[n] ?? 86, group: !DELAY[n] })) })) });
-  R['POST /api/groups/select'] = () => R['GET /api/groups']();
-  R['POST /api/test'] = () => ({ tested: '全部节点', delays: DELAY });
+  R['GET /api/explain'] = (q) => {
+    const host = (q.get('host') || 'claude.ai').trim();
+    if (/claude|anthropic/i.test(host)) return { host, service: 'Claude', rule: 'DomainSuffix,claude.ai', chain: resolveChain('Claude'), region: 'US', delay: delayOf('Claude'), unsure: false };
+    if (/github/i.test(host)) return { host, service: 'GitHub', rule: 'RuleSet,dev', chain: resolveChain('默认出口'), region: reg(resolveNode('默认出口')), delay: delayOf('默认出口'), unsure: false };
+    if (/bilibili|baidu|qq\.com/i.test(host)) return { host, service: '哔哩哔哩', rule: 'RuleSet,cn', chain: ['DIRECT'], region: '', delay: -1, unsure: false };
+    return { host, service: '其他网站', rule: 'Match', chain: view().exit.chain, region: view().exit.region, delay: view().exit.delay, unsure: false };
+  };
+
+  const groupsResponse = () => ({
+    groups: groupDefs.map((g) => ({
+      name: g.name, type: g.type, now: g.now,
+      members: g.members.map((m) => ({ name: m, region: reg(m), delay: delayOf(m), group: isGroup(m) })),
+    })),
+  });
+  R['GET /api/groups'] = groupsResponse;
+  R['POST /api/groups/select'] = (q, b) => {
+    const g = groupMap()[b.group];
+    if (!g) throw Object.assign(new Error(`没有「${b.group}」这个分组`), { code: 'no_group' });
+    if (g.type === 'auto') throw Object.assign(new Error(`「${b.group}」是自动分组，不能手动选`), { code: 'auto_group' });
+    if (!g.members.includes(b.name)) throw Object.assign(new Error(`「${b.group}」里没有「${b.name}」`), { code: 'no_member' });
+    g.now = b.name;
+    if (b.group === '默认出口') {
+      const hit = Object.entries(LABEL).find(([, v]) => b.name === v + '组' || (b.name === '自动选择' && v === '自动选最快'));
+      if (hit) sw.to = hit[0];
+    }
+    return groupsResponse();
+  };
+  R['POST /api/test'] = (q, b = {}) => {
+    const jitter = (n) => {
+      const cur = DELAY[n];
+      if (cur == null || cur < 0) return -1;
+      if (cur === 0) return 0;
+      const next = Math.max(24, cur + Math.round((Math.random() - 0.5) * 18));
+      DELAY[n] = next;
+      return next;
+    };
+    const delays = {};
+    if (b.node) {
+      const target = resolveNode(b.node);
+      const d = jitter(target);
+      if (d > 0) delays[b.node] = d;
+      return { tested: b.node, delays };
+    }
+    const targets = b.group && groupMap()[b.group] ? groupMap()[b.group].members.map((m) => resolveNode(m)) : ALL_NODES;
+    for (const n of new Set(targets)) {
+      const d = jitter(n);
+      if (d > 0) delays[n] = d;
+    }
+    return { tested: b.group || '全部节点', delays };
+  };
+
+  R['POST /api/import'] = (q, b = {}) => {
+    const text = String(b.text || '').trim();
+    if (!text) throw Object.assign(new Error('请粘贴订阅链接、分享链接或 Clash 节点配置'), { code: 'no_text' });
+    const subs = (text.match(/https?:\/\/\S+/gi) || []).length;
+    const links = (text.match(/(?:vless|vmess|trojan|ss|ssr|hysteria2|hy2|tuic|anytls|socks5):\/\/\S+/gi) || []).length;
+    const yaml = /^\s*proxies:\s*$/m.test(text) || /^\s*-\s*name:\s*/m.test(text);
+    const report = [];
+    if (subs) report.push(`已拉取 ${subs} 条订阅链接（${b.replace ? '替换主订阅' : '追加模式'}）`);
+    if (links) report.push(`已解析 ${links} 条节点分享链接并合并至节点池`);
+    if (yaml) report.push('已校验并合并 Clash YAML 节点片段');
+    if (!report.length) report.push('已按 Base64 / 通用节点文本解析并写入配置');
+    report.push('内核热加载成功，策略组与测速数据已就绪');
+    note('导入订阅 / 节点（' + (b.replace ? '替换' : '追加') + '）');
+    return { ok: true, report };
+  };
+
+  R['GET /api/connections'] = (q) => {
+    connTick++;
+    const want = (q.get('host') || '').trim().toLowerCase();
+    const list = CONNS.map((c, i) => ({
+      ...c,
+      up: c.up + connTick * (1200 + i * 310),
+      down: c.down + connTick * (28000 + i * 4200),
+    })).filter((c) => !want || c.host.toLowerCase().includes(want) || c.service.toLowerCase().includes(want) || c.app.toLowerCase().includes(want));
+    return { total: list.length, connections: list };
+  };
+
+  R['GET /api/log'] = (q) => {
+    const of = q.get('of') === 'helper' ? 'helper' : 'kernel';
+    const limit = Math.max(1, Math.min(1000, Number(q.get('lines')) || 80));
+    const grep = (q.get('grep') || '').trim().toLowerCase();
+    const src = of === 'helper' ? HELPER_LOGS : KERNEL_LOGS;
+    const lines = src.filter((l) => !grep || l.toLowerCase().includes(grep)).slice(-limit);
+    return { file: of === 'helper' ? 'helper.log' : 'mihomo.out.log', lines };
+  };
+
+  R['GET /api/config'] = (q) => ({ text: sliceSection(configText, q.get('section') || '') });
+  R['POST /api/config'] = (q, b = {}) => {
+    const old = String(b.old || '').replace(/\r\n/g, '\n');
+    const repl = String(b.new || '').replace(/\r\n/g, '\n');
+    const what = String(b.what || '').trim();
+    if (!old.trim()) throw Object.assign(new Error('old 写要换掉的原文，要和 config.yaml 里一字不差'), { code: 'no_old' });
+    if ((old + repl).includes('〈已隐藏〉')) throw Object.assign(new Error('「〈已隐藏〉」是盖掉的密钥，不能拿来替换'), { code: 'hidden' });
+    if (!what) throw Object.assign(new Error('请填写一句改动说明'), { code: 'no_what' });
+    const hits = configText.split(old).length - 1;
+    if (hits === 0) throw Object.assign(new Error('config.yaml 里没有这段原文'), { code: 'not_found' });
+    if (hits > 1) throw Object.assign(new Error(`这段原文出现了 ${hits} 次，请多带几行上下文`), { code: 'not_unique' });
+    if (b.dry_run) return { ok: true, changed: false };
+    configText = configText.replace(old, repl);
+    note(what);
+    return { ok: true, changed: true };
+  };
+
   R['GET /api/changes'] = () => ({ changes: sw.changes.map(([w, s, by], i) => ({ id: String(i), at: new Date(Date.now() - i * 37 * 6e4), by, what: s ? s + ' ' + w : w })) });
   R['POST /api/undo'] = () => { const c = sw.changes.shift(); if (!c) throw new Error('没有可以撤销的改动'); return { undone: { what: c[0] } }; };
   R['GET /api/agent'] = () => ({ cli: 'C:\\mihomo\\bin\\kit.exe', root: 'C:\\mihomo', api: 'http://127.0.0.1:9098', token_file: 'C:\\mihomo\\data\\token', guide: 'C:\\mihomo\\AGENTS.md', windows: true });
   R['POST /api/token/reset'] = () => ({ token: 'demo' });
   R['GET /api/panel'] = () => ({ url: 'about:blank' });
+
   window.fetch = async (url, o = {}) => {
     const u = new URL(url, 'http://x'), f = R[(o.method || 'GET') + ' ' + u.pathname];
     let status = 200, body;
-    try { body = f ? f(u.searchParams, o.body ? JSON.parse(o.body) : undefined) : (status = 404, { error: { code: 'not_found', message: '预览里没有这个功能' } }); } catch (e) { status = 400; body = { error: { code: e.code || 'demo', message: e.message } }; }
+    try { body = f ? f(u.searchParams, o.body ? JSON.parse(o.body) : undefined) : (status = 404, { error: { code: 'not_found', message: '预览里没有这个功能' } }); }
+    catch (e) { status = 400; body = { error: { code: e.code || 'demo', message: e.message } }; }
     const text = JSON.stringify(body);
     return { ok: status < 300, status, json: async () => JSON.parse(text) };
   };

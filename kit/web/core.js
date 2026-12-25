@@ -13,11 +13,25 @@ export function h(tag, props, ...kids) {
   add(el, kids);
   return el;
 }
+export function svg(tag, props, ...kids) {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    el.setAttribute(k, v === true ? '' : String(v));
+  }
+  add(el, kids);
+  return el;
+}
 function add(el, kids) {
   for (const k of kids) {
     if (Array.isArray(k)) add(el, k);
     else if (k != null && k !== false) el.append(k);
   }
+}
+
+export function hashQuery() {
+  const i = location.hash.indexOf('?');
+  return new URLSearchParams(i >= 0 ? location.hash.slice(i + 1) : '');
 }
 
 const KEY = 'mihomo-kit/token';
@@ -56,12 +70,15 @@ export function toast(text) {
   document.getElementById('toast').append(el);
   setTimeout(() => el.remove(), 5000);
 }
+export async function copyText(text, okMsg = '已复制') {
+  try { await navigator.clipboard.writeText(text); toast(okMsg); } catch { toast('浏览器不让复制，请手动选中'); }
+}
 // 按钮动作：做的时候按钮变灰，失败弹出原因
 export function act(fn) {
   return async (e) => {
-    const b = e.currentTarget;
-    b.disabled = true;
-    try { await fn(e); } catch (err) { toast(err.message); } finally { b.disabled = false; }
+    const b = e?.currentTarget;
+    if (b) b.disabled = true;
+    try { await fn(e); } catch (err) { toast(err.message); } finally { if (b) b.disabled = false; }
   };
 }
 // 拨开关：失败拨回去
@@ -73,24 +90,25 @@ export function toggle(checked, label, fn, props) {
   } });
 }
 
-// 页面在看着的时候才轮询；换页时停
-let stopLast = () => {};
+// 页面在看着的时候才轮询；换页时停，也支持子签单独停
+const timers = new Set();
 export function live(ms, fn) {
-  const prev = stopLast;
   let on = true, timer;
   const run = async () => {
     if (!on) return;
     if (!document.hidden) await fn().catch(() => {});
-    timer = setTimeout(run, ms);
+    if (on) timer = setTimeout(run, ms);
   };
   timer = setTimeout(run, ms);
-  stopLast = () => { prev(); on = false; clearTimeout(timer); };
+  const stop = () => { on = false; clearTimeout(timer); timers.delete(stop); };
+  timers.add(stop);
+  return stop;
 }
-export function stopLive() { stopLast(); stopLast = () => {}; }
+export function stopLive() { for (const stop of [...timers]) stop(); }
 
 // 定时重画用：内容没变的卡片原样留着，变了的只换里面，悬停、焦点和呼吸灯不会每隔几秒断一下。
 // cards 的外框上只能有类名，别的属性和监听写在里面的元素上
-const shown = (el) => el.outerHTML + [...el.querySelectorAll('select, input')].map((x) => x.type === 'checkbox' ? x.checked : x.value).join(); // 选了哪项、开着没有，outerHTML 里看不出来
+const shown = (el) => el.outerHTML + [...el.querySelectorAll('select, input, textarea')].map((x) => x.type === 'checkbox' ? x.checked : x.value).join();
 export function refresh(box, cards) {
   const next = cards.filter(Boolean);
   next.forEach((el, i) => {
@@ -107,8 +125,9 @@ export const plain = (name) => ({ DIRECT: '直连', REJECT: '拒绝', GLOBAL: '�
 export function bytes(n) {
   const u = ['B', 'KB', 'MB', 'GB', 'TB'];
   let i = 0;
-  while (n >= 1000 && i < 4) { n /= 1024; i++; }
-  return (i === 0 ? Math.round(n) : n < 10 ? n.toFixed(2) : n < 100 ? n.toFixed(1) : Math.round(n)) + ' ' + u[i];
+  let v = Number(n) || 0;
+  while (v >= 1000 && i < 4) { v /= 1024; i++; }
+  return (i === 0 ? Math.round(v) : v < 10 ? v.toFixed(2) : v < 100 ? v.toFixed(1) : Math.round(v)) + ' ' + u[i];
 }
 // 更新说明里的一点点 Markdown：列表、加粗、代码
 export function notes(md) {
