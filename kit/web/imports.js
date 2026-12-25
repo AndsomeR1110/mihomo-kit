@@ -1,7 +1,14 @@
-import { h, api, act, toast, copyText, refresh, currentRoute, isRoute, bytes, providerDate, providerUpdateResult, ApiError } from './core.js';
-import { meter, seg } from './charts.js';
+import { h, api, act, toast, copyText, refresh, hashQuery, currentRoute, isRoute, bytes, providerDate, providerUpdateResult, ApiError } from './core.js';
+import { amount, meter, seg } from './charts.js';
 import { changesCard } from './switch.js';
 import { detectImport, PROTOCOLS, SS_CIPHERS, proxyYaml } from './parse.js';
+import { writes, exclusive, onExternalWrite } from './ops.js';
+
+const SUB_TABS = [
+  ['subs', '订阅源'],
+  ['add', '导入'],
+  ['config', '配置与历史'],
+];
 
 const SECTIONS = [
   ['', '全部配置'],
@@ -137,7 +144,7 @@ function replaceModeHint(isWindows, replaceOn) {
   }
   return replaceOn
     ? '提示：仅 Windows 下单条订阅链接且无混合节点时替换主订阅；macOS 端始终按额外订阅追加'
-    : '追加模式会保留已有主订阅；仅 Windows 下单条订阅链接且无混合节点时替换主订阅，macOS 端始终按额外订阅追加';
+    : '追加模式会保留已有主订阅；仅 Windows 下单条订阅链接且无混合节点时可替换主订阅，macOS 端始终按额外订阅追加';
 }
 
 function pasteImportCard(onImported, alive) {
@@ -668,9 +675,7 @@ function configSectionCard(onApplied, alive) {
   return { card, loadConfig };
 }
 
-let pendingSubscriptionWrite;
-
-function subscriptionManager(alive, refreshConfig) {
+function subscriptionManager(alive, refreshConfig, goAdd) {
   let data = null;
   let stale = false;
   let readSeq = 0;
@@ -706,23 +711,19 @@ function subscriptionManager(alive, refreshConfig) {
   };
 
   const mutate = async (label, fn, configChanged = false) => {
-    if (busy || pendingSubscriptionWrite || !alive()) return;
+    if (busy || writes.subscription || !alive()) return;
     busy = true;
     mutatingCount++;
     mutGen++;
     readSeq++;
     sync();
     report(label + '中…', 'quiet');
-    let release;
-    pendingSubscriptionWrite = new Promise((resolve) => { release = resolve; });
     try {
-      await fn();
+      await exclusive('subscription', fn);
     } catch (e) {
       if (alive()) report(label + '失败：' + (e?.message || '请稍后重试'), 'bad');
     } finally {
       mutatingCount--;
-      pendingSubscriptionWrite = null;
-      release();
       try {
         if (alive()) await (configChanged ? refreshConfig() : load());
       } finally {
@@ -740,7 +741,7 @@ function subscriptionManager(alive, refreshConfig) {
     }
   });
   const remove = (name) => {
-    if (!name.trim() || busy || stale || pendingSubscriptionWrite || !alive()) return;
+    if (!name.trim() || busy || stale || writes.subscription || !alive()) return;
     if (!confirm(`删除订阅「${name}」？将先检验配置，删除后可随时点撤销恢复。`)) return;
     return mutate('删除订阅', async () => {
       const r = await api('DELETE', '/api/subscriptions?name=' + encodeURIComponent(name));
@@ -775,10 +776,10 @@ function subscriptionManager(alive, refreshConfig) {
     const edit = { name: s.name, fields, save, cancel, expanded: true };
     const form = h('form.provider-edit.stack', { 'aria-label': '编辑订阅', onsubmit: (e) => {
       e.preventDefault();
-      if (!alive() || busy || stale || pendingSubscriptionWrite || editor !== edit || !data.subscriptions.some((s) => s.name === edit.name)) return;
+      if (!alive() || busy || stale || writes.subscription || editor !== edit || !data.subscriptions.some((s) => s.name === edit.name)) return;
       warning.hidden = true;
       const snap = values();
-      const [name, amount, units, url] = snap;
+      const [name, amountVal, units, url] = snap;
       const body = { name: edit.name };
       try {
         if (name !== edit.name) {
@@ -788,9 +789,9 @@ function subscriptionManager(alive, refreshConfig) {
           if (data.subscriptions.some((item) => item.name === name)) throw new Error('已有同名订阅，请换一个名称');
           body.new_name = name;
         }
-        if (amount !== edit.savedInterval || units !== edit.savedUnit) {
-          const seconds = Number(amount) * (units === 'minutes' ? 60 : 1);
-          if (!/^\d+(?:\.\d+)?$/.test(amount) || !Number.isInteger(seconds) || seconds < 300 || seconds > 604800) {
+        if (amountVal !== edit.savedInterval || units !== edit.savedUnit) {
+          const seconds = Number(amountVal) * (units === 'minutes' ? 60 : 1);
+          if (!/^\d+(?:\.\d+)?$/.test(amountVal) || !Number.isInteger(seconds) || seconds < 300 || seconds > 604800) {
             throw new Error('更新间隔须为 300 到 604800 秒（5 分钟到 7 天），并能换算为整数秒');
           }
           body.interval = seconds;
@@ -815,7 +816,7 @@ function subscriptionManager(alive, refreshConfig) {
           if (values().every((value, i) => value === snap[i])) editor = null;
           else {
             edit.name = r.name;
-            edit.savedInterval = amount;
+            edit.savedInterval = amountVal;
             edit.savedUnit = units;
             if (urlField.value === url) urlField.value = '';
           }
@@ -840,29 +841,38 @@ function subscriptionManager(alive, refreshConfig) {
     const hasQuota = s.level !== 'unknown' || s.total > 0 || s.used > 0;
     const title = s.title || s.name;
     const nameOK = typeof s.name === 'string' && s.name.trim() !== '';
+    const expDate = s.expire && new Date(s.expire);
+    const expDays = expDate && Number.isFinite(expDate.getTime()) ? Math.ceil((expDate - Date.now()) / 864e5) : null;
+    const daysTone = expDays != null ? (expDays <= 0 ? 'bad' : expDays <= 3 ? 'warn' : '') : '';
     return h('article.provider-item.stack', null,
       h('.row.spread.provider-head', null,
         h('h3.provider-truncate', { title }, title),
         h('.row', null, h('span.pill.soft', null, s.vehicle_type || s.type || '未知类型'), h('span.pill.accent', null, `${s.count ?? 0} 个节点`))),
-      h('.provider-source.small', null,
+      h('.provider-meta.small', null,
         h('span.provider-truncate', { title: s.name }, '标识 ' + s.name),
-        s.url_host && h('span.provider-truncate', { title: s.url_host }, s.url_host)),
-      h('p.quiet.small', null, '最近更新 ', providerDate(s.updated_at)),
+        s.url_host && h('span.provider-truncate', { title: s.url_host }, s.url_host),
+        h('span.provider-truncate', null, '最近更新 ' + providerDate(s.updated_at))),
       h('.provider-usage.stack', null,
+        (s.total > 0 || hasQuota) && h('.sub-hero-row', null,
+          h('.sub-hero-main', null,
+            h('span.quiet.small', null, s.total > 0 ? '剩余流量' : '已用流量'),
+            h('b.sub-hero-fig' + (tone ? '.' + tone : ''), null, amount(s.total > 0 ? s.left : s.used))),
+          expDays != null && h('span.pill.' + (daysTone === 'bad' ? 'warn-pill bad' : daysTone === 'warn' ? 'warn-pill' : 'soft'), null,
+            expDays <= 0 ? '已到期' : `还剩 ${expDays} 天`)),
+        s.total > 0 && meter(s.used / s.total, tone),
         h('.provider-facts', null,
           s.total > 0 ? [
             definition('已用', bytes(s.used)), definition('剩余', bytes(s.left)), definition('总量', bytes(s.total)),
           ] : hasQuota && definition('已用流量', bytes(s.used)),
           definition('到期', providerDate(s.expire))),
-        s.total > 0 && meter(s.used / s.total, tone),
         s.estimated && h('p.quiet.small', null, '含本机流量估算'),
         s.error ? h('p.warn.small', null, '余量查询失败：' + s.error)
           : !hasQuota && h('p.quiet.small', null, '该订阅未提供流量数据')),
       h('.row.spread.provider-footer', null,
         h('.row.provider-actions', null,
           action('更新', () => nameOK && data.kernel_running && update(s.name), () => stale || !nameOK || !data.kernel_running),
-          action(expanded ? '收起编辑' : '编辑', () => showEditor(s), () => !nameOK || !!editor && !editing, 'mini', { 'aria-expanded': String(expanded) }),
-          action('删除', () => remove(s.name), () => stale || !nameOK, 'mini.danger-soft')),
+          action(expanded ? '收起编辑' : '编辑', () => showEditor(s), () => !nameOK || !!editor && !editing, 'mini.plain', { 'aria-expanded': String(expanded) }),
+          action('删除', () => remove(s.name), () => stale || !nameOK, 'mini.plain.danger-soft')),
         /^https:\/\//i.test(s.page || '') && h('a.small', { href: s.page, target: '_blank', rel: 'noopener noreferrer' }, '成员页')),
       expanded && editor.form);
   };
@@ -871,17 +881,20 @@ function subscriptionManager(alive, refreshConfig) {
     controls = [];
     const subs = data?.subscriptions || [];
     top.replaceChildren(
-      action('全部更新', () => update(), () => stale || !data?.kernel_running || !subs.some((s) => /^http$/i.test(s.vehicle_type || s.type)), 'mini.primary'),
+      action('全部更新', () => update(), () => stale || !data?.kernel_running || !subs.some((s) => /^http$/i.test(s.vehicle_type || s.type)), 'mini'),
       action('刷新余量', () => mutate('刷新余量', async () => {
         const q = await api('POST', '/api/quota/refresh');
         if (!alive()) return;
         if (!Array.isArray(q.subscriptions)) throw new ApiError('bad_response', '余量返回状态不明确');
         report('已刷新订阅余量');
-      }), () => !data));
+      }), () => !data, 'mini.plain'),
+      h('button.mini.primary', { type: 'button', onclick: () => goAdd?.() }, h('i.ico.plus', { 'aria-hidden': 'true' }), '添加订阅'));
     if (data) {
       status.textContent = `共 ${subs.length} 个订阅源` + (data.kernel_running ? '' : ' · 内核未运行，可查看配置与缓存余量');
       list.replaceChildren(...subs.map(subscriptionCard),
-        ...(!subs.length ? [h('p.quiet.small', null, '还没有订阅源。可在上方导入订阅链接。')] : []),
+        ...(!subs.length ? [h('.empty-sub.stack', null,
+          h('p.quiet.small', null, '还没有订阅源。导入订阅链接或节点后，这里会自动展示余量与更新状态。'),
+          h('.row', null, h('button.primary', { type: 'button', onclick: () => goAdd?.() }, h('i.ico.plus', { 'aria-hidden': 'true' }), '前往导入')))] : []),
         ...(editor && !subs.some((s) => s.name === editor.name)
           ? [h('div.provider-item.stack', null, h('p.warn.small', null, '列表中找不到此订阅，已保留编辑内容。'), editor.form)] : []));
     }
@@ -892,7 +905,7 @@ function subscriptionManager(alive, refreshConfig) {
     if (!alive()) return true;
     const seq = ++readSeq;
     const startMutGen = mutGen;
-    if (pendingSubscriptionWrite) await pendingSubscriptionWrite;
+    if (writes.subscription) await writes.subscription;
     const isCurrent = () => alive() && seq === readSeq && startMutGen === mutGen && mutatingCount === 0;
     if (!isCurrent()) return true;
     try {
@@ -914,6 +927,10 @@ function subscriptionManager(alive, refreshConfig) {
       return false;
     }
   }
+
+  onExternalWrite(alive, (slot) => {
+    if (slot === 'subscription' && mutatingCount === 0) load();
+  });
 
   draw();
   return { card, load };
@@ -937,9 +954,18 @@ function validSubscriptionUrl(raw) {
 export async function imports(page, opts = {}) {
   const rt = opts.rt ?? currentRoute();
   const alive = () => isRoute(rt);
+  const reqTab = hashQuery().get('tab');
+  let activeTab = SUB_TABS.some(([k]) => k === reqTab) ? reqTab : 'subs';
+
+  const tabBar = h('.row.spread.subtab-bar');
   const changesWrap = h('div');
   let changesSeq = 0;
-  const subscriptions = subscriptionManager(alive, () => refreshAll(false));
+
+  let switchTab;
+  const subscriptions = subscriptionManager(alive, () => refreshAll(false), () => {
+    switchTab('add');
+    document.getElementById('importText')?.focus?.();
+  });
 
   const loadChanges = async () => {
     const seq = ++changesSeq;
@@ -968,14 +994,33 @@ export async function imports(page, opts = {}) {
   };
 
   const pasteCtrl = pasteImportCard(() => refreshAll(true), alive);
+  const manualCard = manualNodeCard(() => refreshAll(true), alive);
   cfgCtrl = configSectionCard(() => refreshAll(true), alive);
+
+  // 三个子签容器始终挂载 DOM，仅切换 hidden，保证 #importText 与草稿/校验态不丢失
+  const subsPane = h('.sections', { 'data-subpane': 'subs' }, subscriptions.card);
+  const addPane = h('.sections', { 'data-subpane': 'add' }, pasteCtrl.card, manualCard);
+  const configPane = h('.sections', { 'data-subpane': 'config' }, cfgCtrl.card, changesWrap);
+
+  const hintFor = (k) => (k === 'subs'
+    ? '查看剩余流量、更新节点或管理订阅配置'
+    : k === 'add'
+      ? '粘贴订阅链接、分享链接或手动添加单节点'
+      : '查看脱敏 config.yaml、安全片段替换与改动撤销');
+
+  switchTab = (next) => {
+    activeTab = SUB_TABS.some(([k]) => k === next) ? next : 'subs';
+    subsPane.hidden = activeTab !== 'subs';
+    addPane.hidden = activeTab !== 'add';
+    configPane.hidden = activeTab !== 'config';
+    tabBar.replaceChildren(
+      seg(SUB_TABS, activeTab, switchTab, '订阅视图'),
+      h('span.quiet.small', null, hintFor(activeTab)));
+  };
+
   if (!alive()) return;
-  page.replaceChildren(
-    pasteCtrl.card,
-    manualNodeCard(() => refreshAll(true), alive),
-    subscriptions.card,
-    cfgCtrl.card,
-    changesWrap);
+  page.replaceChildren(tabBar, subsPane, addPane, configPane);
+  switchTab(activeTab);
 
   const loadPlatform = async () => {
     try {

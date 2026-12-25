@@ -283,16 +283,16 @@ rules:
   // ---- 实时连接与日志 ----
   let connTick = 0;
   let connections = [
-    { host: 'rr4---sn-ogueln7z.googlevideo.com', service: 'YouTube', app: 'Chrome', chain: ['默认出口', '香港组', '🇭🇰 香港 01 · IEPL'], rule: 'RuleSet,youtube', up: 412000, down: 48200000 },
-    { host: 'claude.ai', service: 'Claude', app: 'Claude', chain: ['Claude', '美国组', '🇺🇸 美国 02 · 洛杉矶'], rule: 'DomainSuffix,claude.ai', up: 184000, down: 3420000 },
-    { host: 'api2.cursor.sh', service: 'Cursor', app: 'Cursor', chain: ['默认出口', '美国组', '🇺🇸 美国 02 · 洛杉矶'], rule: 'RuleSet,ai', up: 520000, down: 2150000 },
-    { host: 'github.com', service: 'GitHub', app: 'Git', chain: ['默认出口', '香港组', '🇭🇰 香港 01 · IEPL'], rule: 'RuleSet,dev', up: 680000, down: 9840000 },
-    { host: 'api.telegram.org', service: 'Telegram', app: 'Telegram', chain: ['新加坡组', '🇸🇬 新加坡 01 · 狮城'], rule: 'Process,Telegram.exe', up: 94000, down: 1290000 },
-    { host: 'chatgpt.com', service: 'ChatGPT / GPT', app: 'Chrome', chain: ['默认出口', '美国组', '🇺🇸 美国 02 · 洛杉矶'], rule: 'RuleSet,ai', up: 142000, down: 1860000 },
-    { host: 'ipv4-c018-sin001-ix.1.oca.nflxvideo.net', service: 'Netflix', app: 'Edge', chain: ['默认出口', '新加坡组', '🇸🇬 新加坡 01 · 狮城'], rule: 'RuleSet,netflix', up: 86000, down: 19400000 },
-    { host: 'x.com', service: 'X / Twitter', app: 'Chrome', chain: ['默认出口', '日本组', '🇯🇵 日本 01 · 东京'], rule: 'RuleSet,social', up: 62000, down: 780000 },
-    { host: 'steamcontent.com', service: 'Steam', app: 'Steam', chain: ['DIRECT'], rule: 'RuleSet,steam-cn', up: 210000, down: 64200000 },
-    { host: 'upos-sz-mirrorcos.bilivideo.com', service: '哔哩哔哩', app: 'Edge', chain: ['DIRECT'], rule: 'RuleSet,cn', up: 118000, down: 28900000 },
+    { host: 'rr4---sn-ogueln7z.googlevideo.com', service: 'YouTube', category: 'video', app: 'Chrome', chain: ['默认出口', '香港组', '🇭🇰 香港 01 · IEPL'], rule: 'RuleSet,youtube', up: 412000, down: 48200000 },
+    { host: 'claude.ai', service: 'Claude', category: 'ai', app: 'Claude', chain: ['Claude', '美国组', '🇺🇸 美国 02 · 洛杉矶'], rule: 'DomainSuffix,claude.ai', up: 184000, down: 3420000 },
+    { host: 'api2.cursor.sh', service: 'Cursor', category: 'ai', app: 'Cursor', chain: ['默认出口', '美国组', '🇺🇸 美国 02 · 洛杉矶'], rule: 'RuleSet,ai', up: 520000, down: 2150000 },
+    { host: 'github.com', service: 'GitHub', category: 'dev', app: 'Git', chain: ['默认出口', '香港组', '🇭🇰 香港 01 · IEPL'], rule: 'RuleSet,dev', up: 680000, down: 9840000 },
+    { host: 'api.telegram.org', service: 'Telegram', category: 'social', app: 'Telegram', chain: ['新加坡组', '🇸🇬 新加坡 01 · 狮城'], rule: 'Process,Telegram.exe', up: 94000, down: 1290000 },
+    { host: 'chatgpt.com', service: 'ChatGPT / GPT', category: 'ai', app: 'Chrome', chain: ['默认出口', '美国组', '🇺🇸 美国 02 · 洛杉矶'], rule: 'RuleSet,ai', up: 142000, down: 1860000 },
+    { host: 'ipv4-c018-sin001-ix.1.oca.nflxvideo.net', service: 'Netflix', category: 'video', app: 'Edge', chain: ['默认出口', '新加坡组', '🇸🇬 新加坡 01 · 狮城'], rule: 'RuleSet,netflix', up: 86000, down: 19400000 },
+    { host: 'x.com', service: 'X / Twitter', category: 'social', app: 'Chrome', chain: ['默认出口', '日本组', '🇯🇵 日本 01 · 东京'], rule: 'RuleSet,social', up: 62000, down: 780000 },
+    { host: 'steamcontent.com', service: 'Steam', category: 'game', app: 'Steam', chain: ['DIRECT'], rule: 'RuleSet,steam-cn', up: 210000, down: 64200000 },
+    { host: 'upos-sz-mirrorcos.bilivideo.com', service: '哔哩哔哩', category: 'video', app: 'Edge', chain: ['DIRECT'], rule: 'RuleSet,cn', up: 118000, down: 28900000 },
   ].map((connection, i) => ({ id: 'demo/连接+' + (i + 1), ...connection }));
 
   const KERNEL_LOGS = [

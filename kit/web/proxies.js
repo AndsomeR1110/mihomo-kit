@@ -1,10 +1,14 @@
 import { h, api, act, toast, live, plain, refresh, currentRoute, isRoute } from './core.js';
 import { seg } from './charts.js';
-import { tone, msText, regionCode, nodeTags } from './parse.js';
+import { tone, msText, signalBars, regionCode, nodeTags } from './parse.js';
+import { onExternalWrite } from './ops.js';
 
 // 节点页和首页共用的小零件
 export const cc = (code) => h('i.cc' + (code ? '' : '.none'), { 'aria-hidden': 'true' }, code || '··');
-export const latency = (d) => h('span.lat.' + tone(d), null, h('i.led', { 'aria-hidden': 'true' }), msText(d));
+export const latency = (d) => h('span.lat.' + tone(d), null,
+  h('i.led.sig', { 'data-bars': String(signalBars(d)), 'aria-hidden': 'true' }),
+  msText(d));
+
 export function groupKind(g) {
   if (g.type === 'select') return '手动选择';
   if (/故障|fallback/i.test(g.name)) return '故障转移';
@@ -57,7 +61,7 @@ function nodeCard(g, m, mutate) {
   h('span.nm', null, h('b', null, plain(m.name)), tags.length ? h('small', null, tags.map((t) => h('em', null, t))) : h('small', null, code ? '节点' : '出口')),
   h('span.tail', null, on && h('i.ico.check', { 'aria-hidden': 'true' }), latency(m.delay)));
   const canPing = m.name !== 'DIRECT' && m.name !== 'REJECT';
-  const ping = canPing && h('button.ping', {
+  const ping = canPing && h('button.ping.node-ping', {
     type: 'button', 'aria-label': '测速 ' + plain(m.name), title: m.group ? '测这个分组' : '单独测这个',
     onclick: act(async (e) => {
       e.stopPropagation();
@@ -88,14 +92,19 @@ function visible(g) {
 function groupCard(g, list, mutate, onToggle) {
   const shut = state.shut.has(g.name);
   const ok = g.members.filter((m) => m.delay > 0).length;
+  const total = g.members.length;
+  const ratio = total > 0 ? Math.round((ok / total) * 100) : 0;
+  const availTone = ok === 0 ? 'bad' : ok < total ? 'warn' : 'good';
   const now = g.members.find((m) => m.name === g.now);
   return h('section.card.pgroup', null,
-    h('.pg-head', null,
+    h('.pg-head.pg-sticky', null,
       h('button.pg-toggle', { type: 'button', 'aria-expanded': String(!shut), onclick: () => { if (state.shut.has(g.name)) state.shut.delete(g.name); else state.shut.add(g.name); onToggle(); } },
         h('i.ico.chevron', { 'aria-hidden': 'true' }), h('b', null, plain(g.name)), h('span.kind' + (g.type === 'select' ? '' : '.auto'), null, groupKind(g))),
       h('.pg-meta', null,
         h('span.now-pill', { title: g.now }, cc(regionCode(g.now, now?.region)), h('span', null, plain(g.now)), now && latency(now.delay)),
-        h('small.count', null, `可用 ${ok}/${g.members.length}`),
+        h('span.avail-meter', { title: `可用 ${ok}/${total}`, 'aria-label': `可用 ${ok}/${total}` },
+          h('span.avail-track', null, h('i.' + availTone, { style: { width: ratio + '%' } })),
+          h('small.count', null, `${ok}/${total}`)),
         h('button.mini', {
           type: 'button',
           onclick: act(() => mutate(async () => {
@@ -178,12 +187,14 @@ export async function proxies(page, opts = {}) {
       }, h('i.ico.bolt', { 'aria-hidden': 'true' }), '全部测速')),
     h('.row.spread.tool-sub', null, segs,
       h('.row', null,
-        h('a.btn', { href: '#/import' }, h('i.ico.plus', { 'aria-hidden': 'true' }), '导入订阅'),
-        h('button', { type: 'button', onclick: act(openPanel) }, '进阶面板 zashboard'))),
+        h('a.btn', { href: '#/import?tab=add' }, h('i.ico.plus', { 'aria-hidden': 'true' }), '导入订阅'))),
     stat);
   if (!alive()) return;
   page.replaceChildren(bar, box);
   await load();
   if (!alive()) return;
+  onExternalWrite(alive, (slot) => {
+    if (slot === 'kernel' || slot === 'subscription') mutate(async () => {});
+  });
   live(10000, async () => { if (!box.contains(document.activeElement)) await load(); }, rt);
 }

@@ -1,7 +1,8 @@
-import { h, api, live, act, toast, bytes, plain, refresh, copyText, hashQuery, currentRoute, isRoute, nextSub, isSub, ApiError } from './core.js';
+import { h, api, live, act, toast, bytes, plain, refresh, copyText, hashQuery, currentRoute, isRoute, nextSub, isSub } from './core.js';
 import { amount, bars, categoryBar, color, columns, hideTip, moments, percent, quotaCard, seg, tile } from './charts.js';
-import { cc } from './proxies.js';
-import { regionCode, logLine } from './parse.js';
+import { logLine, splitRule, ruleLabel } from './parse.js';
+import { routePill } from './route.js';
+import { writes, closeConnection, closeAllConnections, onExternalWrite } from './ops.js';
 
 const TABS = [['usage', '流量分析'], ['connections', '实时连接'], ['logs', '实时日志']];
 const RANGES = [['today', '今天'], ['yesterday', '昨天'], ['7d', '近 7 天'], ['30d', '近 30 天'], ['month', '本月']];
@@ -126,19 +127,19 @@ async function mountUsage(body, ctx) {
   live(20000, async () => { if (state.range === 'today' && !document.querySelector('.tip:not([hidden])')) await draw(); }, scope);
 }
 
-const ongoingConnectionWrites = new Set();
+const totalBytes = (c) => (Number(c?.up) || 0) + (Number(c?.down) || 0);
 
 async function mountConnections(body, ctx) {
   let latest = { total: 0, connections: [], queried: '' };
   let connError = null;
   let readSeq = 0;
-  // 断开连接属于变更：进行中暂停读取，旧的读取结果按代次作废，全部结束后再权威刷新一次
   let mutatingCount = 0;
   let mutGen = 0;
   let closingAll = false;
+  let hovering = false;
   const closing = new Set();
+  const rows = new Map();
   const stat = h('span.quiet.small');
-  const tableBox = h('div');
 
   const search = h('input.search', {
     type: 'search',
@@ -155,10 +156,168 @@ async function mountConnections(body, ctx) {
     ? 'id:' + connId(c)
     : [c?.host || '', c?.app || '', c?.service || '', c?.rule || '', (c?.chain || []).join('>')].join('\x1f'));
 
+  // 持久连接表骨架（只建一次，按 connKey 复用 <tr>）
+  const tbody = h('tbody');
+  const tableEl = h('table.conn-table', { 'aria-label': '实时连接' },
+    h('thead', null, h('tr', null,
+      h('th', null, '目标'),
+      h('th', null, '命中规则'),
+      h('th', null, '去向'),
+      h('th.num', null, '流量'),
+      h('th.act', null, '操作'))),
+    tbody);
+  const tableCard = h('section.card.conn-card', { hidden: true }, h('.scroll.conn-scroll', null, tableEl));
+  const emptyCard = h('section.card', { hidden: true });
+  const errorWrap = h('div', { hidden: true });
+  const viewWrap = h('div', null, tableCard, emptyCard, errorWrap);
+
+  tbody.addEventListener('pointerenter', () => { hovering = true; });
+  tbody.addEventListener('pointerleave', () => {
+    if (!hovering) return;
+    hovering = false;
+    if (!connError && latest.connections?.length) paintRows(latest.connections);
+  });
+
+  const createRow = () => {
+    let cur = null;
+    let routeSig = '';
+    let ruleSig = '';
+    let isGone = false;
+
+    const badge = h('i.app-badge', { 'aria-hidden': 'true' });
+    const hostEl = h('b');
+    const subEl = h('small');
+    const tdTarget = h('td.conn-target', null,
+      h('.conn-id', null, badge, h('.conn-host', null, hostEl, subEl)));
+
+    const ruleKindEl = h('span.rule-kind');
+    const ruleValEl = h('span.rule-val');
+    const rulePillEl = h('span.rule-pill', null, ruleKindEl, ruleValEl);
+    const tdRule = h('td.conn-rule', { 'data-label': '命中规则' }, rulePillEl);
+
+    const tdRoute = h('td.conn-route', { 'data-label': '去向' });
+
+    const downEl = h('span.conn-down');
+    const upEl = h('span.conn-up');
+    const barFill = h('i');
+    const tdFlow = h('td.num.conn-flow', { 'data-label': '流量' },
+      h('.flow-nums', null, downEl, upEl),
+      h('.flow-bar', { 'aria-hidden': 'true' }, barFill));
+
+    const cutText = h('span', null, '断开');
+    const cutBtn = h('button.mini.danger-soft.conn-cut', {
+      type: 'button',
+      onclick: () => { if (cur && !isGone) closeOne(cur); },
+    }, h('i.ico.close', { 'aria-hidden': 'true' }), cutText);
+    const tdAct = h('td.act', null, cutBtn);
+
+    const tr = h('tr', null, tdTarget, tdRule, tdRoute, tdFlow, tdAct);
+
+    const syncButton = () => {
+      const id = connId(cur);
+      const busy = id !== '' && closing.has(id);
+      cutBtn.disabled = isGone || !id || busy || closingAll;
+      cutBtn.className = 'mini danger-soft conn-cut' + (busy ? ' is-busy' : '');
+      cutBtn.setAttribute('aria-label', `断开 ${cur?.host || '这条连接'}`);
+      cutBtn.setAttribute('title', id ? `断开 ${cur?.host || '这条连接'}` : '缺少连接 ID，无法单独断开');
+      cutText.textContent = busy ? '断开中' : '断开';
+    };
+
+    return {
+      tr,
+      paint(c, peak) {
+        cur = c;
+        isGone = false;
+        tr.className = '';
+        const cat = c.category || 'other';
+        const initial = [...(c.service || c.app || c.host || '?')][0] || '?';
+        badge.textContent = initial.toUpperCase();
+        badge.style.setProperty('--cat', color(cat));
+        badge.setAttribute('title', c.app || c.service || '系统');
+
+        hostEl.textContent = c.host || '—';
+        hostEl.setAttribute('title', c.host || '');
+        const subText = [c.app || '系统', c.service && c.service !== c.app ? c.service : ''].filter(Boolean).join(' · ');
+        subEl.textContent = subText;
+        subEl.setAttribute('title', subText);
+
+        const rawRule = c.rule || '';
+        if (rawRule !== ruleSig) {
+          ruleSig = rawRule;
+          const [rtype, rval] = splitRule(rawRule);
+          rulePillEl.setAttribute('title', rawRule || '—');
+          ruleKindEl.textContent = rtype ? ruleLabel(rtype) : '—';
+          ruleValEl.textContent = rval;
+          ruleValEl.hidden = !rval;
+        }
+
+        const chain = c.chain || [];
+        const nextRouteSig = chain.join('\x1f');
+        if (nextRouteSig !== routeSig) {
+          routeSig = nextRouteSig;
+          tdRoute.replaceChildren(routePill(chain));
+        }
+
+        downEl.textContent = '↓ ' + bytes(c.down);
+        upEl.textContent = '↑ ' + bytes(c.up);
+        const pct = Math.max(4, Math.min(100, Math.round(Math.sqrt(totalBytes(c) / Math.max(1, peak)) * 100)));
+        barFill.style.setProperty('width', pct + '%');
+        syncButton();
+      },
+      gone() {
+        isGone = true;
+        tr.className = 'is-gone';
+        cutBtn.disabled = true;
+      },
+      syncButton,
+    };
+  };
+
+  function paintRows(list) {
+    const peak = Math.max(1, ...list.map(totalBytes));
+    const seen = new Map();
+    const liveKeys = new Set();
+    const order = [];
+    for (const c of list) {
+      const base = connKey(c);
+      const n = seen.get(base) || 0;
+      seen.set(base, n + 1);
+      const key = base + '\x1f' + n;
+      let row = rows.get(key);
+      if (!row) {
+        row = createRow();
+        rows.set(key, row);
+      }
+      row.paint(c, peak);
+      liveKeys.add(key);
+      order.push(row.tr);
+    }
+    for (const [k, row] of rows) {
+      if (!liveKeys.has(k)) {
+        if (hovering) {
+          row.gone();
+        } else {
+          row.tr.remove();
+          rows.delete(k);
+        }
+      }
+    }
+    const next = hovering
+      ? [...tbody.children, ...order.filter((tr) => tr.parentNode !== tbody)]
+      : order;
+    next.forEach((tr, i) => {
+      const cur = tbody.children[i] || null;
+      if (cur !== tr) tbody.insertBefore(tr, cur);
+    });
+  }
+
   const renderError = () => {
     const suffix = state.connPaused ? '（已暂停）' : '';
     stat.textContent = (connError?.code === 'kernel_down' ? '内核未运行' : '读取失败') + suffix;
-    refresh(tableBox, [tabErrorCard(
+    tableCard.hidden = true;
+    emptyCard.hidden = true;
+    errorWrap.hidden = false;
+    refresh(errorWrap, [tabErrorCard(
       connError?.code === 'kernel_down' ? '内核未运行，无法获取实时连接' : '实时连接读取失败',
       connError,
       () => { load(); },
@@ -179,16 +338,15 @@ async function mountConnections(body, ctx) {
     mutatingCount++;
     mutGen++;
     readSeq++;
-    let release;
-    const pending = new Promise((resolve) => { release = resolve; });
-    ongoingConnectionWrites.add(pending);
     try {
       return await fn();
     } finally {
-      ongoingConnectionWrites.delete(pending);
-      release();
       if (--mutatingCount === 0 && ctx.alive()) await load();
     }
+  };
+
+  const syncAllRowButtons = () => {
+    for (const row of rows.values()) row.syncButton();
   };
 
   const closeOne = async (c) => {
@@ -196,19 +354,18 @@ async function mountConnections(body, ctx) {
     if (!id || closing.has(id) || closingAll || !ctx.alive()) return;
     closing.add(id);
     syncCloseAll();
-    rerender();
+    syncAllRowButtons();
     try {
       await mutate(async () => {
-        const r = await api('DELETE', '/api/connections?id=' + encodeURIComponent(id));
+        await closeConnection(id);
         if (!ctx.alive()) return;
-        if (r?.ok !== true || r.closed !== 'one' || r.id !== id) throw new ApiError('bad_response', '返回状态不明确，请刷新列表核实');
         toast(`已断开 ${c.host || '该连接'}`);
       });
     } catch (e) {
       if (ctx.alive()) toast(closeFailMsg(e, '断开连接'));
     } finally {
       closing.delete(id);
-      if (ctx.alive()) { syncCloseAll(); rerender(); }
+      if (ctx.alive()) { syncCloseAll(); syncAllRowButtons(); }
     }
   };
 
@@ -216,28 +373,27 @@ async function mountConnections(body, ctx) {
     type: 'button',
     title: '断开当前全部活跃连接，程序会自动重连',
     onclick: async () => {
-      if (closingAll || ongoingConnectionWrites.size || !ctx.alive()) return;
+      if (closingAll || writes.connections.size || !ctx.alive()) return;
       if (!confirm('断开当前全部活跃连接？程序会自动重连。')) return;
       closingAll = true;
       syncCloseAll();
-      rerender();
+      syncAllRowButtons();
       try {
         await mutate(async () => {
-          const r = await api('DELETE', '/api/connections');
+          await closeAllConnections();
           if (!ctx.alive()) return;
-          if (r?.ok !== true || r.closed !== 'all') throw new ApiError('bad_response', '返回状态不明确，请刷新列表核实');
           toast('已断开全部活跃连接，程序会自动重连');
         });
       } catch (e) {
         if (ctx.alive()) toast(closeFailMsg(e, '全部断开'));
       } finally {
         closingAll = false;
-        if (ctx.alive()) { syncCloseAll(); rerender(); }
+        if (ctx.alive()) { syncCloseAll(); syncAllRowButtons(); }
       }
     },
   });
   const syncCloseAll = () => {
-    closeAllBtn.disabled = closingAll || closing.size > 0 || ongoingConnectionWrites.size > 0;
+    closeAllBtn.disabled = closingAll || closing.size > 0 || writes.connections.size > 0;
     closeAllBtn.textContent = closingAll ? '正在断开…' : '全部断开';
   };
   syncCloseAll();
@@ -270,52 +426,26 @@ async function mountConnections(body, ctx) {
     } else {
       stat.textContent = `匹配「${queried}」共 ${list.length} 条（域名按全部连接检索，应用/服务/规则按流量前 100 条匹配）${suffix}`;
     }
-    refresh(tableBox, [
-      h('section.card', null,
-        list.length
-          ? h('.scroll.conn-scroll', null, h('table.conn-table', { 'aria-label': '实时连接' },
-            h('thead', null, h('tr', null,
-              h('th', null, '应用'),
-              h('th', null, '目标域名 / 服务'),
-              h('th', null, '命中规则'),
-              h('th', null, '路由链路'),
-              h('th.num', null, '下载'),
-              h('th.num', null, '上传'),
-              h('th.act', null, '操作'))),
-            h('tbody', null, list.map((c) => {
-              const chain = c.chain || [];
-              const end = chain[chain.length - 1] || '';
-              const code = regionCode(end);
-              return h('tr', null,
-                h('td.conn-app', null, h('span.app-badge', { title: c.app }, c.app || '系统')),
-                h('td.conn-target', null, h('.conn-host', null, h('b', { title: c.host }, c.host || '—'), c.service && h('small', null, c.service))),
-                h('td.conn-rule', { 'data-label': '命中规则' }, h('span.pill.soft.rule-pill', { title: c.rule }, (c.rule || '—').replace(',', ' · '))),
-                h('td.conn-route', { 'data-label': '路由链路' }, h('.conn-chain', null, code && cc(code), h('span', { title: chain.join(' → ') }, chain.map(plain).join(' → ') || '—'))),
-                h('td.num.conn-down', { 'data-label': '下载' }, h('span', null, bytes(c.down))),
-                h('td.num.conn-up', { 'data-label': '上传' }, h('span', null, bytes(c.up))),
-                h('td.act', null, closeBtn(c)));
-            }))))
-          : h('p.quiet.small', null, queried ? `没有包含「${queried}」的活跃连接` : '当前没有活跃连接')),
-    ]);
-  };
-
-  const closeBtn = (c) => {
-    const id = connId(c);
-    const busy = id !== '' && closing.has(id);
-    return h('button.mini.danger-soft', {
-      type: 'button',
-      disabled: !id || busy || closingAll,
-      title: id ? `断开 ${c.host || '这条连接'}` : '缺少连接 ID，无法单独断开',
-      'aria-label': `断开 ${c.host || '这条连接'}`,
-      onclick: () => { closeOne(c); },
-    }, busy ? '断开中' : '断开');
+    errorWrap.hidden = true;
+    if (list.length) {
+      emptyCard.hidden = true;
+      tableCard.hidden = false;
+      paintRows(list);
+    } else {
+      hovering = false;
+      for (const row of rows.values()) row.tr.remove();
+      rows.clear();
+      tableCard.hidden = true;
+      emptyCard.hidden = false;
+      emptyCard.replaceChildren(h('p.quiet.small', null, queried ? `没有包含「${queried}」的活跃连接` : '当前没有活跃连接'));
+    }
   };
 
   const load = async () => {
     if (!ctx.alive() || mutatingCount > 0) return;
     const seq = ++readSeq;
     const startMutGen = mutGen;
-    if (ongoingConnectionWrites.size) await Promise.all(ongoingConnectionWrites);
+    if (writes.connections.size) await Promise.all([...writes.connections]);
     const isCurrent = () => ctx.alive() && seq === readSeq && startMutGen === mutGen && mutatingCount === 0;
     if (!isCurrent()) return;
     syncCloseAll();
@@ -349,7 +479,7 @@ async function mountConnections(body, ctx) {
           if (n > 0) hostCounts.set(k, n - 1);
           else merged.push(c);
         }
-        merged.sort((a, b) => ((Number(b.up) || 0) + (Number(b.down) || 0)) - ((Number(a.up) || 0) + (Number(a.down) || 0)));
+        merged.sort((a, b) => totalBytes(b) - totalBytes(a));
         connError = null;
         latest = { connections: merged, queried: q, hostTotal,
           hostTruncated: hostTotal > hostItems.length, localTruncated: Number(allRes?.total) > allItems.length };
@@ -372,9 +502,12 @@ async function mountConnections(body, ctx) {
     stat);
 
   if (!ctx.alive()) return;
-  body.replaceChildren(toolbar, tableBox);
+  body.replaceChildren(toolbar, viewWrap);
   await load();
   if (!ctx.alive()) return;
+  onExternalWrite(ctx.alive, (slot) => {
+    if (slot === 'connections' && mutatingCount === 0) load();
+  });
   live(2000, async () => { if (!state.connPaused) await load(); }, { rt: ctx.rt, sub: ctx.sub });
 }
 
@@ -382,11 +515,31 @@ async function mountLogs(body, ctx) {
   let latest = { file: '', lines: [] };
   let logError = null;
   let logSeq = 0;
+  let initialized = false;
   const srcWrap = h('.row');
   const linesWrap = h('.row');
   const lvlWrap = h('.row');
   const stat = h('span.quiet.small');
-  const logBox = h('div');
+
+  // 常驻日志视口：滚动容器只建一次，不重置滚动条位置
+  const logTitle = h('h2', null, '内核日志');
+  const logList = h('ol.log-list');
+  const logScroll = h('.scroll.log-scroll', null, logList);
+  const logEmpty = h('p.quiet.small', { hidden: true });
+  const copyBtn = h('button', {
+    type: 'button',
+    onclick: act(() => {
+      const parsed = (latest.lines || []).map((raw) => ({ raw, ...logLine(raw) }));
+      const shown = state.logLevel ? parsed.filter((x) => x.level === state.logLevel) : parsed;
+      return copyText(shown.map((x) => x.raw).join('\n'), `已复制 ${shown.length} 行日志`);
+    }),
+  }, h('i.ico.sheets', { 'aria-hidden': 'true' }), '复制日志');
+  const logCard = h('section.card.log-card', { hidden: true },
+    h('header', null, logTitle, h('.row', null, copyBtn, h('button.plain', { type: 'button', onclick: act(() => load()) }, '刷新'))),
+    logScroll,
+    logEmpty);
+  const errorWrap = h('div', { hidden: true });
+  const logBox = h('div', null, logCard, errorWrap);
 
   const grepInput = h('input.search', {
     type: 'search',
@@ -400,7 +553,9 @@ async function mountLogs(body, ctx) {
 
   const renderError = () => {
     stat.textContent = (logError?.code === 'kernel_down' ? '内核未运行' : '日志读取失败') + (state.logAuto ? '' : '（自动刷新已关）');
-    refresh(logBox, [tabErrorCard(
+    logCard.hidden = true;
+    errorWrap.hidden = false;
+    refresh(errorWrap, [tabErrorCard(
       logError?.code === 'kernel_down' ? '内核未运行，无法读取实时日志' : '实时日志读取失败',
       logError,
       () => { load(); },
@@ -426,22 +581,33 @@ async function mountLogs(body, ctx) {
     const parsed = (latest.lines || []).map((raw) => ({ raw, ...logLine(raw) }));
     const shown = state.logLevel ? parsed.filter((x) => x.level === state.logLevel) : parsed;
     stat.textContent = `${latest.file || '日志'} · 显示 ${shown.length} / ${parsed.length} 行` + (state.logAuto ? ' · 自动刷新' : '');
-    refresh(logBox, [
-      h('section.card.log-card', null,
-        h('header', null,
-          h('h2', null, latest.file || (state.logOf === 'helper' ? '助手日志' : '内核日志')),
-          h('.row', null,
-            h('button', { type: 'button', onclick: act(() => copyText(shown.map((x) => x.raw).join('\n'), `已复制 ${shown.length} 行日志`)) },
-              h('i.ico.sheets', { 'aria-hidden': 'true' }), '复制日志'),
-            h('button.plain', { type: 'button', onclick: act(load) }, '刷新'))),
-        shown.length
-          ? h('.scroll.log-scroll', null,
-            h('ol.log-list', null, shown.map((x) => h('li', null,
-              x.time && h('span.log-time', null, x.time),
-              x.level && h('span.log-lv.lv-' + x.level.toLowerCase(), null, x.level),
-              h('span.log-msg', null, x.msg || x.raw)))))
-          : h('p.quiet.small', null, '没有符合条件的日志记录')),
-    ]);
+    errorWrap.hidden = true;
+    logCard.hidden = false;
+    logTitle.textContent = latest.file || (state.logOf === 'helper' ? '助手日志' : '内核日志');
+
+    const sh = Number(logScroll.scrollHeight) || 0;
+    const st = Number(logScroll.scrollTop) || 0;
+    const ch = Number(logScroll.clientHeight) || 0;
+    const atBottom = !initialized || (sh - st - ch <= 24);
+
+    if (shown.length) {
+      logEmpty.hidden = true;
+      logEmpty.textContent = '';
+      logScroll.hidden = false;
+      logList.replaceChildren(...shown.map((x) => h('li' + (x.level === 'ERROR' ? '.is-err' : ''), null,
+        x.time && h('span.log-time', null, x.time),
+        x.level && h('span.log-lv.lv-' + x.level.toLowerCase(), null, x.level),
+        h('span.log-msg', null, x.msg || x.raw))));
+      if (atBottom && typeof logScroll.scrollHeight === 'number') {
+        logScroll.scrollTop = logScroll.scrollHeight;
+      }
+      initialized = true;
+    } else {
+      logScroll.hidden = true;
+      logEmpty.hidden = false;
+      logEmpty.textContent = '没有符合条件的日志记录';
+      logList.replaceChildren();
+    }
   };
 
   const load = async () => {
@@ -462,7 +628,7 @@ async function mountLogs(body, ctx) {
   };
 
   const drawSegs = () => {
-    srcWrap.replaceChildren(seg(LOG_SOURCES, state.logOf, (k) => { state.logOf = k; drawSegs(); return load(); }, '日志来源'));
+    srcWrap.replaceChildren(seg(LOG_SOURCES, state.logOf, (k) => { state.logOf = k; initialized = false; drawSegs(); return load(); }, '日志来源'));
     linesWrap.replaceChildren(seg(LOG_LINES, state.logLines, (k) => { state.logLines = k; drawSegs(); return load(); }, '显示行数'));
     lvlWrap.replaceChildren(seg(LOG_LEVELS, state.logLevel, (k) => { state.logLevel = k; drawSegs(); if (logError) renderError(); else renderLogs(); }, '日志级别'));
   };

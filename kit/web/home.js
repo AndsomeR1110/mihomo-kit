@@ -4,6 +4,9 @@ import { go, signal } from './switch.js';
 import { cc, latency, delayOf, groupKind, testAll } from './proxies.js';
 import { updateBanner } from './update.js';
 import { regionCode } from './parse.js';
+import { routePill } from './route.js';
+import { updateSubscriptions, onExternalWrite } from './ops.js';
+import { openCommand, openPicker, closeActivePicker } from './command.js';
 
 const MODES = [['rule', '规则'], ['global', '全局'], ['direct', '直连']];
 const SPARK_N = 24;
@@ -72,7 +75,6 @@ function heroCard(v, mutate) {
   const chain = v.exit?.chain || [];
   const end = v.exit?.node || '';
   const code = regionCode(end, v.exit?.region);
-  const modeLabel = { rule: '规则模式', global: '全局模式', direct: '直连模式' }[v.mode] || '代理';
   const wayLabel = v.way === 'system' ? '系统代理' : 'TUN 全局';
   const stateText = !v.running ? '内核未运行' : v.mode === 'direct' ? '直连模式' : on ? '代理运行中' : '代理已关闭';
 
@@ -88,13 +90,10 @@ function heroCard(v, mutate) {
     h('.now', null,
       h('div', null,
         h('.lead', null,
-          h('span.state', null, h('i', { 'aria-hidden': 'true' }), stateText),
-          h('span.pill.soft', null, modeLabel),
-          h('span.pill.soft', null, wayLabel)),
+          h('span.state', null, h('i', { 'aria-hidden': 'true' }), stateText)),
         h('b', null, on ? plain(end || '已开启') : (!v.running ? '等待内核启动' : v.mode === 'direct' ? '全部直连' : '已暂停代理')),
-        h('.note', null,
+        (on && v.exit && v.exit.delay >= 0 || v.other_proxy) && h('.note', null,
           on && v.exit && signal(v.exit.delay),
-          v.exit && h('small', null, `当前线路：${chain.map(plain).join(' → ')}`),
           v.other_proxy && h('small.warn', null, '系统代理正指向：' + v.other_proxy))),
       h('.power', null,
         toggle(on, '代理总开关', (checked) => mutate(async () => {
@@ -115,8 +114,15 @@ function heroCard(v, mutate) {
             toast(checked ? '已开启防 DNS 泄露' : '已关闭防 DNS 泄露');
           })))),
       h('.ctrl-actions', null,
-        h('button', { type: 'button', onclick: act(() => mutate(testAll)) }, h('i.ico.bolt', { 'aria-hidden': 'true' }), '全部测速'),
-        h('a.btn', { href: '#/import' }, h('i.ico.plus', { 'aria-hidden': 'true' }), '导入订阅'))),
+        h('button', { type: 'button', onclick: act(() => mutate(testAll)) }, h('i.ico.bolt', { 'aria-hidden': 'true' }), '测速'),
+        h('button', {
+          type: 'button',
+          onclick: act(() => mutate(async () => {
+            const r = await updateSubscriptions();
+            toast(r.text);
+          })),
+        }, '更新订阅'),
+        h('button.plain', { type: 'button', onclick: () => openCommand({ group: 'ops' }) }, '更多'))),
 
     v.choices?.length > 0 && h('.places', { role: 'group', 'aria-label': '快捷切线' },
       v.choices.map((c) => h('button', {
@@ -132,9 +138,10 @@ function heroCard(v, mutate) {
       c.delay >= 0 && signal(c.delay)))));
 }
 
-function quickGroupsCard(groups, mutate) {
+function quickGroupsCard(groups, exitGroup, mutate, setPickerOpen) {
   if (!groups?.length) return null;
-  const shown = groups.slice(0, 6);
+  const filtered = exitGroup ? groups.filter((g) => g.name !== exitGroup) : groups;
+  const shown = (filtered.length ? filtered : groups).slice(0, 6);
   return h('section.card.quick-groups', null,
     h('header', null,
       h('h2', null, '策略组快捷选线'),
@@ -142,46 +149,70 @@ function quickGroupsCard(groups, mutate) {
     h('.qg-grid', null, shown.map((g) => {
       const d = delayOf(g);
       const now = g.members.find((m) => m.name === g.now);
-      const code = regionCode(g.now, now?.region);
       const ok = g.members.filter((m) => m.delay > 0).length;
-      return h('.qg-item', null,
-        h('.qg-top', null,
-          h('b', { title: g.name }, plain(g.name)),
-          h('span.kind' + (g.type === 'select' ? '' : '.auto'), null, groupKind(g)),
-          h('button.ping.qg-ping', {
-            type: 'button',
-            'aria-label': '测速 ' + plain(g.name),
-            title: '测这一组延迟',
-            onclick: act(() => mutate(async () => {
-              const r = await api('POST', '/api/test', { group: g.name });
-              toast(`${plain(g.name)}：${Object.keys(r.delays).length} 个可用`);
-            })),
-          }, h('i.ico.bolt', { 'aria-hidden': 'true' }))),
-        h('.qg-now', null,
-          cc(code),
-          h('span', { title: g.now }, plain(g.now)),
-          latency(d)),
-        g.type === 'select'
-          ? h('select.qg-sel', {
-            'aria-label': plain(g.name) + ' 快捷选线',
-            onchange: async (e) => {
-              const sel = e.currentTarget, old = g.now, name = sel.value;
-              sel.disabled = true;
-              try {
-                await mutate(async () => {
-                  await api('POST', '/api/groups/select', { group: g.name, name });
-                  toast(`${plain(g.name)} → ${plain(name)}`);
-                });
-              } catch (err) {
-                sel.value = old;
-                toast(err.message);
-              } finally {
-                sel.disabled = false;
-              }
+      const isAuto = g.type !== 'select';
+
+      const cardBtn = h('button.qg-card', {
+        type: 'button',
+        'aria-haspopup': 'dialog',
+        'aria-expanded': 'false',
+        'aria-label': `${plain(g.name)}，当前 ${plain(g.now)}`,
+        onclick: () => {
+          cardBtn.setAttribute('aria-expanded', 'true');
+          setPickerOpen(true);
+          openPicker({
+            anchor: item,
+            title: plain(g.name),
+            subtitle: `${groupKind(g)} · 可用 ${ok}/${g.members.length}`,
+            items: g.members,
+            current: g.now,
+            readonlyNote: isAuto ? `「${plain(g.name)}」由内核自动测速择优（可用 ${ok}/${g.members.length}），无需手动切换。` : '',
+            onPick: async (name) => {
+              await mutate(async () => {
+                await api('POST', '/api/groups/select', { group: g.name, name });
+                toast(`${plain(g.name)} → ${plain(name)}`);
+              });
             },
-          }, g.members.map((m) => h('option', { value: m.name, selected: m.name === g.now },
-            plain(m.name) + (m.delay > 0 ? ` (${m.delay}ms)` : m.delay === 0 ? ' (超时)' : ''))))
-          : h('.qg-auto', null, h('span.quiet.small', null, `自动择优 · 可用 ${ok}/${g.members.length}`), h('a.small', { href: '#/proxies' }, '详情')));
+            footerActions: [
+              {
+                label: '测速本组',
+                icon: 'bolt',
+                onClick: () => mutate(async () => {
+                  const r = await api('POST', '/api/test', { group: g.name });
+                  toast(`${plain(g.name)}：${Object.keys(r.delays).length} 个可用`);
+                }),
+              },
+              {
+                label: '在节点页查看',
+                onClick: () => { location.hash = '#/proxies'; },
+              },
+            ],
+            onClose: () => {
+              cardBtn.setAttribute('aria-expanded', 'false');
+              setPickerOpen(false);
+            },
+          });
+        },
+      },
+      h('span.qg-head', null,
+        h('span.qg-name', { title: g.name }, plain(g.name)),
+        isAuto && h('span.kind.auto', null, groupKind(g))),
+      h('span.qg-now', null,
+        routePill([g.now], { region: now?.region, via: false }),
+        h('span.qg-tail', null, latency(d), h('i.ico.chevron', { 'aria-hidden': 'true' }))));
+
+      const pingBtn = h('button.ping.qg-ping', {
+        type: 'button',
+        'aria-label': '测速 ' + plain(g.name),
+        title: '测这一组延迟',
+        onclick: act(() => mutate(async () => {
+          const r = await api('POST', '/api/test', { group: g.name });
+          toast(`${plain(g.name)}：${Object.keys(r.delays).length} 个可用`);
+        })),
+      }, h('i.ico.bolt', { 'aria-hidden': 'true' }));
+
+      const item = h('.qg-item' + (isAuto ? '.is-auto' : ''), null, cardBtn, pingBtn);
+      return item;
     })));
 }
 
@@ -204,7 +235,7 @@ function bentoQuotaCard(q, onRefresh) {
   const subs = q?.subscriptions || [];
   if (!subs.length) {
     return h('section.card.bento-card', null,
-      h('header', null, h('h2', null, '订阅余量'), h('a.small', { href: '#/import' }, '导入订阅 →')),
+      h('header', null, h('h2', null, '订阅余量'), h('a.small', { href: '#/import?tab=add' }, '导入订阅 →')),
       h('p.quiet.small', null, '还没有订阅信息。前往订阅页粘贴链接后，可在这里随时查看余量与到期天数'));
   }
   const s = subs[0];
@@ -250,10 +281,13 @@ function bentoTodayCard(u) {
 export async function home(page, opts = {}) {
   const rt = opts.rt ?? currentRoute();
   const alive = () => isRoute(rt);
+  closeActivePicker();
   let readSeq = 0;
   let mutatingCount = 0;
   let mutGen = 0;
   let liveReadSeq = 0;
+  let pickerOpen = false;
+  let exitGroup = '';
   const canApply = (startMutGen) => alive() && startMutGen === mutGen && mutatingCount === 0;
   const mutate = async (fn) => {
     mutatingCount++;
@@ -278,17 +312,17 @@ export async function home(page, opts = {}) {
   if (!alive()) return;
   page.replaceChildren(bannerBox, heroBox, qgBox, bentoBox);
 
-  const drawHero = async (isCurrent) => {
-    const [u, v] = await Promise.all([api('GET', '/api/update'), api('GET', '/api/switch')]);
+  const drawHeroAndGroups = async (isCurrent) => {
+    const [u, v, g] = await Promise.all([
+      api('GET', '/api/update'),
+      api('GET', '/api/switch'),
+      api('GET', '/api/groups').catch(() => null),
+    ]);
     if (!isCurrent()) return;
+    exitGroup = v?.exit?.group || '';
     refresh(bannerBox, [updateBanner(u, drawAll)]);
     refresh(heroBox, [heroCard(v, mutate)]);
-  };
-
-  const drawGroups = async (isCurrent) => {
-    const r = await api('GET', '/api/groups').catch(() => null);
-    if (!isCurrent()) return;
-    refresh(qgBox, [r && quickGroupsCard(r.groups, mutate)]);
+    refresh(qgBox, [g && quickGroupsCard(g.groups, exitGroup, mutate, (on) => { pickerOpen = on; })]);
   };
 
   const drawLive = async () => {
@@ -322,7 +356,7 @@ export async function home(page, opts = {}) {
     const seq = ++readSeq, startMutGen = mutGen;
     const isCurrent = () => seq === readSeq && canApply(startMutGen);
     try {
-      await Promise.all([drawHero(isCurrent), drawGroups(isCurrent)]);
+      await drawHeroAndGroups(isCurrent);
     } catch (err) {
       if (isCurrent()) throw err;
     }
@@ -330,7 +364,13 @@ export async function home(page, opts = {}) {
 
   await Promise.all([drawAll(), drawLive(), drawQuota(), drawToday()]);
   if (!alive()) return;
+  onExternalWrite(alive, (slot) => {
+    if (slot === 'kernel' || slot === 'subscription') {
+      mutate(async () => {});
+      if (slot === 'subscription') drawQuota(false).catch(() => {});
+    }
+  });
   live(2000, drawLive, rt);
-  live(6000, async () => { if (!qgBox.contains(document.activeElement)) await drawAll(); }, rt);
+  live(6000, async () => { if (!pickerOpen && !qgBox.contains(document.activeElement)) await drawAll(); }, rt);
   live(15000, () => Promise.all([drawQuota(false), drawToday()]), rt);
 }

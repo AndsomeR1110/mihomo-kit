@@ -159,6 +159,36 @@ func TestV3Connections(t *testing.T) {
 	v.checkCalls("GET /connections", "DELETE /connections/c%2Fa%20%3F", "DELETE /connections")
 }
 
+// 每条连接带上分类，网页按它上色；旧字段一个不少
+func TestV4ConnectionCategory(t *testing.T) {
+	v := newV3Rig(t)
+	v.reply["GET /connections"] = `{"connections":[
+		{"id":"a","metadata":{"host":"rr1.googlevideo.com","process":"chrome.exe"},"rule":"RuleSet","rulePayload":"youtube","chains":["香港 01","香港组"],"upload":1,"download":9},
+		{"id":"b","metadata":{"host":"claude.ai"},"download":8},
+		{"id":"c","metadata":{"destinationIP":"1.1.1.1"},"download":7},
+		{"id":"d","metadata":{"host":"example.test"},"download":6}]}`
+	var got struct {
+		Total       int
+		Connections []map[string]any
+	}
+	data := v.api(200, "GET", "/api/connections", "")
+	if err := json.Unmarshal([]byte(data), &got); err != nil || got.Total != 4 || len(got.Connections) != 4 {
+		t.Fatal(data)
+	}
+	for i, want := range [][2]string{{"YouTube", "video"}, {"Claude", "ai"}, {"只有 IP 的连接", "ip"}, {"其他网站", "other"}} {
+		if c := got.Connections[i]; c["service"] != want[0] || c["category"] != want[1] {
+			t.Errorf("第 %d 条是 %v / %v，应为 %v", i+1, c["service"], c["category"], want)
+		}
+	}
+	first := got.Connections[0]
+	if first["id"] != "a" || first["host"] != "rr1.googlevideo.com" || first["app"] != "Chrome" || first["rule"] != "RuleSet,youtube" || first["up"] != 1.0 || first["down"] != 9.0 {
+		t.Error(data)
+	}
+	if chain := []any{"香港组", "香港 01"}; !reflect.DeepEqual(first["chain"], chain) {
+		t.Errorf("链路 %v，应为 %v", first["chain"], chain)
+	}
+}
+
 func TestV3ConfProviders(t *testing.T) {
 	c := parseConf("\ufeff" + strings.ReplaceAll(v3Config, "\n", "\r\n"))
 	ps, err := c.providers()

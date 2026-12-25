@@ -2,11 +2,11 @@
 // 颜色都在 themes.css，打开页面时由 theme-boot.js 先读一遍
 import { h } from './core.js';
 
-const PALETTES = [ // id、名字、气质；id 要和 theme-boot.js 里的一致
+export const PALETTES = [ // id、名字、气质；id 要和 theme-boot.js 里的一致
   ['mist-atlas', '雾紫晴图', '晴空雾紫'], ['terracotta-pine', '赤陶松烟', '窑火余温'], ['celadon-bamboo', '青瓷竹露', '东方清雅'], ['sunset-lotus', '晚照藕荷', '落日淡金'],
   ['ginkgo-osmanthus', '银杏桂月', '满地明金'], ['tundra-sand', '苔原晨沙', '橄榄苔藓'], ['mother-of-pearl', '螺钿微霞', '漆器虹彩'], ['transit-classic', '炭黑线路', '线路橙标'],
 ];
-const MODES = [['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']];
+export const MODES = [['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']];
 const root = document.documentElement;
 const now = () => ({ palette: root.dataset.palette, theme: root.dataset.theme || 'auto' });
 
@@ -16,7 +16,7 @@ function mark(box) {
   for (const b of box.querySelectorAll('[data-look]')) b.setAttribute('aria-pressed', String(cur[b.dataset.look] === b.value));
 }
 
-function choose(key, value) {
+export function choose(key, value) {
   if (key === 'theme' && value === 'auto') delete root.dataset.theme; else root.dataset[key] = value;
   try { localStorage.setItem('mihomo-kit/' + key, value); } catch { /* 只在这次打开里生效 */ }
   // 地址里带着 ?palette= 预览时自己又选了：以选的为准，不然一刷新又变回预览的那套

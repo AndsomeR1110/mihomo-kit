@@ -1,9 +1,10 @@
 import { h, signIn, nextRoute, isRoute, scheduleRouteRetry } from './core.js';
 import { mountLook } from './theme.js';
+import { mountCommand } from './command.js';
 import { home } from './home.js';
 import { proxies } from './proxies.js';
 import { imports } from './imports.js';
-import { routes } from './switch.js';
+import { routes, go } from './switch.js';
 import { traffic } from './traffic.js';
 import { settings } from './settings.js';
 
@@ -30,7 +31,9 @@ export async function show() {
   }
 }
 
-mountLook(document.querySelector('.top'));
+const topBar = document.querySelector('.top');
+mountLook(topBar);
+mountCommand(topBar, { show, go });
 await signIn().catch(() => {});
 addEventListener('hashchange', show);
 // 助手更新后版本变了，整页重新加载一次，拿到新版页面

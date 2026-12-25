@@ -5,11 +5,10 @@ import { updateCard, lastUpdate, checkNow } from './update.js';
 import { advanced } from './switch.js';
 import { openPanel } from './proxies.js';
 import { renderAgent } from './agent.js';
+import { writes, exclusive, onExternalWrite } from './ops.js';
 
 const TABS = [['general', '常规与外观'], ['kernel', '内核与规则集'], ['agent', 'Agent 与 MCP']];
 const setting = (title, text, control) => h('.setting', null, h('div', null, h('h3', null, title), text && h('p.quiet.small', null, text)), control);
-
-let pendingKernelWrite;
 
 async function drawKernel(body, alive, scope) {
   let state = null;
@@ -29,17 +28,15 @@ async function drawKernel(body, alive, scope) {
     feedback.hidden = false;
   };
   const mutate = async (label, request, result) => {
-    if (!alive() || busy || stale || pendingKernelWrite) return;
+    if (!alive() || busy || stale || writes.kernel) return;
     busy = true;
     mutatingCount++;
     mutGen++;
     readSeq++;
     draw();
     report(label + '中…', 'quiet');
-    let release;
-    pendingKernelWrite = new Promise((resolve) => { release = resolve; });
     try {
-      const r = await request();
+      const r = await exclusive('kernel', request);
       if (alive()) {
         const message = result(r);
         report(message.text, message.tone);
@@ -48,8 +45,6 @@ async function drawKernel(body, alive, scope) {
       if (alive()) report(label + '失败：' + (e?.message || '请稍后重试'), 'bad');
     } finally {
       mutatingCount--;
-      pendingKernelWrite = null;
-      release();
       try {
         if (alive()) await load();
       } finally {
@@ -107,14 +102,14 @@ async function drawKernel(body, alive, scope) {
         h('header', null, h('.row', null, h('h2', null, '规则集'), h('span.pill.soft', null, `共 ${rules.length} 个`)),
           button('全部更新规则集', () => updateRules(), !running || !rules.some(isHttp), 'mini.primary')),
         !rules.length && h('p.quiet.small', null, running ? '当前没有规则集。' : '内核运行后会显示规则集。'),
-        rules.length > 0 && h('.rule-grid', null, rules.map((p) => h('article.provider-item.stack', null,
-          h('.row.spread.provider-head', null,
+        rules.length > 0 && h('.rule-list', null, rules.map((p) => h('article.provider-item.rule-row', null,
+          h('.rule-main', null,
             h('h3.provider-truncate', { title: p.name }, p.name),
-            h('span.pill.accent', null, `${p.rule_count ?? 0} 条`)),
-          h('.row', null, h('span.pill.soft', null, p.behavior || '—'), h('span.pill.soft', null, p.vehicle_type || '—')),
-          h('.row.spread.rule-footer', null,
-            h('p.quiet.small', null, '最近更新 ', providerDate(p.updated_at)),
-            button('更新', () => updateRules(p.name), !running || !isHttp(p) || !p.name)))))),
+            h('span.pill.accent', null, `${p.rule_count ?? 0} 条`),
+            h('span.quiet.small.rule-meta', null, [p.behavior || '—', p.vehicle_type || '—'].join(' · '))),
+          h('.rule-side', null,
+            h('span.quiet.small.rule-time', null, '最近更新 ', providerDate(p.updated_at)),
+            button('更新', () => updateRules(p.name), !running || !isHttp(p) || !p.name, 'mini.rule-upd')))))),
     ]);
   }
 
@@ -122,7 +117,7 @@ async function drawKernel(body, alive, scope) {
     if (!alive() || mutatingCount > 0) return;
     const seq = ++readSeq;
     const startMutGen = mutGen;
-    if (pendingKernelWrite) await pendingKernelWrite;
+    if (writes.kernel) await writes.kernel;
     const isCurrent = () => alive() && seq === readSeq && startMutGen === mutGen && mutatingCount === 0;
     if (!isCurrent()) return;
     try {
@@ -145,7 +140,12 @@ async function drawKernel(body, alive, scope) {
   }
 
   await load();
-  if (alive()) live(5000, load, scope);
+  if (alive()) {
+    onExternalWrite(alive, (slot) => {
+      if (slot === 'kernel' && mutatingCount === 0) load();
+    });
+    live(5000, load, scope);
+  }
 }
 
 export async function settings(page, opts = {}) {
@@ -165,11 +165,15 @@ export async function settings(page, opts = {}) {
     const patch = (k) => (val) => api('PATCH', '/api/settings', { [k]: val });
     const checked = u.checked_at ? '上次查新版：' + new Date(u.checked_at).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }) : '还没查过新版';
     const reloadGeneral = () => drawGeneral(st);
+    // V4 常规区顺序：代理方式 → 助手 → 更新 → 用量 → 外观
     refresh(body, [
       updateCard({ ...u, showAll: true }, reloadGeneral),
-      h('section.card', null,
-        h('header', null, h('h2', null, '外观与 8 套配色'), h('span.quiet.small', null, '实时切换，仅影响当前浏览器')), lookPicker()),
       advanced(v, reloadGeneral),
+      h('section.card', null,
+        h('header', null, h('h2', null, '助手与进阶面板')),
+        setting('随登录启动', '关掉后不影响上网，但不再提示更新、不再记流量', toggle(set.autostart, '随登录启动', patch('autostart'))),
+        setting('进阶面板 zashboard', '查看完整规则集、连接详情与原生 mihomo 面板',
+          h('button', { type: 'button', onclick: act(openPanel) }, '打开 zashboard'))),
       h('section.card', null,
         h('header', null, h('h2', null, '更新')),
         setting('套件 ' + u.current, u.supported ? checked : '这是自己编译的开发版，不能自动更新',
@@ -186,10 +190,7 @@ export async function settings(page, opts = {}) {
           [...new Set([7, 30, 90, 365, set.usage_days])].sort((a, b) => a - b).map((d) => h('option', { value: String(d), selected: d === set.usage_days }, d + ' 天')))),
         setting('清除记录', '删掉就找不回来了', h('button', { type: 'button', onclick: act(async () => { if (confirm('删掉全部用量记录？删掉就找不回来了。')) { await api('DELETE', '/api/usage'); toast('已清除'); } }) }, '全部清除'))),
       h('section.card', null,
-        h('header', null, h('h2', null, '助手与进阶面板')),
-        setting('随登录启动', '关掉后不影响上网，但不再提示更新、不再记流量', toggle(set.autostart, '随登录启动', patch('autostart'))),
-        setting('进阶面板 zashboard', '查看完整规则集、连接详情与原生 mihomo 面板',
-          h('button', { type: 'button', onclick: act(openPanel) }, '打开 zashboard'))),
+        h('header', null, h('h2', null, '外观与 8 套配色'), h('span.quiet.small', null, '实时切换，仅影响当前浏览器')), lookPicker()),
     ]);
   };
 
@@ -227,7 +228,7 @@ export async function settings(page, opts = {}) {
     if (tab !== 'kernel') {
       tabBar.append(h('span.quiet.small', null, tab === 'agent'
         ? '通过自然语言、CLI 或 MCP 协议让 AI Agent 安全接管配置'
-        : '主题外观、代理接管方式、自动更新与用量隐私设置'));
+        : '代理接管方式、助手运维、自动更新与外观配色'));
     }
   };
 

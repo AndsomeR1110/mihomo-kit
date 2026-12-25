@@ -1,6 +1,7 @@
 import { h, api, act, toast, toggle, live, plain, refresh, currentRoute, isRoute } from './core.js';
 import { color, seg, CATS } from './charts.js';
-import { tone as toneOf, msText, regionCode } from './parse.js';
+import { tone as toneOf, msText, splitRule, ruleLabel } from './parse.js';
+import { routePill } from './route.js';
 
 export const REGION_NAME = { HK: '香港', TW: '台湾', MO: '澳门', JP: '日本', KR: '韩国', SG: '新加坡', US: '美国', CA: '加拿大', GB: '英国', DE: '德国', FR: '法国', NL: '荷兰' };
 // 延迟的分档和节点页一样：绿 < 150 ms，黄 < 450 ms，红是更慢或不通；没测过不显示
@@ -20,10 +21,10 @@ export async function go(path, method, body, back = '还是要切过去吗？') 
 const TO = { exit: '跟首页选的', auto: '自动选最快', direct: '直连', block: '不让访问' };
 const toName = (to, node) => TO[to] || REGION_NAME[to] || plain(node);
 
-function picker(choices, cur, first, onpick, label, extra = []) {
+function picker(choices, cur, first, onpick, label, extra = [], cls = '') {
   const opts = [first, ['exit', '跟首页选的'], ...choices.map((c) => [c.key, c.label]), ['direct', '直连'], ...extra].filter(Boolean);
   if (cur !== undefined && !opts.some((o) => o[0] === cur)) opts.splice(1, 0, [cur, cur === 'node' ? '指定的节点' : toName(cur)]);
-  return h('select', { 'aria-label': label, onchange: async (e) => {
+  return h('select' + (cls ? '.' + cls : ''), { 'aria-label': label, onchange: async (e) => {
     const s = e.currentTarget, old = cur;
     s.disabled = true;
     try { await onpick(s.value); } catch (err) { s.value = old; toast(err.message); } finally { s.disabled = false; }
@@ -32,17 +33,21 @@ function picker(choices, cur, first, onpick, label, extra = []) {
 
 function serviceRow(s, r, redraw, beforeMutate) {
   const rule = toName(s.to, s.node);
-  const where = s.to === 'direct' ? '直连' : s.to === 'block' ? '不让访问' : plain(s.node);
-  return h('li', null,
+  const chain = s.to === 'direct' ? ['DIRECT'] : s.to === 'block' ? ['REJECT'] : [s.node || rule];
+  return h('li' + (s.custom ? '.is-custom' : ''), null,
     h('i.mono', { 'aria-hidden': 'true', style: { '--c': color(s.category) } }, [...s.label][0]),
-    h('.name', null, h('b', { title: s.label }, s.label), s.custom ? h('small.tag', null, '单独指定') : h('small', null, s.unsure ? '按规则，可能不准' : '按规则')),
-    h('.where', { title: s.rule }, badge(s.region), h('span', null, where), s.to !== 'direct' && signal(s.delay)),
+    h('.name', null,
+      h('b', { title: s.label }, s.label),
+      s.custom ? h('small.tag', null, '单独指定') : (s.unsure ? h('small', null, '可能不准') : null)),
+    h('.where', { title: s.rule },
+      routePill(chain, { region: s.region, via: false }),
+      s.to !== 'direct' && s.to !== 'block' && signal(s.delay)),
     picker(r.choices, s.custom ? s.to : '', ['', s.custom ? '按规则走' : '按规则：' + rule], async (to) => {
       if (to === 'node') return;
       beforeMutate?.();
       await go('/api/routes/service', 'PUT', { service: s.key, to });
       await redraw();
-    }, s.label + ' 走哪'));
+    }, s.label + ' 走哪', [], 'ghost-sel' + (s.custom ? '.is-custom' : '')));
 }
 
 // 服务分流：常用 / 全部，再按分类筛
@@ -63,17 +68,20 @@ export function servicesCard(r, onFilter, onMutate = onFilter, beforeMutate) {
 
 function sitesListView(sites, onMutate, beforeMutate) {
   return sites.length
-    ? h('ul.routes.sites', null, sites.map((s) => h('li', null,
-      h('.name', null, h('b', { title: s.match }, s.match.replace(/^process:/, '程序 ')), h('small', null, /^process:/.test(s.match) ? '程序' : /\/\d+$/.test(s.match) ? 'IP 段' : '网站')),
-      h('.where', null, badge(s.region), h('span', null, toName(s.to, s.target)), s.region && h('small', null, plain(s.node))),
-      h('button.plain', {
-        type: 'button',
-        onclick: act(async () => {
-          beforeMutate?.();
-          await api('PUT', '/api/routes/site', { match: s.match, to: '' });
-          await onMutate(true);
-        }),
-      }, '去掉'))))
+    ? h('ul.routes.sites', null, sites.map((s) => {
+      const chain = s.to === 'direct' ? ['DIRECT'] : s.to === 'block' ? ['REJECT'] : [s.target, s.node].filter(Boolean);
+      return h('li', null,
+        h('.name', null, h('b', { title: s.match }, s.match.replace(/^process:/, '程序 ')), h('small', null, /^process:/.test(s.match) ? '程序' : /\/\d+$/.test(s.match) ? 'IP 段' : '网站')),
+        h('.where', null, routePill(chain, { region: s.region })),
+        h('button.plain', {
+          type: 'button',
+          onclick: act(async () => {
+            beforeMutate?.();
+            await api('PUT', '/api/routes/site', { match: s.match, to: '' });
+            await onMutate(true);
+          }),
+        }, '去掉'));
+    }))
     : h('p.quiet.small', null, '还没有自定义规则。上面的排查器查到哪个网站走错了，可以一键加到这里');
 }
 
@@ -175,23 +183,38 @@ function explainCard(alive = () => true) {
 }
 
 function traceView(e) {
-  const end = e.chain.at(-1);
-  const code = regionCode(end, e.region);
-  const steps = [
-    h('li.t-host', null, h('small', null, '域名'), h('b', { title: e.host }, e.host)),
-    e.rule && h('li.t-rule', null, h('small', null, '命中规则'), h('b', { title: e.rule }, e.rule.replace(',', ' · '))),
-    ...e.chain.slice(0, -1).map((g) => h('li', null, h('small', null, '策略组'), h('b', { title: g }, plain(g)))),
-    h('li.t-end', null, h('small', null, '最终出口'), h('b', { title: end }, badge(code), h('span', null, plain(end)), signal(e.delay))),
+  const chain = e.chain || [];
+  const end = chain.at(-1) || '';
+  const hops = chain.slice(0, -1).map(plain);
+  const [rtype, rval] = splitRule(e.rule || '');
+  const breadcrumb = [
+    h('span.trace-host', { title: e.host }, e.host),
+    e.rule && h('span.rule-pill', { title: e.rule },
+      h('span.rule-kind', null, ruleLabel(rtype)),
+      rval && h('span.rule-val', null, rval)),
+    ...hops.map((g) => h('span.trace-hop', null, g)),
   ].filter(Boolean);
+
+  const pathNodes = [];
+  breadcrumb.forEach((node, i) => {
+    if (i > 0) pathNodes.push(h('span.trace-sep', { 'aria-hidden': 'true' }, '›'));
+    pathNodes.push(node);
+  });
+
   return h('.trace', null,
-    h('ol.chain', null, steps),
-    h('.row.spread', null,
-      h('p.small.quiet', null, h('b', null, e.service || '其他网站'), e.note ? '：' + e.note : '：按当前规则推算'),
+    h('.trace-hero', null,
+      h('.trace-outcome', null,
+        h('small', null, '最终出口'),
+        h('.trace-pill-row', null,
+          routePill([end], { region: e.region, via: false, large: true }),
+          signal(e.delay))),
       h('button', { type: 'button', onclick: () => {
         const box = document.getElementById('site');
         if (!box) return;
         box.value = e.host; box.scrollIntoView({ behavior: 'smooth', block: 'center' }); box.focus({ preventScroll: true });
-      } }, '为该域名设分流')));
+      } }, '为该域名设分流')),
+    h('.trace-path', null, ...pathNodes),
+    h('p.small.quiet', null, h('b', null, e.service || '其他网站'), e.note ? '：' + e.note : '：按当前规则推算'));
 }
 
 const setting = (title, text, control) => h('.setting', null, h('div', null, h('h3', null, title), text && h('p.quiet.small', null, text)), control);

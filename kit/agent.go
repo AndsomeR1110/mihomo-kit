@@ -223,6 +223,8 @@ type connView struct {
 	Rule    string   `json:"rule"`
 	Up      int64    `json:"up"`
 	Down    int64    `json:"down"`
+
+	Category string `json:"category,omitempty"` // 服务所属分类（ai、video…），网页按它上色
 }
 
 func (a *App) apiConnections(r *http.Request) (any, error) {
@@ -241,7 +243,7 @@ func (a *App) apiConnections(r *http.Request) (any, error) {
 	for _, c := range k.Connections {
 		if h := c.host(); want == "" || strings.Contains(strings.ToLower(h), want) {
 			v := connView{ID: c.ID, Host: h, App: appName(c.Metadata.Process, c.Metadata.ProcessPath), Rule: strings.TrimSuffix(c.Rule+","+c.RulePayload, ","), Up: c.Upload, Down: c.Download, Chain: []string{}}
-			v.Service, _ = serviceLabel(identify(h))
+			v.Service, v.Category = serviceLabel(identify(h))
 			for i := len(c.Chains) - 1; i >= 0; i-- {
 				v.Chain = append(v.Chain, c.Chains[i])
 			}

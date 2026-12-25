@@ -3,6 +3,54 @@
 // 延迟分档：150 ms 内算快（绿），450 ms 内算一般（黄），再慢和不通算差（红）；-1 是没测过（灰）
 export const tone = (d) => (d == null || d < 0 ? 'idle' : d > 0 && d < 150 ? 'good' : d > 0 && d < 450 ? 'warn' : 'bad');
 export const msText = (d) => (d > 0 ? d + ' ms' : d === 0 ? '超时' : '未测');
+export const signalBars = (d) => (d == null || d <= 0 ? 0 : d < 80 ? 4 : d < 150 ? 3 : d < 450 ? 2 : 1);
+
+// 路由终点语义：空 / 直连 / 拒绝 / 代理
+export const routeKind = (end) => (!end ? 'none' : end === 'DIRECT' ? 'direct'
+  : /^REJECT(-DROP)?$/i.test(end) ? 'block' : 'proxy');
+
+// 只按第一个逗号拆分，兼容 AND / OR 复合规则
+export function splitRule(rule) {
+  const s = String(rule || ''), i = s.indexOf(',');
+  return i < 0 ? [s, ''] : [s.slice(0, i), s.slice(i + 1)];
+}
+
+export const RULE_TYPES = {
+  ruleset: '规则集',
+  'rule-set': '规则集',
+  domainsuffix: '域名后缀',
+  'domain-suffix': '域名后缀',
+  domainkeyword: '域名词',
+  'domain-keyword': '域名词',
+  domain: '完整域名',
+  domainregex: '域名正则',
+  'domain-regex': '域名正则',
+  process: '进程',
+  processname: '进程',
+  'process-name': '进程',
+  processpath: '程序路径',
+  'process-path': '程序路径',
+  ipcidr: 'IP 段',
+  'ip-cidr': 'IP 段',
+  ipcidr6: 'IPv6 段',
+  'ip-cidr6': 'IPv6 段',
+  geoip: '地区 IP',
+  geosite: '站点库',
+  srcipcidr: '源 IP',
+  'src-ip-cidr': '源 IP',
+  dstport: '目标端口',
+  'dst-port': '目标端口',
+  match: '兜底',
+  and: '组合规则',
+  or: '任一规则',
+  not: '排除规则',
+};
+
+export function ruleLabel(type) {
+  const raw = String(type || '').trim();
+  if (!raw) return '—';
+  return RULE_TYPES[raw.toLowerCase()] || raw;
+}
 
 const FLAG = /(\p{Regional_Indicator})(\p{Regional_Indicator})/u;
 const WORDS = [
