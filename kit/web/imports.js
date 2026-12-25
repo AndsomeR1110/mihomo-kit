@@ -1,5 +1,5 @@
-import { h, api, act, toast, copyText, refresh, currentRoute, isRoute } from './core.js';
-import { quotaCard, seg } from './charts.js';
+import { h, api, act, toast, copyText, refresh, currentRoute, isRoute, bytes, providerDate, providerUpdateResult, ApiError } from './core.js';
+import { meter, seg } from './charts.js';
 import { changesCard } from './switch.js';
 import { detectImport, PROTOCOLS, SS_CIPHERS, proxyYaml } from './parse.js';
 
@@ -668,34 +668,278 @@ function configSectionCard(onApplied, alive) {
   return { card, loadConfig };
 }
 
+let pendingSubscriptionWrite;
+
+function subscriptionManager(alive, refreshConfig) {
+  let data = null;
+  let stale = false;
+  let readSeq = 0;
+  let mutatingCount = 0;
+  let mutGen = 0;
+  let busy = false;
+  let editor = null;
+  const list = h('.provider-grid');
+  const feedback = h('p.small.provider-feedback', { role: 'status', hidden: true });
+  const status = h('p.quiet.small', null, '正在读取订阅源…');
+  const top = h('.row.provider-actions');
+  const card = h('section.card.stack.subscriptions-card', null,
+    h('header', null, h('h2', null, '订阅源管理'), top), status, feedback, list);
+  let controls = [];
+
+  const action = (label, fn, disabled = () => false, cls = 'mini', props = {}) => {
+    const btn = h('button.' + cls, { type: 'button', ...props, onclick: fn }, label);
+    controls.push([btn, disabled]);
+    return btn;
+  };
+  const sync = () => {
+    for (const [el, disabled] of controls) el.disabled = busy || disabled();
+    editor?.fields.forEach((field) => { field.disabled = busy; });
+    if (editor) {
+      editor.cancel.disabled = busy;
+      editor.save.disabled = busy || stale || !data?.subscriptions.some((s) => s.name === editor.name);
+    }
+  };
+  const report = (text, tone = 'good') => {
+    feedback.hidden = false;
+    feedback.className = 'small provider-feedback ' + tone;
+    feedback.textContent = text;
+  };
+
+  const mutate = async (label, fn, configChanged = false) => {
+    if (busy || pendingSubscriptionWrite || !alive()) return;
+    busy = true;
+    mutatingCount++;
+    mutGen++;
+    readSeq++;
+    sync();
+    report(label + '中…', 'quiet');
+    let release;
+    pendingSubscriptionWrite = new Promise((resolve) => { release = resolve; });
+    try {
+      await fn();
+    } catch (e) {
+      if (alive()) report(label + '失败：' + (e?.message || '请稍后重试'), 'bad');
+    } finally {
+      mutatingCount--;
+      pendingSubscriptionWrite = null;
+      release();
+      try {
+        if (alive()) await (configChanged ? refreshConfig() : load());
+      } finally {
+        busy = false;
+        if (alive()) sync();
+      }
+    }
+  };
+
+  const update = (name) => !stale && mutate(name ? '更新订阅「' + name + '」' : '更新全部订阅', async () => {
+    const r = await api('POST', '/api/subscriptions/update', name ? { name } : {});
+    if (alive()) {
+      const result = providerUpdateResult(r, name ? '订阅「' + name + '」' : '订阅');
+      report(result.text, result.tone);
+    }
+  });
+  const remove = (name) => {
+    if (!name.trim() || busy || stale || pendingSubscriptionWrite || !alive()) return;
+    if (!confirm(`删除订阅「${name}」？将先检验配置，删除后可随时点撤销恢复。`)) return;
+    return mutate('删除订阅', async () => {
+      const r = await api('DELETE', '/api/subscriptions?name=' + encodeURIComponent(name));
+      if (!alive()) return;
+      if (r.ok !== true || r.deleted !== name) throw new ApiError('bad_response', '返回状态不明确，请刷新订阅列表核实');
+      if (editor?.name === name) editor = null;
+      report(`已删除订阅「${name}」，可在改动历史中撤销`);
+    }, true);
+  };
+
+  const showEditor = (s) => {
+    if (!alive() || busy || (editor && editor.name !== s.name)) return;
+    if (editor) {
+      editor.expanded = !editor.expanded;
+      draw();
+      if (editor.expanded) editor.fields[0].focus();
+      return;
+    }
+    const nameField = h('input', { type: 'text', value: s.name, autocomplete: 'off', 'aria-label': '新名称' });
+    const intervalField = h('input', { type: 'text', inputmode: 'decimal', value: s.interval > 0 ? String(s.interval) : '', 'aria-label': '更新间隔' });
+    const unit = h('select', { 'aria-label': '间隔单位' }, h('option', { value: 'seconds' }, '秒'), h('option', { value: 'minutes' }, '分钟'));
+    unit.value = 'seconds';
+    const urlField = h('input', { type: 'text', inputmode: 'url', autocomplete: 'off', spellcheck: false, placeholder: 'https://…（留空保留原链接）', 'aria-label': '新订阅链接' });
+    const fields = [nameField, intervalField, unit, urlField];
+    const values = () => fields.map((el) => el.value);
+    const warning = h('p.bad.small', { role: 'status', hidden: true });
+    const field = (label, el) => h('label.field', null, h('span.small.quiet', null, label), el);
+    const save = h('button.primary', { type: 'submit' }, '保存修改');
+    const cancel = h('button.plain', { type: 'button', onclick: () => {
+      if (alive() && !busy) { editor = null; draw(); }
+    } }, '取消编辑');
+    const edit = { name: s.name, fields, save, cancel, expanded: true };
+    const form = h('form.provider-edit.stack', { 'aria-label': '编辑订阅', onsubmit: (e) => {
+      e.preventDefault();
+      if (!alive() || busy || stale || pendingSubscriptionWrite || editor !== edit || !data.subscriptions.some((s) => s.name === edit.name)) return;
+      warning.hidden = true;
+      const snap = values();
+      const [name, amount, units, url] = snap;
+      const body = { name: edit.name };
+      try {
+        if (name !== edit.name) {
+          if (!name || name.trim() !== name || [...name].length > 64 || /[\p{Cc}'"\u2028\u2029]/u.test(name) || name.includes('://')) {
+            throw new Error('新名称限 1 到 64 个字符，不能有首尾空白、控制字符、引号或链接');
+          }
+          if (data.subscriptions.some((item) => item.name === name)) throw new Error('已有同名订阅，请换一个名称');
+          body.new_name = name;
+        }
+        if (amount !== edit.savedInterval || units !== edit.savedUnit) {
+          const seconds = Number(amount) * (units === 'minutes' ? 60 : 1);
+          if (!/^\d+(?:\.\d+)?$/.test(amount) || !Number.isInteger(seconds) || seconds < 300 || seconds > 604800) {
+            throw new Error('更新间隔须为 300 到 604800 秒（5 分钟到 7 天），并能换算为整数秒');
+          }
+          body.interval = seconds;
+        }
+        if (url) {
+          if (!validSubscriptionUrl(url)) throw new Error('请输入有效的 http 或 https 订阅链接，地址内不能含空白或控制字符');
+          body.url = url;
+        }
+        if (Object.keys(body).length === 1) throw new Error('请先填写要修改的字段');
+      } catch (err) {
+        warning.hidden = false;
+        warning.textContent = err.message;
+        return;
+      }
+      return mutate('保存订阅', async () => {
+        const r = await api('PATCH', '/api/subscriptions', body);
+        if (!alive()) return;
+        if (r.ok !== true || typeof r.changed !== 'boolean' || r.name !== (body.new_name ?? body.name)) {
+          throw new ApiError('bad_response', '返回状态不明确，请刷新订阅列表核实');
+        }
+        if (r.changed) {
+          if (values().every((value, i) => value === snap[i])) editor = null;
+          else {
+            edit.name = r.name;
+            edit.savedInterval = amount;
+            edit.savedUnit = units;
+            if (urlField.value === url) urlField.value = '';
+          }
+        }
+        report(r.changed ? `已保存订阅「${r.name}」` : '订阅内容无变化');
+      }, true);
+    } },
+    h('.provider-edit-fields', null,
+      field('新名称', nameField),
+      h('.field', null, h('span.small.quiet', null, '更新间隔（5 分钟到 7 天）'), h('.interval-fields', null, intervalField, unit)),
+      field('新订阅链接', urlField)),
+    warning, h('.row.provider-actions', null, save, cancel));
+    editor = Object.assign(edit, { form, savedInterval: intervalField.value, savedUnit: unit.value });
+    draw();
+    nameField.focus();
+  };
+
+  const subscriptionCard = (s) => {
+    const editing = editor?.name === s.name;
+    const expanded = editing && editor.expanded;
+    const tone = s.level === 'out' ? 'bad' : s.total > 0 && s.left < s.total / 10 ? 'warn' : '';
+    const hasQuota = s.level !== 'unknown' || s.total > 0 || s.used > 0;
+    const title = s.title || s.name;
+    const nameOK = typeof s.name === 'string' && s.name.trim() !== '';
+    return h('article.provider-item.stack', null,
+      h('.row.spread.provider-head', null,
+        h('h3.provider-truncate', { title }, title),
+        h('.row', null, h('span.pill.soft', null, s.vehicle_type || s.type || '未知类型'), h('span.pill.accent', null, `${s.count ?? 0} 个节点`))),
+      h('.provider-source.small', null,
+        h('span.provider-truncate', { title: s.name }, '标识 ' + s.name),
+        s.url_host && h('span.provider-truncate', { title: s.url_host }, s.url_host)),
+      h('p.quiet.small', null, '最近更新 ', providerDate(s.updated_at)),
+      h('.provider-usage.stack', null,
+        h('.provider-facts', null,
+          s.total > 0 ? [
+            definition('已用', bytes(s.used)), definition('剩余', bytes(s.left)), definition('总量', bytes(s.total)),
+          ] : hasQuota && definition('已用流量', bytes(s.used)),
+          definition('到期', providerDate(s.expire))),
+        s.total > 0 && meter(s.used / s.total, tone),
+        s.estimated && h('p.quiet.small', null, '含本机流量估算'),
+        s.error ? h('p.warn.small', null, '余量查询失败：' + s.error)
+          : !hasQuota && h('p.quiet.small', null, '该订阅未提供流量数据')),
+      h('.row.spread.provider-footer', null,
+        h('.row.provider-actions', null,
+          action('更新', () => nameOK && data.kernel_running && update(s.name), () => stale || !nameOK || !data.kernel_running),
+          action(expanded ? '收起编辑' : '编辑', () => showEditor(s), () => !nameOK || !!editor && !editing, 'mini', { 'aria-expanded': String(expanded) }),
+          action('删除', () => remove(s.name), () => stale || !nameOK, 'mini.danger-soft')),
+        /^https:\/\//i.test(s.page || '') && h('a.small', { href: s.page, target: '_blank', rel: 'noopener noreferrer' }, '成员页')),
+      expanded && editor.form);
+  };
+
+  const draw = () => {
+    controls = [];
+    const subs = data?.subscriptions || [];
+    top.replaceChildren(
+      action('全部更新', () => update(), () => stale || !data?.kernel_running || !subs.some((s) => /^http$/i.test(s.vehicle_type || s.type)), 'mini.primary'),
+      action('刷新余量', () => mutate('刷新余量', async () => {
+        const q = await api('POST', '/api/quota/refresh');
+        if (!alive()) return;
+        if (!Array.isArray(q.subscriptions)) throw new ApiError('bad_response', '余量返回状态不明确');
+        report('已刷新订阅余量');
+      }), () => !data));
+    if (data) {
+      status.textContent = `共 ${subs.length} 个订阅源` + (data.kernel_running ? '' : ' · 内核未运行，可查看配置与缓存余量');
+      list.replaceChildren(...subs.map(subscriptionCard),
+        ...(!subs.length ? [h('p.quiet.small', null, '还没有订阅源。可在上方导入订阅链接。')] : []),
+        ...(editor && !subs.some((s) => s.name === editor.name)
+          ? [h('div.provider-item.stack', null, h('p.warn.small', null, '列表中找不到此订阅，已保留编辑内容。'), editor.form)] : []));
+    }
+    sync();
+  };
+
+  async function load() {
+    if (!alive()) return true;
+    const seq = ++readSeq;
+    const startMutGen = mutGen;
+    if (pendingSubscriptionWrite) await pendingSubscriptionWrite;
+    const isCurrent = () => alive() && seq === readSeq && startMutGen === mutGen && mutatingCount === 0;
+    if (!isCurrent()) return true;
+    try {
+      const r = await api('GET', '/api/subscriptions');
+      if (!isCurrent()) return true;
+      if (!Array.isArray(r.subscriptions) || typeof r.kernel_running !== 'boolean') {
+        throw new ApiError('bad_response', '订阅列表返回格式异常');
+      }
+      data = r;
+      stale = false;
+      draw();
+      return true;
+    } catch (e) {
+      if (!isCurrent()) return true;
+      stale = true;
+      draw();
+      status.replaceChildren(h('span.bad', null, '订阅列表与余量读取失败：' + (e?.message || '请稍后重试')), ' ',
+        h('button.mini', { type: 'button', onclick: act(load) }, '重试'));
+      return false;
+    }
+  }
+
+  draw();
+  return { card, load };
+}
+
+function definition(label, value) {
+  return h('dl.provider-fact', null, h('dt.quiet.small', null, label), h('dd', null, value));
+}
+
+function validSubscriptionUrl(raw) {
+  if (!/^https?:\/\/[^/]/i.test(raw) || /[\p{White_Space}\p{Cc}\\"<>]|%(?![\da-f]{2})/iu.test(raw)) return false;
+  try {
+    const url = new URL(raw);
+    const authority = raw.split(/[/?#]/)[2];
+    return !!url.hostname && !authority.endsWith(':') && url.port !== '0';
+  } catch {
+    return false;
+  }
+}
+
 export async function imports(page, opts = {}) {
   const rt = opts.rt ?? currentRoute();
   const alive = () => isRoute(rt);
-  const quotaWrap = h('.cols');
   const changesWrap = h('div');
-  let quotaSeq = 0;
   let changesSeq = 0;
-
-  const loadQuota = async (force = false) => {
-    const seq = ++quotaSeq;
-    try {
-      const q = await api(force ? 'POST' : 'GET', force ? '/api/quota/refresh' : '/api/quota');
-      if (!alive() || seq !== quotaSeq) return true;
-      const subs = Array.isArray(q?.subscriptions) ? q.subscriptions : [];
-      refresh(quotaWrap, subs.length
-        ? subs.map((s) => quotaCard(s, act(() => loadQuota(true))))
-        : [h('section.card', null, h('header', null, h('h2', null, '订阅余量')), h('p.quiet.small', null, '还没有可统计的订阅余量。在上方导入机场订阅链接后，会自动显示剩余流量与到期时间'))]);
-      return true;
-    } catch (e) {
-      if (!alive() || seq !== quotaSeq) return false;
-      refresh(quotaWrap, [h('section.card.stack', null,
-        h('header', null,
-          h('h2', null, '订阅余量'),
-          h('button.plain', { type: 'button', onclick: act(() => loadQuota(force)) }, '重试')),
-        h('p.quiet.small', null, '订阅余量读取失败：' + (e?.message || '请稍后重试')))]);
-      return false;
-    }
-  };
+  const subscriptions = subscriptionManager(alive, () => refreshAll(false));
 
   const loadChanges = async () => {
     const seq = ++changesSeq;
@@ -717,7 +961,7 @@ export async function imports(page, opts = {}) {
 
   let cfgCtrl;
   const refreshAll = async (throwOnFail = false) => {
-    const [okQ, okC, okCfg] = await Promise.all([loadQuota(false), loadChanges(), cfgCtrl ? cfgCtrl.loadConfig() : Promise.resolve(true)]);
+    const [okQ, okC, okCfg] = await Promise.all([subscriptions.load(), loadChanges(), cfgCtrl ? cfgCtrl.loadConfig() : Promise.resolve(true)]);
     if (throwOnFail && (!okQ || !okC || !okCfg)) {
       throw new Error('部分列表刷新失败');
     }
@@ -729,7 +973,7 @@ export async function imports(page, opts = {}) {
   page.replaceChildren(
     pasteCtrl.card,
     manualNodeCard(() => refreshAll(true), alive),
-    quotaWrap,
+    subscriptions.card,
     cfgCtrl.card,
     changesWrap);
 

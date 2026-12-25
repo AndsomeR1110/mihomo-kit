@@ -1,4 +1,4 @@
-import { h, api, live, act, bytes, plain, refresh, copyText, hashQuery, currentRoute, isRoute, nextSub, isSub } from './core.js';
+import { h, api, live, act, toast, bytes, plain, refresh, copyText, hashQuery, currentRoute, isRoute, nextSub, isSub, ApiError } from './core.js';
 import { amount, bars, categoryBar, color, columns, hideTip, moments, percent, quotaCard, seg, tile } from './charts.js';
 import { cc } from './proxies.js';
 import { regionCode, logLine } from './parse.js';
@@ -126,10 +126,17 @@ async function mountUsage(body, ctx) {
   live(20000, async () => { if (state.range === 'today' && !document.querySelector('.tip:not([hidden])')) await draw(); }, scope);
 }
 
+const ongoingConnectionWrites = new Set();
+
 async function mountConnections(body, ctx) {
   let latest = { total: 0, connections: [], queried: '' };
   let connError = null;
-  let connSeq = 0;
+  let readSeq = 0;
+  // 断开连接属于变更：进行中暂停读取，旧的读取结果按代次作废，全部结束后再权威刷新一次
+  let mutatingCount = 0;
+  let mutGen = 0;
+  let closingAll = false;
+  const closing = new Set();
   const stat = h('span.quiet.small');
   const tableBox = h('div');
 
@@ -143,8 +150,9 @@ async function mountConnections(body, ctx) {
     oninput: (e) => { state.connQuery = e.currentTarget.value; load(); },
   });
 
-  const connKey = (c) => (c?.id != null
-    ? 'id:' + String(c.id)
+  const connId = (c) => typeof c?.id === 'string' ? c.id.trim() : '';
+  const connKey = (c) => (connId(c)
+    ? 'id:' + connId(c)
     : [c?.host || '', c?.app || '', c?.service || '', c?.rule || '', (c?.chain || []).join('>')].join('\x1f'));
 
   const renderError = () => {
@@ -157,13 +165,89 @@ async function mountConnections(body, ctx) {
     )]);
   };
 
+  const rerender = () => {
+    if (!ctx.alive()) return;
+    if (connError) renderError();
+    else renderTable(latest.queried);
+  };
+
+  const closeFailMsg = (e, what) => (e?.code === 'kernel_down'
+    ? `内核未运行，无法${what}`
+    : `${what}失败：${e?.message || '请稍后重试'}`);
+
+  const mutate = async (fn) => {
+    mutatingCount++;
+    mutGen++;
+    readSeq++;
+    let release;
+    const pending = new Promise((resolve) => { release = resolve; });
+    ongoingConnectionWrites.add(pending);
+    try {
+      return await fn();
+    } finally {
+      ongoingConnectionWrites.delete(pending);
+      release();
+      if (--mutatingCount === 0 && ctx.alive()) await load();
+    }
+  };
+
+  const closeOne = async (c) => {
+    const id = connId(c);
+    if (!id || closing.has(id) || closingAll || !ctx.alive()) return;
+    closing.add(id);
+    syncCloseAll();
+    rerender();
+    try {
+      await mutate(async () => {
+        const r = await api('DELETE', '/api/connections?id=' + encodeURIComponent(id));
+        if (!ctx.alive()) return;
+        if (r?.ok !== true || r.closed !== 'one' || r.id !== id) throw new ApiError('bad_response', '返回状态不明确，请刷新列表核实');
+        toast(`已断开 ${c.host || '该连接'}`);
+      });
+    } catch (e) {
+      if (ctx.alive()) toast(closeFailMsg(e, '断开连接'));
+    } finally {
+      closing.delete(id);
+      if (ctx.alive()) { syncCloseAll(); rerender(); }
+    }
+  };
+
+  const closeAllBtn = h('button.danger', {
+    type: 'button',
+    title: '断开当前全部活跃连接，程序会自动重连',
+    onclick: async () => {
+      if (closingAll || ongoingConnectionWrites.size || !ctx.alive()) return;
+      if (!confirm('断开当前全部活跃连接？程序会自动重连。')) return;
+      closingAll = true;
+      syncCloseAll();
+      rerender();
+      try {
+        await mutate(async () => {
+          const r = await api('DELETE', '/api/connections');
+          if (!ctx.alive()) return;
+          if (r?.ok !== true || r.closed !== 'all') throw new ApiError('bad_response', '返回状态不明确，请刷新列表核实');
+          toast('已断开全部活跃连接，程序会自动重连');
+        });
+      } catch (e) {
+        if (ctx.alive()) toast(closeFailMsg(e, '全部断开'));
+      } finally {
+        closingAll = false;
+        if (ctx.alive()) { syncCloseAll(); rerender(); }
+      }
+    },
+  });
+  const syncCloseAll = () => {
+    closeAllBtn.disabled = closingAll || closing.size > 0 || ongoingConnectionWrites.size > 0;
+    closeAllBtn.textContent = closingAll ? '正在断开…' : '全部断开';
+  };
+  syncCloseAll();
+
   const pauseBtn = h('button', {
     type: 'button',
     onclick: () => {
       state.connPaused = !state.connPaused;
       syncPause();
-      if (connError) renderError();
-      else renderTable(latest.queried);
+      rerender();
     },
   });
   const syncPause = () => {
@@ -189,37 +273,57 @@ async function mountConnections(body, ctx) {
     refresh(tableBox, [
       h('section.card', null,
         list.length
-          ? h('.scroll', null, h('table.conn-table', null,
+          ? h('.scroll.conn-scroll', null, h('table.conn-table', { 'aria-label': '实时连接' },
             h('thead', null, h('tr', null,
               h('th', null, '应用'),
               h('th', null, '目标域名 / 服务'),
               h('th', null, '命中规则'),
               h('th', null, '路由链路'),
               h('th.num', null, '下载'),
-              h('th.num', null, '上传'))),
+              h('th.num', null, '上传'),
+              h('th.act', null, '操作'))),
             h('tbody', null, list.map((c) => {
               const chain = c.chain || [];
               const end = chain[chain.length - 1] || '';
               const code = regionCode(end);
               return h('tr', null,
-                h('td', null, h('span.app-badge', null, c.app || '系统')),
-                h('td', null, h('.conn-host', null, h('b', { title: c.host }, c.host || '—'), c.service && h('small', null, c.service))),
-                h('td', null, h('span.pill.soft.rule-pill', { title: c.rule }, (c.rule || '—').replace(',', ' · '))),
-                h('td', null, h('.conn-chain', null, code && cc(code), h('span', { title: chain.join(' → ') }, chain.map(plain).join(' → ') || '—'))),
-                h('td.num', null, bytes(c.down)),
-                h('td.num', null, bytes(c.up)));
+                h('td.conn-app', null, h('span.app-badge', { title: c.app }, c.app || '系统')),
+                h('td.conn-target', null, h('.conn-host', null, h('b', { title: c.host }, c.host || '—'), c.service && h('small', null, c.service))),
+                h('td.conn-rule', { 'data-label': '命中规则' }, h('span.pill.soft.rule-pill', { title: c.rule }, (c.rule || '—').replace(',', ' · '))),
+                h('td.conn-route', { 'data-label': '路由链路' }, h('.conn-chain', null, code && cc(code), h('span', { title: chain.join(' → ') }, chain.map(plain).join(' → ') || '—'))),
+                h('td.num.conn-down', { 'data-label': '下载' }, h('span', null, bytes(c.down))),
+                h('td.num.conn-up', { 'data-label': '上传' }, h('span', null, bytes(c.up))),
+                h('td.act', null, closeBtn(c)));
             }))))
           : h('p.quiet.small', null, queried ? `没有包含「${queried}」的活跃连接` : '当前没有活跃连接')),
     ]);
   };
 
+  const closeBtn = (c) => {
+    const id = connId(c);
+    const busy = id !== '' && closing.has(id);
+    return h('button.mini.danger-soft', {
+      type: 'button',
+      disabled: !id || busy || closingAll,
+      title: id ? `断开 ${c.host || '这条连接'}` : '缺少连接 ID，无法单独断开',
+      'aria-label': `断开 ${c.host || '这条连接'}`,
+      onclick: () => { closeOne(c); },
+    }, busy ? '断开中' : '断开');
+  };
+
   const load = async () => {
-    const seq = ++connSeq;
+    if (!ctx.alive() || mutatingCount > 0) return;
+    const seq = ++readSeq;
+    const startMutGen = mutGen;
+    if (ongoingConnectionWrites.size) await Promise.all(ongoingConnectionWrites);
+    const isCurrent = () => ctx.alive() && seq === readSeq && startMutGen === mutGen && mutatingCount === 0;
+    if (!isCurrent()) return;
+    syncCloseAll();
     const q = state.connQuery.trim();
     try {
       if (!q) {
         const res = await api('GET', '/api/connections');
-        if (!ctx.alive() || seq !== connSeq) return;
+        if (!isCurrent()) return;
         connError = null;
         latest = { total: Number(res?.total) || (res?.connections || []).length, connections: res?.connections || [], queried: '' };
       } else {
@@ -227,7 +331,7 @@ async function mountConnections(body, ctx) {
           api('GET', '/api/connections'),
           api('GET', '/api/connections?host=' + encodeURIComponent(q)),
         ]);
-        if (!ctx.alive() || seq !== connSeq) return;
+        if (!isCurrent()) return;
         const ql = q.toLowerCase();
         const matchLocal = (c) => [c.host, c.service, c.app, c.rule, ...(c.chain || [])].some((v) => String(v || '').toLowerCase().includes(ql));
         const hostItems = hostRes?.connections || [];
@@ -252,17 +356,19 @@ async function mountConnections(body, ctx) {
       }
       renderTable(q);
     } catch (e) {
-      if (!ctx.alive() || seq !== connSeq) return;
+      if (!isCurrent()) return;
       connError = e;
       renderError();
     }
   };
 
-  const toolbar = h('section.card.toolbar', null,
+  const toolbar = h('section.card.toolbar.conn-toolbar', null,
     h('.row.tool-main', null,
       h('label.searchbox', null, h('i.ico.search', { 'aria-hidden': 'true' }), search),
-      pauseBtn,
-      h('button.plain', { type: 'button', onclick: act(load) }, '刷新')),
+      h('.row.tool-acts', null,
+        pauseBtn,
+        h('button.plain', { type: 'button', onclick: act(load) }, '刷新'),
+        closeAllBtn)),
     stat);
 
   if (!ctx.alive()) return;

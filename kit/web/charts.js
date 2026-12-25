@@ -89,7 +89,7 @@ export function moments(hours) {
 }
 
 // 进度条分十段，一段一成，走到哪一段那段按比例填
-const meter = (share, tone) => h('.meter' + (tone ? '.' + tone : ''), { role: 'img', 'aria-label': '已用 ' + percent(share) },
+export const meter = (share, tone) => h('.meter' + (tone ? '.' + tone : ''), { role: 'img', 'aria-label': '已用 ' + percent(share) },
   Array.from({ length: 10 }, (_, i) => h('i', { style: { '--f': Math.max(0, Math.min(1, share * 10 - i)) * 100 + '%' } })));
 
 export function quotaCard(s, refresh) {

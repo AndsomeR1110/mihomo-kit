@@ -87,6 +87,23 @@ export async function api(method, path, body) {
   return j;
 }
 
+export function providerUpdateResult(result, label) {
+  const { updated, failed, ok } = result;
+  if (!Array.isArray(updated) || !Array.isArray(failed) || (failed.length === 0 && ok !== true)) {
+    throw new ApiError('bad_response', '更新结果不明确，请刷新列表核实');
+  }
+  if (!failed.length) return { text: updated.length ? `${label}更新完成，成功 ${updated.length} 项` : `没有需要更新的${label}`, tone: 'good' };
+  const details = failed.map((item) => `${item?.name || '未知来源'}：${item?.error || '更新失败'}`).join('；');
+  return { text: `${label}更新${updated.length ? '部分失败' : '失败'}，成功 ${updated.length} 项、失败 ${failed.length} 项。 ${details}`, tone: 'bad' };
+}
+
+export function providerDate(value) {
+  const date = value && new Date(value);
+  return date && Number.isFinite(date.getTime())
+    ? date.toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
+    : '—';
+}
+
 export function toast(text) {
   const host = document.getElementById('toast');
   if (!host) return;

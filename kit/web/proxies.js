@@ -15,9 +15,19 @@ export function groupKind(g) {
 export const delayOf = (g) => (g.members.find((m) => m.name === g.now) || { delay: -1 }).delay;
 
 export async function openPanel() {
-  const w = window.open('', '_blank');
-  const { url } = await api('GET', '/api/panel');
-  if (w) { w.opener = null; w.location = url; } else location = url;
+  const popup = window.open('', '_blank');
+  if (popup) popup.opener = null;
+  try {
+    const { url } = await api('GET', '/api/panel');
+    if (typeof url !== 'string' || !url) throw new Error('没有可用的进阶面板地址');
+    const link = (popup?.document || document).createElement('a');
+    link.href = url;
+    link.rel = 'noopener noreferrer';
+    link.click();
+  } catch (e) {
+    popup?.close();
+    throw e;
+  }
 }
 
 export async function testAll(after) {

@@ -1,4 +1,4 @@
-import { h, api, act, toast, toggle, live, refresh, hashQuery, currentRoute, isRoute, nextSub, isSub } from './core.js';
+import { h, api, act, toast, toggle, live, refresh, hashQuery, currentRoute, isRoute, nextSub, isSub, providerDate, providerUpdateResult, ApiError } from './core.js';
 import { lookPicker } from './theme.js';
 import { seg } from './charts.js';
 import { updateCard, lastUpdate, checkNow } from './update.js';
@@ -6,12 +6,152 @@ import { advanced } from './switch.js';
 import { openPanel } from './proxies.js';
 import { renderAgent } from './agent.js';
 
-const TABS = [['general', '常规与外观'], ['agent', 'Agent 与 MCP']];
+const TABS = [['general', '常规与外观'], ['kernel', '内核与规则集'], ['agent', 'Agent 与 MCP']];
 const setting = (title, text, control) => h('.setting', null, h('div', null, h('h3', null, title), text && h('p.quiet.small', null, text)), control);
+
+let pendingKernelWrite;
+
+async function drawKernel(body, alive, scope) {
+  let state = null;
+  let stale = false;
+  let readSeq = 0;
+  let mutatingCount = 0;
+  let mutGen = 0;
+  let busy = false;
+  const cards = h('.sections');
+  const feedback = h('p.card.small.provider-feedback', { role: 'status', hidden: true });
+  const readError = h('section.card.stack', { hidden: true });
+  body.replaceChildren(feedback, cards, readError);
+
+  const report = (text, tone = 'good') => {
+    feedback.className = 'card small provider-feedback ' + tone;
+    feedback.textContent = text;
+    feedback.hidden = false;
+  };
+  const mutate = async (label, request, result) => {
+    if (!alive() || busy || stale || pendingKernelWrite) return;
+    busy = true;
+    mutatingCount++;
+    mutGen++;
+    readSeq++;
+    draw();
+    report(label + '中…', 'quiet');
+    let release;
+    pendingKernelWrite = new Promise((resolve) => { release = resolve; });
+    try {
+      const r = await request();
+      if (alive()) {
+        const message = result(r);
+        report(message.text, message.tone);
+      }
+    } catch (e) {
+      if (alive()) report(label + '失败：' + (e?.message || '请稍后重试'), 'bad');
+    } finally {
+      mutatingCount--;
+      pendingKernelWrite = null;
+      release();
+      try {
+        if (alive()) await load();
+      } finally {
+        busy = false;
+        if (alive()) draw();
+      }
+    }
+  };
+
+  const retry = () => h('button.mini', { type: 'button', onclick: act(load) }, '重试');
+  const op = (label, method, path, payload, success, accept = () => true) =>
+    mutate(label, () => api(method, path, payload), (r) => {
+      if (r.ok !== true || !accept(r)) throw new ApiError('bad_response', '返回状态不明确，请刷新内核状态核实');
+      return { text: success };
+    });
+  const isHttp = (p) => /^http$/i.test(p.vehicle_type);
+  const updateRules = (name) => {
+    if (!state?.running || (name !== undefined && (!name.trim() || !state.rule_providers.some((p) => p.name === name && isHttp(p))))) return;
+    return mutate(name ? '更新规则集「' + name + '」' : '更新全部规则集',
+      () => api('POST', '/api/providers/rules/update', name === undefined ? {} : { name }),
+      (r) => providerUpdateResult(r, name ? '规则集「' + name + '」' : '规则集'));
+  };
+  const metric = (label, value) => h('div.tile.kernel-fact', null, h('span.label', null, label), h('b.provider-truncate', { title: value }, value));
+  const button = (label, fn, disabled = false, cls = 'mini') =>
+    h('button.' + cls, { type: 'button', disabled: busy || stale || disabled, onclick: fn }, label);
+
+  function draw() {
+    if (!state) return;
+    const { running, version, mode, tun, mixed_port, allow_lan, rule_providers: rules } = state;
+    const lan = h('input.switch', {
+      type: 'checkbox', role: 'switch', 'aria-label': '允许局域网共享', checked: allow_lan, disabled: busy || stale,
+      onchange: (e) => {
+        const checked = e.currentTarget.checked;
+        return op('保存局域网共享设置', 'PATCH', '/api/kernel', { allow_lan: checked },
+          checked ? '已开启局域网共享' : '已关闭局域网共享', (r) => r.allow_lan === checked);
+      },
+    });
+    refresh(cards, [
+      h('section.card.stack.kernel-card', null,
+        h('header', null, h('h2', null, '内核状态与运维'),
+          h('span.pill.' + (running ? 'accent' : 'warn-pill'), null, running ? '运行中' : '内核未运行')),
+        !running && h('.row.spread.kernel-offline', null,
+          h('p.quiet.small', null, '当前显示已保存的配置。启动内核后可重试读取版本与规则集。'), retry()),
+        h('.kernel-facts', null,
+          metric('内核版本', version || '—'), metric('运行模式', mode || '—'),
+          metric('TUN', running ? (tun ? '已开启' : '已关闭') : '—'), metric('混合端口', mixed_port > 0 ? String(mixed_port) : '—')),
+        setting('允许局域网共享', '允许同一局域网内的设备通过此电脑的混合端口使用代理。', lan),
+        h('.kernel-ops.stack', null,
+          h('.row.provider-actions', null,
+            button('重载配置', () => running && op('重载配置', 'POST', '/api/kernel/reload', undefined, '配置校验通过，已热加载', (r) => typeof r.version === 'string'), !running),
+            button('清理 Fake-IP 缓存', () => running && op('清理 Fake-IP 缓存', 'POST', '/api/kernel/flush-fakeip', undefined, '已清理 Fake-IP 缓存'), !running),
+            h('button.mini.plain', { type: 'button', onclick: act(openPanel) }, '进阶面板 zashboard')),
+          h('p.quiet.small', null, '重载会先执行 mihomo -t 校验，校验通过后热加载。'))),
+      h('section.card.stack.rules-card', null,
+        h('header', null, h('.row', null, h('h2', null, '规则集'), h('span.pill.soft', null, `共 ${rules.length} 个`)),
+          button('全部更新规则集', () => updateRules(), !running || !rules.some(isHttp), 'mini.primary')),
+        !rules.length && h('p.quiet.small', null, running ? '当前没有规则集。' : '内核运行后会显示规则集。'),
+        rules.length > 0 && h('.rule-grid', null, rules.map((p) => h('article.provider-item.stack', null,
+          h('.row.spread.provider-head', null,
+            h('h3.provider-truncate', { title: p.name }, p.name),
+            h('span.pill.accent', null, `${p.rule_count ?? 0} 条`)),
+          h('.row', null, h('span.pill.soft', null, p.behavior || '—'), h('span.pill.soft', null, p.vehicle_type || '—')),
+          h('.row.spread.rule-footer', null,
+            h('p.quiet.small', null, '最近更新 ', providerDate(p.updated_at)),
+            button('更新', () => updateRules(p.name), !running || !isHttp(p) || !p.name)))))),
+    ]);
+  }
+
+  async function load() {
+    if (!alive() || mutatingCount > 0) return;
+    const seq = ++readSeq;
+    const startMutGen = mutGen;
+    if (pendingKernelWrite) await pendingKernelWrite;
+    const isCurrent = () => alive() && seq === readSeq && startMutGen === mutGen && mutatingCount === 0;
+    if (!isCurrent()) return;
+    try {
+      const r = await api('GET', '/api/kernel');
+      if (!isCurrent()) return;
+      if (typeof r.running !== 'boolean' || typeof r.allow_lan !== 'boolean' || !Array.isArray(r.rule_providers)) {
+        throw new ApiError('bad_response', '内核状态返回格式异常');
+      }
+      state = r;
+      stale = false;
+      readError.hidden = true;
+      draw();
+    } catch (e) {
+      if (!isCurrent()) return;
+      stale = true;
+      draw();
+      readError.hidden = false;
+      readError.replaceChildren(h('h2', null, '内核状态读取失败'), h('p.bad.small', null, e?.message || '请稍后重试'), h('.row', null, retry()));
+    }
+  }
+
+  await load();
+  if (alive()) live(5000, load, scope);
+}
 
 export async function settings(page, opts = {}) {
   const rt = opts.rt ?? currentRoute();
-  let tab = (opts?.alias === 'agent' || hashQuery().get('tab') === 'agent') ? 'agent' : 'general';
+  const requested = opts.alias === 'agent' ? 'agent' : hashQuery().get('tab');
+  let tab = TABS.some(([key]) => key === requested) ? requested : 'general';
 
   const tabBar = h('.row.spread.subtab-bar');
   const body = h('.sections');
@@ -63,6 +203,8 @@ export async function settings(page, opts = {}) {
     try {
       if (tab === 'agent') {
         await renderAgent(body, alive);
+      } else if (tab === 'kernel') {
+        await drawKernel(body, alive, { rt, sub: st });
       } else {
         await drawGeneral(st);
         if (!alive()) return;
@@ -80,10 +222,14 @@ export async function settings(page, opts = {}) {
     }
   };
 
-  const drawBar = () => tabBar.replaceChildren(
-    seg(TABS, tab, (k) => switchTab(k), '设置分组'),
-    h('span.quiet.small', null, tab === 'agent' ? '通过自然语言、CLI 或 MCP 协议让 AI Agent 安全接管配置' : '主题外观、代理接管方式、自动更新与用量隐私设置'));
+  const drawBar = () => {
+    tabBar.replaceChildren(seg(TABS, tab, (k) => switchTab(k), '设置分组'));
+    if (tab !== 'kernel') {
+      tabBar.append(h('span.quiet.small', null, tab === 'agent'
+        ? '通过自然语言、CLI 或 MCP 协议让 AI Agent 安全接管配置'
+        : '主题外观、代理接管方式、自动更新与用量隐私设置'));
+    }
+  };
 
-  drawBar();
   await switchTab(tab);
 }

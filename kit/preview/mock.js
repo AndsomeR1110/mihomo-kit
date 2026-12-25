@@ -72,6 +72,28 @@
   st.usage = usage; st.day = day; st.S = S;
   const R = st.routes;
 
+  const earlier = (minutes) => new Date(Date.now() - minutes * 6e4).toISOString();
+  let subscriptions = st.quota.subscriptions.map((s, i) => ({
+    ...s, name: s.id, type: 'http', vehicle_type: 'HTTP', count: i ? 24 : 86,
+    url_host: i ? 'https://relay.example.net/•••' : 'https://sub.example.com/•••',
+    interval: i ? 7200 : 3600, updated_at: earlier(i ? 42 : 12),
+  }));
+  const ruleProviders = [
+    { name: 'ai', behavior: 'domain', vehicle_type: 'HTTP', format: 'mrs', rule_count: 184, updated_at: earlier(16) },
+    { name: 'cn', behavior: 'domain', vehicle_type: 'HTTP', format: 'mrs', rule_count: 64312, updated_at: earlier(23) },
+    { name: 'cn-ip', behavior: 'ipcidr', vehicle_type: 'HTTP', format: 'mrs', rule_count: 9156, updated_at: earlier(23) },
+    { name: 'dev', behavior: 'classical', vehicle_type: 'HTTP', format: 'yaml', rule_count: 308, updated_at: earlier(35) },
+    { name: 'lan', behavior: 'ipcidr', vehicle_type: 'File', format: 'yaml', rule_count: 34, updated_at: earlier(135) },
+    { name: 'youtube', behavior: 'domain', vehicle_type: 'HTTP', format: 'text', rule_count: 521, updated_at: earlier(46) },
+  ];
+  st.fakeIpCache = new Map([['claude.ai', '198.18.0.42']]);
+  const mockError = (code, message, status = 400) => Object.assign(new Error(message), { code, status });
+  const requireKernel = () => {
+    if (!st.kernel.running) throw mockError('kernel_down', '内核未运行', 503);
+  };
+  const quotaView = () => ({ subscriptions: subscriptions.map(({ name, title, used, total, left, expire, estimated, at, page, level, error }) =>
+    ({ id: name, title, used, total, left, expire, estimated, at, page, level, error })) });
+
   // ---- 策略组与节点 ----
   const NODES = {
     HK: ['🇭🇰 香港 01 · IEPL', '🇭🇰 香港 02 · BGP', '🇭🇰 香港 03 · 轻量', '🇭🇰 香港 04 · 备用'],
@@ -134,6 +156,7 @@
     before: snap?.before ?? null,
     after: snap?.after ?? null,
     routeSnap: snap?.routeSnap ?? null,
+    subsSnap: snap?.subsSnap ?? (snap?.before == null ? null : subscriptions.map((s) => ({ ...s }))),
   });
 
   const sw = st.sw = {
@@ -229,6 +252,16 @@ rules:
   - RULE-SET,cn,DIRECT
   - MATCH,默认出口`;
 
+  function renderProviders(text, providers) {
+    const entries = providers.map((s) => {
+      const key = /^[a-zA-Z0-9_-]+$/.test(s.name) ? s.name : JSON.stringify(s.name);
+      return `  ${key}:\n    type: ${s.type}\n    url: 〈已隐藏〉\n    interval: ${s.interval}`;
+    });
+    const block = entries.length ? 'proxy-providers:\n' + entries.join('\n') : 'proxy-providers: {}';
+    return text.replace(/^proxy-providers:[^\n]*(?:\n +[^\n]*)*/m, block);
+  }
+  configText = renderProviders(configText, subscriptions);
+
   sw.changes = [
     makeChange('Claude 单独走 美国组', '网页', { before: configText, after: configText, routeSnap: { custom: {}, sites: [['example-school.edu', 'direct'], ['process:Telegram.exe', 'SG']] } }, new Date(Date.now() - 12 * 6e4)),
     makeChange('导入 1 条订阅链接，新增 14 个节点', '网页', null, new Date(Date.now() - 49 * 6e4)),
@@ -249,7 +282,7 @@ rules:
 
   // ---- 实时连接与日志 ----
   let connTick = 0;
-  const CONNS = [
+  let connections = [
     { host: 'rr4---sn-ogueln7z.googlevideo.com', service: 'YouTube', app: 'Chrome', chain: ['默认出口', '香港组', '🇭🇰 香港 01 · IEPL'], rule: 'RuleSet,youtube', up: 412000, down: 48200000 },
     { host: 'claude.ai', service: 'Claude', app: 'Claude', chain: ['Claude', '美国组', '🇺🇸 美国 02 · 洛杉矶'], rule: 'DomainSuffix,claude.ai', up: 184000, down: 3420000 },
     { host: 'api2.cursor.sh', service: 'Cursor', app: 'Cursor', chain: ['默认出口', '美国组', '🇺🇸 美国 02 · 洛杉矶'], rule: 'RuleSet,ai', up: 520000, down: 2150000 },
@@ -260,7 +293,7 @@ rules:
     { host: 'x.com', service: 'X / Twitter', app: 'Chrome', chain: ['默认出口', '日本组', '🇯🇵 日本 01 · 东京'], rule: 'RuleSet,social', up: 62000, down: 780000 },
     { host: 'steamcontent.com', service: 'Steam', app: 'Steam', chain: ['DIRECT'], rule: 'RuleSet,steam-cn', up: 210000, down: 64200000 },
     { host: 'upos-sz-mirrorcos.bilivideo.com', service: '哔哩哔哩', app: 'Edge', chain: ['DIRECT'], rule: 'RuleSet,cn', up: 118000, down: 28900000 },
-  ];
+  ].map((connection, i) => ({ id: 'demo/连接+' + (i + 1), ...connection }));
 
   const KERNEL_LOGS = [
     'time="2026-12-25T17:58:02+08:00" level=info msg="Start initial configuration in progress"',
@@ -305,13 +338,130 @@ rules:
   R['POST /api/update/snooze'] = () => { st.update.notify = false; return st.update; };
   R['GET /api/settings'] = () => st.settings;
   R['PATCH /api/settings'] = (q, b) => Object.assign(st.settings, b);
-  R['GET /api/quota'] = R['POST /api/quota/refresh'] = () => { st.quota.subscriptions.forEach((s) => { s.at = new Date(); }); return st.quota; };
+  R['GET /api/quota'] = quotaView;
+  R['POST /api/quota/refresh'] = () => { subscriptions.forEach((s) => { s.at = new Date().toISOString(); }); return quotaView(); };
+  R['GET /api/subscriptions'] = () => ({
+    kernel_running: st.kernel.running,
+    subscriptions: subscriptions.map(({ id, ...s }) => ({
+      ...s, vehicle_type: st.kernel.running ? s.vehicle_type : '', count: st.kernel.running ? s.count : 0,
+      updated_at: st.kernel.running ? s.updated_at : '', page: s.page || '', error: s.error || '', expire: s.expire || '',
+    })),
+  });
+
+  const updateProviders = (items, name, quota = false) => {
+    requireKernel();
+    if (name && (!name.trim() || name === '.' || name === '..')) throw mockError('bad_name', '请检查来源名称');
+    const targets = name ? items.filter((it) => it.name === name) : items.filter((it) => it.vehicle_type === 'HTTP');
+    const updated = [];
+    const failed = [];
+    if (name && !targets.length) failed.push({ name, error: '找不到此来源' });
+    for (const it of targets) {
+      if (it.vehicle_type !== 'HTTP') {
+        failed.push({ name: it.name, error: '本地文件来源不能远程更新' });
+        continue;
+      }
+      it.updated_at = new Date().toISOString();
+      if (quota) it.at = it.updated_at;
+      updated.push(it.name);
+    }
+    return { ok: failed.length === 0, updated, failed };
+  };
+  R['POST /api/subscriptions/update'] = (q, { name } = {}) => updateProviders(subscriptions, name, true);
+
+  const findSubscription = (name) => {
+    if (!name?.trim()) throw mockError('no_name', '请指定订阅名称');
+    const index = subscriptions.findIndex((s) => s.name === name);
+    if (index < 0) throw mockError('no_provider', '配置中没有这个订阅', 404);
+    return index;
+  };
+  const writeSubscriptions = (what, next, oldName, newName) => {
+    const before = configText;
+    const subsSnap = subscriptions.map((s) => ({ ...s }));
+    configText = renderProviders(configText, next);
+    if (oldName !== newName) {
+      configText = configText.replace(/^(    use: )\[([^\n]*)\]$/gm, (line, prefix, names) => {
+        const refs = names.split(',').map((n) => n.trim()).filter(Boolean);
+        const old = refs.findIndex((n) => n === oldName || n === JSON.stringify(oldName));
+        if (old < 0) return line;
+        refs.splice(old, 1, ...(newName ? [JSON.stringify(newName)] : []));
+        return prefix + '[' + refs.join(', ') + ']';
+      });
+    }
+    subscriptions = next;
+    note(what, { before, after: configText, subsSnap });
+  };
+  R['PATCH /api/subscriptions'] = (q, { name, new_name = name, url = '', interval } = {}) => {
+    const index = findSubscription(name);
+    if (new_name !== name) {
+      if (!new_name || new_name.trim() !== new_name || [...new_name].length > 64 || /[\p{Cc}'"\u2028\u2029]/u.test(new_name) || new_name.includes('://')) {
+        throw mockError('bad_name', '新名称限 1 到 64 个字符，不能有首尾空白、控制字符、引号或链接');
+      }
+      if (subscriptions.some((s) => s.name === new_name)) throw mockError('duplicate_name', '已有同名订阅，请换一个名称', 409);
+    }
+    if (interval !== undefined && (!Number.isInteger(interval) || interval < 300 || interval > 604800)) {
+      throw mockError('bad_interval', '更新间隔须为 300 到 604800 秒');
+    }
+    const current = subscriptions[index];
+    let urlHost = current.url_host;
+    if (url) {
+      try {
+        if (!/^https?:\/\/[^/]/i.test(url) || /[\p{White_Space}\p{Cc}\\"<>]|%(?![\da-f]{2})/iu.test(url)) throw new Error();
+        const u = new URL(url);
+        if (!u.hostname || u.port === '0' || url.split(/[/?#]/)[2].endsWith(':')) throw new Error();
+        urlHost = u.protocol + '//' + u.host + '/•••';
+      } catch {
+        throw mockError('bad_url', '订阅链接须为有效的 http 或 https 地址');
+      }
+    }
+    const changed = name !== new_name || !!url || (interval !== undefined && interval !== current.interval);
+    if (changed) {
+      const next = subscriptions.slice();
+      next[index] = { ...current, name: new_name, interval: interval ?? current.interval, url_host: urlHost, page: url ? '' : current.page };
+      writeSubscriptions('修改订阅 ' + name, next, name, new_name);
+    }
+    return { ok: true, changed, name: new_name };
+  };
+  R['DELETE /api/subscriptions'] = (q) => {
+    const name = q.get('name');
+    const index = findSubscription(name);
+    writeSubscriptions('删除订阅 ' + name, subscriptions.filter((_, i) => i !== index), name);
+    return { ok: true, deleted: name };
+  };
+
+  const allowLan = () => /^allow-lan:\s*true\s*$/m.test(configText);
+  R['GET /api/kernel'] = () => ({
+    running: st.kernel.running, version: st.kernel.running ? st.kernel.version : '', allow_lan: allowLan(),
+    mixed_port: st.kernel.mixed_port, mode: sw.mode, tun: st.kernel.running && sw.on && sw.way === 'tun',
+    rule_providers: st.kernel.running ? ruleProviders : [],
+  });
+  R['PATCH /api/kernel'] = (q, { allow_lan } = {}) => {
+    if (typeof allow_lan !== 'boolean') throw mockError('no_setting', '请指定 allow_lan 为 true 或 false');
+    const line = 'allow-lan: ' + allow_lan;
+    configText = /^allow-lan:.*$/m.test(configText)
+      ? configText.replace(/^allow-lan:.*$/m, line) : line + '\n' + configText;
+    return { ok: true, allow_lan };
+  };
+  R['POST /api/kernel/reload'] = () => {
+    requireKernel();
+    if (!configText.trim()) throw mockError('no_config', '还没有 config.yaml', 409);
+    KERNEL_LOGS.push('time="' + new Date().toISOString() + '" level=info msg="Configuration checked and reloaded"');
+    return { ok: true, version: st.kernel.version };
+  };
+  R['POST /api/kernel/flush-fakeip'] = () => {
+    requireKernel();
+    st.fakeIpCache.clear();
+    KERNEL_LOGS.push('time="' + new Date().toISOString() + '" level=info msg="Fake-IP cache flushed"');
+    return { ok: true };
+  };
+  R['POST /api/providers/rules/update'] = (q, { name } = {}) => updateProviders(ruleProviders, name);
+
+
   R['GET /api/usage'] = usage;
   R['GET /api/usage/timeline'] = timeline;
   R['DELETE /api/usage'] = () => { rows.length = 0; return { ok: true }; };
   R['GET /api/live'] = () => ({
     running: st.kernel.running && sw.on,
-    connections: 44 + Math.round(8 * Math.random()),
+    connections: connections.length,
     up: Math.round(9e4 + 1.1e5 * Math.random()),
     down: Math.round(2.1e6 + 1.8e6 * Math.random()),
     items: [['youtube', 2.4e6], ['claude', 1.4e5], ['github', 8.5e4], ['cursor', 6.2e4]].map(([k, n]) => ({
@@ -438,7 +588,8 @@ rules:
   R['POST /api/import'] = (q, b = {}) => {
     const text = String(b.text || '').trim();
     if (!text) throw Object.assign(new Error('请粘贴订阅链接、分享链接或 Clash 节点配置'), { code: 'no_text' });
-    const subs = (text.match(/https?:\/\/\S+/gi) || []).length;
+    const subscriptionLinks = text.match(/https?:\/\/\S+/gi) || [];
+    const subs = subscriptionLinks.length;
     const links = (text.match(/(?:vless|vmess|trojan|ss|ssr|hysteria2|hy2|tuic|anytls|socks5):\/\/\S+/gi) || []).length;
     const yaml = /^\s*proxies:\s*$/m.test(text) || /^\s*-\s*name:\s*/m.test(text);
     const addedNames = extractImportedNodeNames(text);
@@ -456,6 +607,21 @@ rules:
     }
     const pureSingleSub = subs === 1 && links === 0 && !yaml;
     const replacedMain = Boolean(b.replace && pureSingleSub);
+    for (const [i, raw] of subscriptionLinks.entries()) {
+      let url;
+      try { url = new URL(raw); } catch { continue; }
+      const now = new Date().toISOString();
+      const name = replacedMain ? 'nodes' : 'sub-' + (++importSeq);
+      const row = {
+        id: name, name, title: replacedMain ? '主订阅' : '订阅 ' + name.slice(4), type: 'http', vehicle_type: 'HTTP',
+        url_host: url.protocol + '//' + url.host + '/•••', interval: 3600, count: 12 + i,
+        updated_at: now, at: now, level: 'unknown', total: 0, used: 0, left: 0, estimated: false,
+      };
+      const existing = subscriptions.findIndex((s) => s.name === name);
+      if (existing >= 0) subscriptions[existing] = row;
+      else subscriptions.push(row);
+    }
+    if (subs) configText = renderProviders(configText, subscriptions);
     const report = [];
     if (subs) report.push(`已拉取 ${subs} 条订阅链接（${replacedMain ? '替换主订阅' : '追加模式'}）`);
     if (links) report.push(`已解析 ${links} 条节点分享链接并合并至节点池`);
@@ -468,14 +634,26 @@ rules:
   };
 
   R['GET /api/connections'] = (q) => {
+    requireKernel();
     connTick++;
     const want = (q.get('host') || '').trim().toLowerCase();
-    const list = CONNS.map((c, i) => ({
+    const list = connections.map((c, i) => ({
       ...c,
       up: c.up + connTick * (1200 + i * 310),
       down: c.down + connTick * (28000 + i * 4200),
-    })).filter((c) => !want || c.host.toLowerCase().includes(want));
+    })).filter((c) => !want || c.host.toLowerCase().includes(want))
+      .sort((a, b) => b.up + b.down - a.up - a.down);
     return { total: list.length, connections: list.slice(0, 100) };
+  };
+
+  R['DELETE /api/connections'] = (q) => {
+    const id = (q.get('id') || '').trim();
+    if (q.getAll('id').length > 1 || (q.has('id') && (!id || id === '.' || id === '..'))) {
+      throw mockError('bad_id', '请检查连接 ID');
+    }
+    requireKernel();
+    connections = id ? connections.filter((c) => c.id !== id) : [];
+    return id ? { ok: true, closed: 'one', id } : { ok: true, closed: 'all' };
   };
 
   R['GET /api/log'] = (q) => {
@@ -512,6 +690,7 @@ rules:
     const entry = sw.changes.find((c) => !c.undone && c.before !== null && c.before !== undefined);
     if (!entry) throw Object.assign(new Error('没有可以撤销的改动'), { code: 'nothing' });
     configText = entry.before;
+    if (entry.subsSnap) subscriptions = entry.subsSnap.map((s) => ({ ...s }));
     if (entry.routeSnap) {
       sw.custom = { ...entry.routeSnap.custom };
       sw.sites = entry.routeSnap.sites.map((x) => [...x]);
@@ -527,7 +706,7 @@ rules:
     const u = new URL(url, 'http://x'), f = R[(o.method || 'GET') + ' ' + u.pathname];
     let status = 200, body;
     try { body = f ? f(u.searchParams, o.body ? JSON.parse(o.body) : undefined) : (status = 404, { error: { code: 'not_found', message: '预览里没有这个功能' } }); }
-    catch (e) { status = 400; body = { error: { code: e.code || 'demo', message: e.message } }; }
+    catch (e) { status = e.status || 400; body = { error: { code: e.code || 'demo', message: e.message } }; }
     const text = JSON.stringify(body);
     return { ok: status < 300, status, text: async () => text, json: async () => JSON.parse(text) };
   };
