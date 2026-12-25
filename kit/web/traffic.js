@@ -180,6 +180,9 @@ async function mountConnections(body, ctx) {
       stat.textContent = list.length < total
         ? `已按流量展示前 ${list.length} 条 / 共 ${total} 条连接（输入关键词可查更多）${suffix}`
         : `共 ${total} 条活跃连接${suffix}`;
+    } else if (latest.hostTruncated || latest.localTruncated) {
+      const hostLimit = latest.hostTruncated ? '，后端最多返回前 100 条' : '';
+      stat.textContent = `匹配「${queried}」当前展示 ${list.length} 条（域名命中 ${latest.hostTotal} 条${hostLimit}，应用/服务/规则按流量前 100 条匹配）${suffix}`;
     } else {
       stat.textContent = `匹配「${queried}」共 ${list.length} 条（域名按全部连接检索，应用/服务/规则按流量前 100 条匹配）${suffix}`;
     }
@@ -227,14 +230,16 @@ async function mountConnections(body, ctx) {
         if (!ctx.alive() || seq !== connSeq) return;
         const ql = q.toLowerCase();
         const matchLocal = (c) => [c.host, c.service, c.app, c.rule, ...(c.chain || [])].some((v) => String(v || '').toLowerCase().includes(ql));
-        const hostList = hostRes?.connections || [];
+        const hostItems = hostRes?.connections || [];
+        const hostTotal = Number(hostRes?.total ?? hostItems.length);
+        const allItems = allRes?.connections || [];
         const hostCounts = new Map();
-        for (const c of hostList) {
+        for (const c of hostItems) {
           const k = connKey(c);
           hostCounts.set(k, (hostCounts.get(k) || 0) + 1);
         }
-        const merged = [...hostList];
-        for (const c of (allRes?.connections || []).filter(matchLocal)) {
+        const merged = [...hostItems];
+        for (const c of allItems.filter(matchLocal)) {
           const k = connKey(c);
           const n = hostCounts.get(k) || 0;
           if (n > 0) hostCounts.set(k, n - 1);
@@ -242,7 +247,8 @@ async function mountConnections(body, ctx) {
         }
         merged.sort((a, b) => ((Number(b.up) || 0) + (Number(b.down) || 0)) - ((Number(a.up) || 0) + (Number(a.down) || 0)));
         connError = null;
-        latest = { total: merged.length, connections: merged, queried: q };
+        latest = { connections: merged, queried: q, hostTotal,
+          hostTruncated: hostTotal > hostItems.length, localTruncated: Number(allRes?.total) > allItems.length };
       }
       renderTable(q);
     } catch (e) {

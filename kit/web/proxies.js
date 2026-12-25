@@ -28,7 +28,7 @@ export async function testAll(after) {
 
 const state = { q: '', sort: 'default', only: 'all', shut: new Set() };
 
-function nodeCard(g, m, ops) {
+function nodeCard(g, m, mutate) {
   const on = m.name === g.now, auto = g.type !== 'select';
   const code = regionCode(m.name, m.region);
   const tags = nodeTags(m.name, m.group);
@@ -37,14 +37,10 @@ function nodeCard(g, m, ops) {
     title: auto ? `「${plain(g.name)}」是自动分组，内核会自己挑最快的` : `让「${plain(g.name)}」走 ${plain(m.name)}`,
     onclick: act(async () => {
       if (auto || on) return;
-      const seq = ops.beginMutate();
-      try {
-        const r = await api('POST', '/api/groups/select', { group: g.name, name: m.name });
+      await mutate(async () => {
+        await api('POST', '/api/groups/select', { group: g.name, name: m.name });
         toast(`${plain(g.name)} → ${plain(m.name)}`);
-        await ops.done(r, seq);
-      } finally {
-        ops.endMutate();
-      }
+      });
     }),
   },
   cc(code),
@@ -55,8 +51,7 @@ function nodeCard(g, m, ops) {
     type: 'button', 'aria-label': '测速 ' + plain(m.name), title: m.group ? '测这个分组' : '单独测这个',
     onclick: act(async (e) => {
       e.stopPropagation();
-      ops.beginMutate();
-      try {
+      await mutate(async () => {
         if (m.group) {
           const r = await api('POST', '/api/test', { group: m.name });
           toast(`${plain(m.name)}：${Object.keys(r.delays).length} 个能用`);
@@ -65,10 +60,7 @@ function nodeCard(g, m, ops) {
           const d = r.delays[m.name];
           toast(d ? `${plain(m.name)}：${d} ms` : `${plain(m.name)} 测不通`);
         }
-        await ops.done();
-      } finally {
-        ops.endMutate();
-      }
+      });
     }),
   }, h('i.ico.bolt', { 'aria-hidden': 'true' }));
   return h('.node' + (on ? '.on' : '') + (auto ? '.auto' : ''), null, pick, ping);
@@ -83,7 +75,7 @@ function visible(g) {
   return list;
 }
 
-function groupCard(g, list, ops, onToggle) {
+function groupCard(g, list, mutate, onToggle) {
   const shut = state.shut.has(g.name);
   const ok = g.members.filter((m) => m.delay > 0).length;
   const now = g.members.find((m) => m.name === g.now);
@@ -96,44 +88,34 @@ function groupCard(g, list, ops, onToggle) {
         h('small.count', null, `可用 ${ok}/${g.members.length}`),
         h('button.mini', {
           type: 'button',
-          onclick: act(async () => {
-            ops.beginMutate();
-            try {
-              const r = await api('POST', '/api/test', { group: g.name });
-              toast(`${plain(g.name)}：${Object.keys(r.delays).length} 个能用`);
-              await ops.done();
-            } finally {
-              ops.endMutate();
-            }
-          }),
+          onclick: act(() => mutate(async () => {
+            const r = await api('POST', '/api/test', { group: g.name });
+            toast(`${plain(g.name)}：${Object.keys(r.delays).length} 个能用`);
+          })),
         },
         h('i.ico.bolt', { 'aria-hidden': 'true' }), '测速'))),
-    !shut && (list.length ? h('.node-grid', null, list.map((m) => nodeCard(g, m, ops))) : h('p.quiet.small', null, '没有符合条件的节点')));
+    !shut && (list.length ? h('.node-grid', null, list.map((m) => nodeCard(g, m, mutate))) : h('p.quiet.small', null, '没有符合条件的节点')));
 }
 
 export async function proxies(page, opts = {}) {
   const rt = opts.rt ?? currentRoute();
   const alive = () => isRoute(rt);
   let groups = [];
-  let groupsReqSeq = 0;
-  let mutating = 0;
+  let readSeq = 0;
+  let mutatingCount = 0;
+  let mutGen = 0;
   const box = h('.sections'), stat = h('p.quiet.small.pstat');
-  const ops = {
-    beginMutate: () => {
-      mutating++;
-      return ++groupsReqSeq;
-    },
-    endMutate: () => {
-      mutating = Math.max(0, mutating - 1);
-    },
-    done: (x, seq) => {
-      if (x) {
-        if (!alive() || (seq != null && seq !== groupsReqSeq)) return;
-        draw(x);
-        return;
+  const mutate = async (fn) => {
+    mutatingCount++;
+    mutGen++;
+    readSeq++;
+    try {
+      await fn();
+    } finally {
+      if (--mutatingCount === 0 && alive()) {
+        await load().catch((err) => { if (alive()) toast(err.message); });
       }
-      return load();
-    },
+    }
   };
   const draw = (r) => {
     if (!alive()) return;
@@ -155,15 +137,20 @@ export async function proxies(page, opts = {}) {
           : state.only === 'ok' ? '当前没有可用节点，可先点击「全部测速」或切换为「全部」'
             : '当前策略组暂无节点'))];
     } else {
-      cards = shown.map(([g, l]) => groupCard(g, l, ops, () => draw()));
+      cards = shown.map(([g, l]) => groupCard(g, l, mutate, () => draw()));
     }
     refresh(box, cards);
   };
   const load = async () => {
-    const seq = ++groupsReqSeq;
-    const r = await api('GET', '/api/groups');
-    if (!alive() || seq !== groupsReqSeq) return;
-    draw(r);
+    if (!alive() || mutatingCount > 0) return;
+    const seq = ++readSeq, startMutGen = mutGen;
+    const isCurrent = () => alive() && seq === readSeq && startMutGen === mutGen && mutatingCount === 0;
+    try {
+      const r = await api('GET', '/api/groups');
+      if (isCurrent()) draw(r);
+    } catch (err) {
+      if (isCurrent()) throw err;
+    }
   };
   const search = h('input.search', { type: 'search', placeholder: '搜索节点或策略组', autocomplete: 'off', spellcheck: false, 'aria-label': '搜索节点', value: state.q,
     oninput: (e) => { state.q = e.currentTarget.value; draw(); } });
@@ -177,10 +164,7 @@ export async function proxies(page, opts = {}) {
       h('label.searchbox', null, h('i.ico.search', { 'aria-hidden': 'true' }), search),
       h('button.primary', {
         type: 'button',
-        onclick: act(async () => {
-          ops.beginMutate();
-          try { await testAll(load); } finally { ops.endMutate(); }
-        }),
+        onclick: act(() => mutate(testAll)),
       }, h('i.ico.bolt', { 'aria-hidden': 'true' }), '全部测速')),
     h('.row.spread.tool-sub', null, segs,
       h('.row', null,
@@ -191,5 +175,5 @@ export async function proxies(page, opts = {}) {
   page.replaceChildren(bar, box);
   await load();
   if (!alive()) return;
-  live(10000, async () => { if (!mutating && !box.contains(document.activeElement)) await load(); }, rt);
+  live(10000, async () => { if (!box.contains(document.activeElement)) await load(); }, rt);
 }

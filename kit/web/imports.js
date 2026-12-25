@@ -89,12 +89,11 @@ function isPureProxiesBlock(text) {
     .split('\n')
     .filter((l) => l.trim() && !/^\s*#/.test(l));
   if (lines.length < 2) return false;
-  if (!/^proxies\s*:\s*(?:#.*)?$/.test(lines[0])) return false;
+  if (!/^proxies:(?:[ \t]+(?:#.*)?)?$/.test(lines[0])) return false;
   const rest = lines.slice(1);
-  if (!/^[ \t]+-\s+\S/.test(rest[0])) return false;
-  if (!rest.every((l) => /^[ \t]+\S/.test(l))) return false;
-  if (rest.some((l) => /^[ \t]+(?:https?|clash|vless|vmess|trojan|ssr?|hysteria2|hy2|tuic|anytls|socks5?):\/\//i.test(l))) return false;
-  return true;
+  const item = /^  -\s+[A-Za-z0-9_-]+\s*:(?:[ \t]|$)/;
+  const property = /^ {4,}[A-Za-z0-9_-]+\s*:(?:[ \t]|$)/;
+  return item.test(rest[0]) && rest.every((line) => item.test(line) || property.test(line));
 }
 
 export function mergeManualYaml(existing, newYaml) {
@@ -248,7 +247,7 @@ function pasteImportCard(onImported, alive) {
   const card = h('section.card.stack', null,
     h('header', null,
       h('h2', null, '全能粘贴导入'),
-      h('span.quiet.small', null, '直连套件导入脚本 · 自动备份 · 失败自动回滚')),
+      h('span.quiet.small', null, '直连套件导入脚本 · 自动备份原配置 · 热加载异常时请核查日志')),
     ta,
     detectBox,
     h('.row.spread.import-actions', null,

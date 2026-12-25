@@ -96,7 +96,7 @@ export function quotaCard(s, refresh) {
   const day = s.expire && new Date(s.expire);
   const days = day && Math.ceil((day - Date.now()) / 864e5);
   const head = h('header', null, h('h2', null, s.title), h('.row', null,
-    refresh && h('button.plain', { onclick: refresh }, '刷新'), s.page && h('a.small', { href: s.page, target: '_blank', rel: 'noreferrer' }, '成员页')));
+    refresh && h('button.plain', { onclick: refresh }, '刷新'), s.page && h('a.small', { href: s.page, target: '_blank', rel: 'noopener noreferrer' }, '成员页')));
   if (s.level === 'unknown') return h('section.card', null, head, h('p.quiet', null, s.error ? '没问到剩余流量：' + s.error : '这个订阅没有报剩余流量'));
   const tone = s.level === 'out' ? 'bad' : s.total > 0 && s.left < s.total / 10 ? 'warn' : '';
   const facts = [s.total > 0 && `已用 ${bytes(s.used)}，共 ${bytes(s.total)}`, day && `${day.getMonth() + 1} 月 ${day.getDate()} 日到期或重置`].filter(Boolean).join('。');

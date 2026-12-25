@@ -67,7 +67,7 @@ export function sparkline(list) {
       h('span.quiet.small', null, '峰值 ' + bytes(realPeak) + '/秒')));
 }
 
-function heroCard(v, redraw) {
+function heroCard(v, mutate) {
   const on = v.on;
   const chain = v.exit?.chain || [];
   const end = v.exit?.node || '';
@@ -76,10 +76,7 @@ function heroCard(v, redraw) {
   const wayLabel = v.way === 'system' ? '系统代理' : 'TUN 全局';
   const stateText = !v.running ? '内核未运行' : v.mode === 'direct' ? '直连模式' : on ? '代理运行中' : '代理已关闭';
 
-  const setSwitch = (body) => async () => {
-    try { await api('POST', '/api/switch', body); } catch (e) { toast(e.message); }
-    await redraw();
-  };
+  const setSwitch = (body) => mutate(() => api('POST', '/api/switch', body));
 
   const stops = [
     h('li', null, h('span', null, '本机'), h('small', null, wayLabel)),
@@ -100,44 +97,42 @@ function heroCard(v, redraw) {
           v.exit && h('small', null, `当前线路：${chain.map(plain).join(' → ')}`),
           v.other_proxy && h('small.warn', null, '系统代理正指向：' + v.other_proxy))),
       h('.power', null,
-        toggle(on, '代理总开关', async (checked) => {
+        toggle(on, '代理总开关', (checked) => mutate(async () => {
           await api('POST', '/api/switch', { on: checked });
           toast(checked ? '已开启代理' : '已关闭代理');
-          await redraw();
-        }, { class: 'switch big' }))),
+        }), { class: 'switch big' }))),
 
     stops.length > 1 && h('ol.stops', null, stops),
 
     h('.hero-controls', null,
       h('.ctrl-group', null,
-        seg(MODES, v.mode || 'rule', (mode) => setSwitch({ mode })(), '代理模式'),
-        seg([['tun', 'TUN 全局'], ...(v.can_system_proxy || v.way === 'system' ? [['system', '系统代理']] : [])], v.way, (way) => setSwitch({ way })(), '接管方式'),
+        seg(MODES, v.mode || 'rule', (mode) => setSwitch({ mode }), '代理模式'),
+        seg([['tun', 'TUN 全局'], ...(v.can_system_proxy || v.way === 'system' ? [['system', '系统代理']] : [])], v.way, (way) => setSwitch({ way }), '接管方式'),
         h('label.dns-pill', { title: '开启后域名改走境外 DNS，可防 DNS 泄露' },
           h('span', null, '防 DNS 泄露'),
-          toggle(v.dns_guard === 'on', '防 DNS 泄露', async (checked) => {
+          toggle(v.dns_guard === 'on', '防 DNS 泄露', (checked) => mutate(async () => {
             await api('POST', '/api/switch', { dns_guard: checked });
             toast(checked ? '已开启防 DNS 泄露' : '已关闭防 DNS 泄露');
-            await redraw();
-          }))),
+          })))),
       h('.ctrl-actions', null,
-        h('button', { type: 'button', onclick: act(() => testAll(redraw)) }, h('i.ico.bolt', { 'aria-hidden': 'true' }), '全部测速'),
+        h('button', { type: 'button', onclick: act(() => mutate(testAll)) }, h('i.ico.bolt', { 'aria-hidden': 'true' }), '全部测速'),
         h('a.btn', { href: '#/import' }, h('i.ico.plus', { 'aria-hidden': 'true' }), '导入订阅'))),
 
     v.choices?.length > 0 && h('.places', { role: 'group', 'aria-label': '快捷切线' },
       v.choices.map((c) => h('button', {
         type: 'button',
         'aria-pressed': String(!!c.now),
-        onclick: act(async () => {
+        onclick: act(() => mutate(async () => {
           const r = await go('/api/exit', 'POST', { to: c.key });
-          if (r) { toast('已切到 ' + c.label); await redraw(); }
-        }),
+          if (r) toast('已切到 ' + c.label);
+        })),
       },
       c.key !== 'auto' && cc(c.key),
       h('span', null, c.label),
       c.delay >= 0 && signal(c.delay)))));
 }
 
-function quickGroupsCard(groups, redraw) {
+function quickGroupsCard(groups, mutate) {
   if (!groups?.length) return null;
   const shown = groups.slice(0, 6);
   return h('section.card.quick-groups', null,
@@ -157,11 +152,10 @@ function quickGroupsCard(groups, redraw) {
             type: 'button',
             'aria-label': '测速 ' + plain(g.name),
             title: '测这一组延迟',
-            onclick: act(async () => {
+            onclick: act(() => mutate(async () => {
               const r = await api('POST', '/api/test', { group: g.name });
               toast(`${plain(g.name)}：${Object.keys(r.delays).length} 个可用`);
-              await redraw();
-            }),
+            })),
           }, h('i.ico.bolt', { 'aria-hidden': 'true' }))),
         h('.qg-now', null,
           cc(code),
@@ -171,12 +165,13 @@ function quickGroupsCard(groups, redraw) {
           ? h('select.qg-sel', {
             'aria-label': plain(g.name) + ' 快捷选线',
             onchange: async (e) => {
-              const sel = e.currentTarget, old = g.now;
+              const sel = e.currentTarget, old = g.now, name = sel.value;
               sel.disabled = true;
               try {
-                await api('POST', '/api/groups/select', { group: g.name, name: sel.value });
-                toast(`${plain(g.name)} → ${plain(sel.value)}`);
-                await redraw();
+                await mutate(async () => {
+                  await api('POST', '/api/groups/select', { group: g.name, name });
+                  toast(`${plain(g.name)} → ${plain(name)}`);
+                });
               } catch (err) {
                 sel.value = old;
                 toast(err.message);
@@ -228,7 +223,7 @@ function bentoQuotaCard(q, onRefresh) {
       ? h('p.quiet.small', null, s.error ? '未读到余量：' + s.error : '该订阅未上报剩余流量')
       : [
         h('.speed-pair', null,
-          h('.tile', null, h('span.label', null, '还剩流量'), h('b.figure' + (tone ? '.' + tone : ''), null, s.total > 0 ? amount(s.left) : amount(s.used))),
+          h('.tile', null, h('span.label', null, s.total > 0 ? '还剩流量' : '已用流量'), h('b.figure' + (tone ? '.' + tone : ''), null, s.total > 0 ? amount(s.left) : amount(s.used))),
           day && h('.tile', null, h('span.label', null, '还剩天数'), h('b.figure' + (days <= 0 ? '.bad' : days <= 3 ? '.warn' : ''), null, days <= 0 ? '已到期' : [String(days), h('small', null, ' 天')]))),
         s.total > 0 && h('.meter' + (tone ? '.' + tone : ''), { role: 'img', 'aria-label': '已用 ' + Math.round(share * 100) + '%' },
           Array.from({ length: 10 }, (_, i) => h('i', { style: { '--f': Math.max(0, Math.min(1, share * 10 - i)) * 100 + '%' } }))),
@@ -255,6 +250,23 @@ function bentoTodayCard(u) {
 export async function home(page, opts = {}) {
   const rt = opts.rt ?? currentRoute();
   const alive = () => isRoute(rt);
+  let readSeq = 0;
+  let mutatingCount = 0;
+  let mutGen = 0;
+  let liveReadSeq = 0;
+  const canApply = (startMutGen) => alive() && startMutGen === mutGen && mutatingCount === 0;
+  const mutate = async (fn) => {
+    mutatingCount++;
+    mutGen++;
+    readSeq++;
+    try {
+      await fn();
+    } finally {
+      if (--mutatingCount === 0 && alive()) {
+        await drawAll().catch((err) => { if (alive()) toast(err.message); });
+      }
+    }
+  };
   const bannerBox = h('div');
   const heroBox = h('div');
   const qgBox = h('div');
@@ -266,25 +278,31 @@ export async function home(page, opts = {}) {
   if (!alive()) return;
   page.replaceChildren(bannerBox, heroBox, qgBox, bentoBox);
 
-  const drawHero = async () => {
+  const drawHero = async (isCurrent) => {
     const [u, v] = await Promise.all([api('GET', '/api/update'), api('GET', '/api/switch')]);
-    if (!alive()) return;
+    if (!isCurrent()) return;
     refresh(bannerBox, [updateBanner(u, drawAll)]);
-    refresh(heroBox, [heroCard(v, drawAll)]);
+    refresh(heroBox, [heroCard(v, mutate)]);
   };
 
-  const drawGroups = async () => {
-    if (qgBox.contains(document.activeElement)) return;
+  const drawGroups = async (isCurrent) => {
     const r = await api('GET', '/api/groups').catch(() => null);
-    if (!alive()) return;
-    refresh(qgBox, [r && quickGroupsCard(r.groups, drawAll)]);
+    if (!isCurrent()) return;
+    refresh(qgBox, [r && quickGroupsCard(r.groups, mutate)]);
   };
 
   const drawLive = async () => {
-    const l = await api('GET', '/api/live');
-    if (!alive()) return;
-    if (l.running) pushSpeed(l.down, l.up);
-    refresh(liveSlot, [bentoLiveCard(l)]);
+    if (!alive() || mutatingCount > 0) return;
+    const seq = ++liveReadSeq, startMutGen = mutGen;
+    const isCurrent = () => seq === liveReadSeq && canApply(startMutGen);
+    try {
+      const l = await api('GET', '/api/live');
+      if (!isCurrent()) return;
+      if (l.running) pushSpeed(l.down, l.up);
+      refresh(liveSlot, [bentoLiveCard(l)]);
+    } catch (err) {
+      if (isCurrent()) throw err;
+    }
   };
 
   const drawQuota = async (force = false) => {
@@ -300,12 +318,19 @@ export async function home(page, opts = {}) {
   };
 
   const drawAll = async () => {
-    await Promise.all([drawHero(), drawGroups()]);
+    if (!alive() || mutatingCount > 0) return;
+    const seq = ++readSeq, startMutGen = mutGen;
+    const isCurrent = () => seq === readSeq && canApply(startMutGen);
+    try {
+      await Promise.all([drawHero(isCurrent), drawGroups(isCurrent)]);
+    } catch (err) {
+      if (isCurrent()) throw err;
+    }
   };
 
-  await Promise.all([drawHero(), drawGroups(), drawLive(), drawQuota(), drawToday()]);
+  await Promise.all([drawAll(), drawLive(), drawQuota(), drawToday()]);
   if (!alive()) return;
   live(2000, drawLive, rt);
-  live(6000, drawAll, rt);
+  live(6000, async () => { if (!qgBox.contains(document.activeElement)) await drawAll(); }, rt);
   live(15000, () => Promise.all([drawQuota(false), drawToday()]), rt);
 }

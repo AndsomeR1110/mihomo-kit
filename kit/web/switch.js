@@ -79,9 +79,11 @@ function sitesListView(sites, onMutate, beforeMutate) {
 
 function createSitesCard(onMutate, beforeMutate, alive) {
   const input = h('input', { type: 'text', id: 'site', placeholder: 'example.com、1.2.3.0/24 或 chrome.exe', autocomplete: 'off', spellcheck: false, 'aria-label': '网址、IP 段或程序名' });
-  const target = h('select', { 'aria-label': '走哪' });
+  const target = h('select', { 'aria-label': '走哪', disabled: true });
   const listWrap = h('div');
   let optsSig = '';
+  let optionsReady = false;
+  let validTargets = new Set();
 
   const syncChoices = (choices = []) => {
     const opts = [...choices.map((c) => [c.key, c.label]), ['exit', '跟首页选的'], ['direct', '直连'], ['block', '不让访问']];
@@ -89,33 +91,42 @@ function createSitesCard(onMutate, beforeMutate, alive) {
     if (sig === optsSig) return;
     const prev = target.value;
     optsSig = sig;
+    validTargets = new Set(opts.map(([k]) => k));
     target.replaceChildren(...opts.map(([k, t]) => h('option', { value: k }, t)));
-    if (prev && opts.some(([k]) => k === prev)) target.value = prev;
+    if (prev && validTargets.has(prev)) target.value = prev;
     else if (opts.length) target.value = opts[0][0];
   };
 
   const addBtn = h('button.primary', {
-    type: 'button',
-    onclick: act(async () => {
+    type: 'button', disabled: true,
+    onclick: async () => {
       const matchVal = input.value;
-      const toVal = target.value;
+      const to = target.value;
+      if (!optionsReady || !to || !validTargets.has(to)) {
+        toast('正在加载出口列表，请稍候');
+        return;
+      }
+      addBtn.disabled = true;
       input.disabled = true;
       target.disabled = true;
       beforeMutate?.();
       try {
-        if (await go('/api/routes/site', 'PUT', { match: matchVal, to: toVal })) {
+        if (await go('/api/routes/site', 'PUT', { match: matchVal, to })) {
           if (!alive()) return;
           if (input.value === matchVal) input.value = '';
           toast('已加上规则');
           await onMutate(true);
         }
+      } catch (err) {
+        toast(err?.message || '操作失败');
       } finally {
         if (alive()) {
+          addBtn.disabled = false;
           input.disabled = false;
           target.disabled = false;
         }
       }
-    }),
+    },
   }, '添加规则');
 
   const card = h('section.card', null,
@@ -127,6 +138,11 @@ function createSitesCard(onMutate, beforeMutate, alive) {
     card,
     update(r) {
       syncChoices(r.choices || []);
+      if (!optionsReady) {
+        optionsReady = true;
+        target.disabled = false;
+        addBtn.disabled = false;
+      }
       refresh(listWrap, [sitesListView(r.sites || [], onMutate, beforeMutate)]);
     },
   };
