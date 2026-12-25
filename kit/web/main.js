@@ -1,4 +1,5 @@
-import { h, api, signIn, stopLive } from './core.js';
+import { h, signIn, stopLive } from './core.js';
+import { mountLook } from './theme.js';
 import { home } from './home.js';
 import { routes } from './switch.js';
 import { traffic } from './traffic.js';
@@ -19,11 +20,12 @@ async function show() {
   try { await draw(page); } catch (e) {
     page.replaceChildren(h('section.card.stack', null, h('h2', null, e.code === 'unauthorized' ? '请重新打开这个页面' : '没读到'),
       h('p', null, e.code === 'unauthorized' ? '这个页面只认从本机打开的链接。Windows：双击套件里的 kit.cmd，或双击托盘图标；macOS：双击 macos/kit.command，或按住 ⌥ 点菜单栏图标。' : e.message),
-      e.code !== 'unauthorized' && h('.row', null, h('button', { onclick: show }, '再试一次'))));
+      e.code !== 'unauthorized' && h('.row', null, h('button.primary', { onclick: show }, '再试一次'))));
     if (e.code === 'offline') setTimeout(show, 3000);
   }
 }
 
+mountLook(document.querySelector('.top'));
 await signIn().catch(() => {});
 addEventListener('hashchange', show);
 // 助手更新后版本变了，整页重新加载一次，拿到新版页面

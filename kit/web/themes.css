@@ -1,0 +1,205 @@
+/* 八套配色，各有浅色和深色。每套只写一处：l- 开头是浅色，d- 开头是深色；页面里用的 --bg、--primary 这些在文件最后按明暗取值。
+   选择器写成 [data-palette]，不限于 <html>：色卡上的小样也靠它拿到自己那一套颜色。
+   文字色对卡片、次级底、主色柔和底都不低于 4.5:1，改颜色时要重新核对。加一套配色：这里加一段，再把名字写进 theme.js 和 theme-boot.js。 */
+
+/* 1 雾紫晴图（默认） */
+:root, [data-palette="mist-atlas"] {
+  --l-bg: #f3f1f8; --l-surface: #fdfcff; --l-muted: #f0edf6; --l-line: #e6e1ef; --l-line-strong: #d2cbe0; --l-text: #1e1b2e; --l-dim: #635e78;
+  --l-primary: #6b3fa0; --l-primary-hover: #5a3389; --l-primary-subtle: #efe8f8; --l-on-primary: #ffffff;
+  --l-accent: #9a5a00; --l-badge: #f9e7c0; --l-on-badge: #6e4000; --l-terminus: #f2b33d; --l-on-terminus: #2a1a00;
+  --l-good: #2f6b45; --l-warn: #8a5200; --l-bad: #b3372b;
+  --l-c-ai: #c8683f; --l-c-video: #4e9083; --l-c-web: #b98a2b; --l-c-social: #c2607f; --l-c-dev: #8a6bb0; --l-c-game: #7f8f3c; --l-c-update: #8e8798; --l-c-ip: #a79f95; --l-c-other: #c4bdb2;
+  --l-ambient-1: rgb(190 160 240 / 0.45); --l-ambient-2: rgb(150 205 235 / 0.36); --l-ambient-3: rgb(190 225 160 / 0.34); --l-ambient-4: rgb(245 190 215 / 0.28);
+  --l-glass: rgb(253 252 255 / 0.68); --l-glass-strong: rgb(253 252 255 / 0.90); --l-shadow: 60 30 110; --l-bead: #8fbf9a;
+
+  --d-bg: #131211; --d-surface: #1c1b1a; --d-muted: #262523; --d-line: #2f2d2b; --d-line-strong: #46433f; --d-text: #eeece8; --d-dim: #aaa59d;
+  --d-primary: #d9aee0; --d-primary-hover: #e6c6ea; --d-primary-subtle: #2f2630; --d-on-primary: #241726;
+  --d-accent: #f2c063; --d-badge: #3a2f1a; --d-on-badge: #f2c063; --d-terminus: #f2c063; --d-on-terminus: #2a1a00;
+  --d-good: #8fcb9b; --d-warn: #f2c063; --d-bad: #f2a091;
+  --d-c-ai: #e0936b; --d-c-video: #7db8a8; --d-c-web: #d9b25f; --d-c-social: #db8fa6; --d-c-dev: #b39bd3; --d-c-game: #a9b86a; --d-c-update: #9a948c; --d-c-ip: #8a847b; --d-c-other: #6f6a63;
+  --d-ambient-1: rgb(242 179 61 / 0.07); --d-ambient-2: rgb(110 170 120 / 0.06); --d-ambient-3: rgb(140 190 210 / 0.05); --d-ambient-4: rgb(217 174 224 / 0.06);
+  --d-glass: rgb(28 27 26 / 0.72); --d-glass-strong: rgb(28 27 26 / 0.92); --d-shadow: 0 0 0; --d-bead: #8fbfae;
+}
+
+/* 2 赤陶松烟 */
+[data-palette="terracotta-pine"] {
+  --l-bg: #faf6ee; --l-surface: #fffdf8; --l-muted: #f3ece0; --l-line: #e3d8c8; --l-line-strong: #d2c2ae; --l-text: #271f1b; --l-dim: #52443b;
+  --l-primary: #98321f; --l-primary-hover: #742314; --l-primary-subtle: #f6dcc9; --l-on-primary: #fffdf8;
+  --l-accent: #44603c; --l-badge: #dde2cf; --l-on-badge: #3b4a38; --l-terminus: #e58a55; --l-on-terminus: #2a1008;
+  --l-good: #3f6b33; --l-warn: #7f5500; --l-bad: #a8193d;
+  --l-c-ai: #bf5a36; --l-c-video: #5c8f7b; --l-c-web: #ba852b; --l-c-social: #b85f6e; --l-c-dev: #8c6f9e; --l-c-game: #7c8a45; --l-c-update: #94877b; --l-c-ip: #ac9e90; --l-c-other: #c9bbab;
+  --l-ambient-1: rgb(234 169 122 / 0.42); --l-ambient-2: rgb(241 210 168 / 0.44); --l-ambient-3: rgb(216 221 200 / 0.42); --l-ambient-4: rgb(229 138 85 / 0.22);
+  --l-glass: rgb(255 253 248 / 0.68); --l-glass-strong: rgb(255 253 248 / 0.90); --l-shadow: 110 52 28; --l-bead: #6f8a63;
+
+  --d-bg: #161412; --d-surface: #1f1c19; --d-muted: #292521; --d-line: #3e3732; --d-line-strong: #544a43; --d-text: #f3eae0; --d-dim: #c8b7a8;
+  --d-primary: #ee9a78; --d-primary-hover: #ffb99c; --d-primary-subtle: #47271c; --d-on-primary: #28120b;
+  --d-accent: #b9cfa8; --d-badge: #2f3a2d; --d-on-badge: #c9d8bd; --d-terminus: #e88b5a; --d-on-terminus: #1f0b04;
+  --d-good: #a5c98f; --d-warn: #ebc06a; --d-bad: #f58fa0;
+  --d-c-ai: #e88d66; --d-c-video: #8fbfa6; --d-c-web: #ddb468; --d-c-social: #de8e98; --d-c-dev: #bfa3cc; --d-c-game: #afbb78; --d-c-update: #a3968a; --d-c-ip: #8a7e73; --d-c-other: #716760;
+  --d-ambient-1: rgb(221 123 73 / 0.09); --d-ambient-2: rgb(152 175 138 / 0.07); --d-ambient-3: rgb(234 169 122 / 0.06); --d-ambient-4: rgb(106 47 30 / 0.12);
+  --d-glass: rgb(31 28 25 / 0.72); --d-glass-strong: rgb(31 28 25 / 0.92); --d-shadow: 0 0 0; --d-bead: #98af8a;
+}
+
+/* 3 青瓷竹露 */
+[data-palette="celadon-bamboo"] {
+  --l-bg: #f9faf3; --l-surface: #fefffb; --l-muted: #edf2e6; --l-line: #d6e0d0; --l-line-strong: #bfcdb8; --l-text: #1b2a20; --l-dim: #48574b;
+  --l-primary: #23664a; --l-primary-hover: #174b35; --l-primary-subtle: #d5e8d6; --l-on-primary: #fefffb;
+  --l-accent: #5b6410; --l-badge: #dce9c8; --l-on-badge: #2b5233; --l-terminus: #9ec484; --l-on-terminus: #14240c;
+  --l-good: #2b6b3a; --l-warn: #805600; --l-bad: #ad3a26;
+  --l-c-ai: #c4693e; --l-c-video: #3f8f78; --l-c-web: #b08c2a; --l-c-social: #bc6679; --l-c-dev: #86719f; --l-c-game: #74903a; --l-c-update: #84907f; --l-c-ip: #9fa99a; --l-c-other: #bfc8b9;
+  --l-ambient-1: rgb(180 210 186 / 0.46); --l-ambient-2: rgb(211 227 195 / 0.44); --l-ambient-3: rgb(241 237 210 / 0.46); --l-ambient-4: rgb(158 196 132 / 0.26);
+  --l-glass: rgb(254 255 251 / 0.68); --l-glass-strong: rgb(254 255 251 / 0.90); --l-shadow: 28 72 48; --l-bead: #c9d68f;
+
+  --d-bg: #111713; --d-surface: #19211b; --d-muted: #222c24; --d-line: #334036; --d-line-strong: #46574a; --d-text: #e9f1e5; --d-dim: #b5c6b4;
+  --d-primary: #9bcfa6; --d-primary-hover: #bce3c1; --d-primary-subtle: #28402f; --d-on-primary: #0f2116;
+  --d-accent: #d3dc98; --d-badge: #35432a; --d-on-badge: #dce7ae; --d-terminus: #b9d08a; --d-on-terminus: #14240c;
+  --d-good: #8fd6a0; --d-warn: #e5c46b; --d-bad: #f2a08c;
+  --d-c-ai: #e39a72; --d-c-video: #86cbaf; --d-c-web: #d6bc66; --d-c-social: #db98a5; --d-c-dev: #b6a5cb; --d-c-game: #b1c673; --d-c-update: #94a394; --d-c-ip: #7b897c; --d-c-other: #647165;
+  --d-ambient-1: rgb(155 207 166 / 0.08); --d-ambient-2: rgb(185 208 138 / 0.07); --d-ambient-3: rgb(95 150 112 / 0.08); --d-ambient-4: rgb(201 210 130 / 0.05);
+  --d-glass: rgb(25 33 27 / 0.72); --d-glass-strong: rgb(25 33 27 / 0.92); --d-shadow: 0 0 0; --d-bead: #d3dc98;
+}
+
+/* 4 晚照藕荷 */
+[data-palette="sunset-lotus"] {
+  --l-bg: #fdf9f2; --l-surface: #fffdf9; --l-muted: #f8eee2; --l-line: #ebddcd; --l-line-strong: #dbc7b2; --l-text: #2e211b; --l-dim: #5e4c42;
+  --l-primary: #984500; --l-primary-hover: #74330a; --l-primary-subtle: #fbe3c8; --l-on-primary: #fffdf9;
+  --l-accent: #8a3f62; --l-badge: #f7ddb5; --l-on-badge: #733500; --l-terminus: #df7e45; --l-on-terminus: #2b1104;
+  --l-good: #4a6b2a; --l-warn: #7a5c00; --l-bad: #a82334;
+  --l-c-ai: #c7612b; --l-c-video: #5a9084; --l-c-web: #be8a1f; --l-c-social: #c0637c; --l-c-dev: #8f7096; --l-c-game: #82893a; --l-c-update: #968a80; --l-c-ip: #afa094; --l-c-other: #cdbeb0;
+  --l-ambient-1: rgb(245 185 113 / 0.42); --l-ambient-2: rgb(249 215 148 / 0.44); --l-ambient-3: rgb(235 220 228 / 0.46); --l-ambient-4: rgb(223 126 69 / 0.20);
+  --l-glass: rgb(255 253 249 / 0.68); --l-glass-strong: rgb(255 253 249 / 0.90); --l-shadow: 120 62 24; --l-bead: #b98fae;
+
+  --d-bg: #1a1412; --d-surface: #241c19; --d-muted: #2e2420; --d-line: #43342d; --d-line-strong: #5a463d; --d-text: #f6eadf; --d-dim: #cdb8a8;
+  --d-primary: #f3ac6b; --d-primary-hover: #ffc48e; --d-primary-subtle: #4a2e1b; --d-on-primary: #2b1508;
+  --d-accent: #e3b4cb; --d-badge: #4e311d; --d-on-badge: #ffd3a3; --d-terminus: #f0a05a; --d-on-terminus: #2b1104;
+  --d-good: #a9cc8c; --d-warn: #efc75e; --d-bad: #f5929b;
+  --d-c-ai: #ee9a5f; --d-c-video: #8dc0b0; --d-c-web: #e3be62; --d-c-social: #dc94ae; --d-c-dev: #bfa0c6; --d-c-game: #b5ba6e; --d-c-update: #a5978c; --d-c-ip: #8c7e74; --d-c-other: #736760;
+  --d-ambient-1: rgb(243 172 107 / 0.09); --d-ambient-2: rgb(196 99 58 / 0.08); --d-ambient-3: rgb(142 105 130 / 0.07); --d-ambient-4: rgb(255 226 166 / 0.05);
+  --d-glass: rgb(36 28 25 / 0.72); --d-glass-strong: rgb(36 28 25 / 0.92); --d-shadow: 0 0 0; --d-bead: #c79ab8;
+}
+
+/* 5 银杏桂月 */
+[data-palette="ginkgo-osmanthus"] {
+  --l-bg: #fdfaf0; --l-surface: #fffef9; --l-muted: #f7f1de; --l-line: #e8dfc2; --l-line-strong: #d7c9a2; --l-text: #2a2312; --l-dim: #5c5138;
+  --l-primary: #7d5600; --l-primary-hover: #5e4000; --l-primary-subtle: #f8e8b4; --l-on-primary: #fffef9;
+  --l-accent: #56652a; --l-badge: #f4e19b; --l-on-badge: #5f4300; --l-terminus: #d99a1e; --l-on-terminus: #261a00;
+  --l-good: #4b6a1e; --l-warn: #94480a; --l-bad: #ae3626;
+  --l-c-ai: #c46a35; --l-c-video: #4f907c; --l-c-web: #b5850f; --l-c-social: #b9646f; --l-c-dev: #8a7399; --l-c-game: #758c36; --l-c-update: #908970; --l-c-ip: #a9a186; --l-c-other: #c8bfa2;
+  --l-ambient-1: rgb(237 203 92 / 0.38); --l-ambient-2: rgb(245 224 154 / 0.42); --l-ambient-3: rgb(233 235 203 / 0.44); --l-ambient-4: rgb(217 154 30 / 0.20);
+  --l-glass: rgb(255 254 249 / 0.68); --l-glass-strong: rgb(255 254 249 / 0.90); --l-shadow: 108 78 16; --l-bead: #a3b07a;
+
+  --d-bg: #16140d; --d-surface: #201d14; --d-muted: #2a261a; --d-line: #3d3724; --d-line-strong: #534b32; --d-text: #f4eedb; --d-dim: #c9be9f;
+  --d-primary: #e9c35a; --d-primary-hover: #f7da86; --d-primary-subtle: #433613; --d-on-primary: #261c04;
+  --d-accent: #c9d3a0; --d-badge: #4a3d16; --d-on-badge: #f8df91; --d-terminus: #e9c35a; --d-on-terminus: #261c04;
+  --d-good: #b3cc7e; --d-warn: #f0a868; --d-bad: #f29a86;
+  --d-c-ai: #e69c66; --d-c-video: #88c1a8; --d-c-web: #e6c25f; --d-c-social: #dd959a; --d-c-dev: #bca6c6; --d-c-game: #b2c06b; --d-c-update: #a0987f; --d-c-ip: #878068; --d-c-other: #6e6855;
+  --d-ambient-1: rgb(233 195 90 / 0.09); --d-ambient-2: rgb(168 118 28 / 0.08); --d-ambient-3: rgb(138 152 100 / 0.06); --d-ambient-4: rgb(248 223 145 / 0.05);
+  --d-glass: rgb(32 29 20 / 0.72); --d-glass-strong: rgb(32 29 20 / 0.92); --d-shadow: 0 0 0; --d-bead: #b9c48e;
+}
+
+/* 6 苔原晨沙 */
+[data-palette="tundra-sand"] {
+  --l-bg: #f8f6ed; --l-surface: #fdfcf6; --l-muted: #efeddf; --l-line: #dddbc6; --l-line-strong: #c8c5ac; --l-text: #23251a; --l-dim: #494a36;
+  --l-primary: #55601a; --l-primary-hover: #3d4610; --l-primary-subtle: #e4e7c4; --l-on-primary: #fdfcf6;
+  --l-accent: #7a5418; --l-badge: #e8dcbc; --l-on-badge: #4b4a1b; --l-terminus: #8a9145; --l-on-terminus: #141704;
+  --l-good: #33693f; --l-warn: #8a5200; --l-bad: #a63b22;
+  --l-c-ai: #bd6b3c; --l-c-video: #4b8d7a; --l-c-web: #ad8a2c; --l-c-social: #b3667a; --l-c-dev: #85749a; --l-c-game: #6f8430; --l-c-update: #8a8a74; --l-c-ip: #a3a38c; --l-c-other: #c2c1aa;
+  --l-ambient-1: rgb(188 195 143 / 0.44); --l-ambient-2: rgb(213 211 160 / 0.44); --l-ambient-3: rgb(239 223 195 / 0.44); --l-ambient-4: rgb(138 145 69 / 0.22);
+  --l-glass: rgb(253 252 246 / 0.68); --l-glass-strong: rgb(253 252 246 / 0.90); --l-shadow: 72 78 32; --l-bead: #d3b98a;
+
+  --d-bg: #15160f; --d-surface: #1e2017; --d-muted: #282a1e; --d-line: #3b3d2c; --d-line-strong: #50533d; --d-text: #eeeddf; --d-dim: #bdbda0;
+  --d-primary: #c3cb7c; --d-primary-hover: #dae09f; --d-primary-subtle: #393f1d; --d-on-primary: #1e210c;
+  --d-accent: #e2cb97; --d-badge: #463b25; --d-on-badge: #ead9a6; --d-terminus: #c3cb7c; --d-on-terminus: #1e210c;
+  --d-good: #9ccf95; --d-warn: #ebbe6a; --d-bad: #f0a088;
+  --d-c-ai: #df9a70; --d-c-video: #8ac0ab; --d-c-web: #d9bd68; --d-c-social: #d697a6; --d-c-dev: #b5a7c6; --d-c-game: #bcc96f; --d-c-update: #9b9b85; --d-c-ip: #82826d; --d-c-other: #6a6a58;
+  --d-ambient-1: rgb(195 203 124 / 0.08); --d-ambient-2: rgb(189 182 95 / 0.07); --d-ambient-3: rgb(110 122 54 / 0.08); --d-ambient-4: rgb(214 196 120 / 0.05);
+  --d-glass: rgb(30 32 23 / 0.72); --d-glass-strong: rgb(30 32 23 / 0.92); --d-shadow: 0 0 0; --d-bead: #d6c08e;
+}
+
+/* 7 螺钿微霞 */
+[data-palette="mother-of-pearl"] {
+  --l-bg: #fbfaf7; --l-surface: #ffffff; --l-muted: #f3f1ec; --l-line: #e5e0dc; --l-line-strong: #d3cbc6; --l-text: #292225; --l-dim: #5b5055;
+  --l-primary: #8c3350; --l-primary-hover: #6b223b; --l-primary-subtle: #f5dfe6; --l-on-primary: #ffffff;
+  --l-accent: #4f6b3f; --l-badge: #e3edd9; --l-on-badge: #3f5238; --l-terminus: #d98ba3; --l-on-terminus: #2e0f1a;
+  --l-good: #3e6b45; --l-warn: #855600; --l-bad: #b23a1e;
+  --l-c-ai: #c56a4a; --l-c-video: #579284; --l-c-web: #b88b35; --l-c-social: #b75577; --l-c-dev: #8b6fa3; --l-c-game: #7e8f4a; --l-c-update: #91878a; --l-c-ip: #aaa0a2; --l-c-other: #c9c0c1;
+  --l-ambient-1: rgb(220 233 211 / 0.48); --l-ambient-2: rgb(249 237 200 / 0.48); --l-ambient-3: rgb(241 223 231 / 0.48); --l-ambient-4: rgb(237 191 203 / 0.28);
+  --l-glass: rgb(255 255 255 / 0.68); --l-glass-strong: rgb(255 255 255 / 0.90); --l-shadow: 104 48 70; --l-bead: #a9c49a;
+
+  --d-bg: #171416; --d-surface: #201c1f; --d-muted: #2a2528; --d-line: #3e373b; --d-line-strong: #544b50; --d-text: #f3edee; --d-dim: #c4b8bc;
+  --d-primary: #eba5b9; --d-primary-hover: #f8c6d3; --d-primary-subtle: #472a35; --d-on-primary: #2b121b;
+  --d-accent: #cfe0be; --d-badge: #34402f; --d-on-badge: #d3e4c4; --d-terminus: #eba5b9; --d-on-terminus: #2b121b;
+  --d-good: #a3cfa0; --d-warn: #ebc27a; --d-bad: #f59a7e;
+  --d-c-ai: #e69b7c; --d-c-video: #90c4b2; --d-c-web: #ddbd74; --d-c-social: #eb9cb4; --d-c-dev: #bfa6d3; --d-c-game: #b6c080; --d-c-update: #a0969a; --d-c-ip: #877d81; --d-c-other: #6e6569;
+  --d-ambient-1: rgb(235 165 185 / 0.08); --d-ambient-2: rgb(233 207 140 / 0.07); --d-ambient-3: rgb(143 174 136 / 0.07); --d-ambient-4: rgb(212 154 171 / 0.06);
+  --d-glass: rgb(32 28 31 / 0.72); --d-glass-strong: rgb(32 28 31 / 0.92); --d-shadow: 0 0 0; --d-bead: #b5cfa6;
+}
+
+/* 8 炭黑线路 */
+[data-palette="transit-classic"] {
+  --l-bg: #f5f4f1; --l-surface: #ffffff; --l-muted: #eceae4; --l-line: #dfddd6; --l-line-strong: #cbc8be; --l-text: #1a1b1f; --l-dim: #5b5e68;
+  --l-primary: #1f2126; --l-primary-hover: #32353d; --l-primary-subtle: #eae8e2; --l-on-primary: #ffffff;
+  --l-accent: #c24d0c; --l-badge: #fbe0cc; --l-on-badge: #7a3000; --l-terminus: #ff7a1a; --l-on-terminus: #2b1200;
+  --l-good: #2e6b4a; --l-warn: #8a5200; --l-bad: #b2352a;
+  --l-c-ai: #d9662a; --l-c-video: #4f8f80; --l-c-web: #be8b1c; --l-c-social: #c25b74; --l-c-dev: #7f7396; --l-c-game: #7d8c38; --l-c-update: #8a8880; --l-c-ip: #a5a299; --l-c-other: #c6c3ba;
+  --l-ambient-1: rgb(255 170 102 / 0.22); --l-ambient-2: rgb(214 210 202 / 0.34); --l-ambient-3: rgb(235 224 208 / 0.32); --l-ambient-4: rgb(255 122 26 / 0.12);
+  --l-glass: rgb(255 255 255 / 0.68); --l-glass-strong: rgb(255 255 255 / 0.90); --l-shadow: 31 33 38; --l-bead: #b9b5aa;
+
+  --d-bg: #141518; --d-surface: #1d1e22; --d-muted: #27292e; --d-line: #32343b; --d-line-strong: #464953; --d-text: #f1f2f4; --d-dim: #a3a7b1;
+  --d-primary: #ff9a52; --d-primary-hover: #ffb078; --d-primary-subtle: #352315; --d-on-primary: #231000;
+  --d-accent: #ff9a52; --d-badge: #3b2817; --d-on-badge: #ffb884; --d-terminus: #ff7a1a; --d-on-terminus: #2b1200;
+  --d-good: #7cc79a; --d-warn: #f5c463; --d-bad: #ff8e80;
+  --d-c-ai: #f08a48; --d-c-video: #86bfaf; --d-c-web: #ddb659; --d-c-social: #de8c9f; --d-c-dev: #afa3c4; --d-c-game: #adb969; --d-c-update: #98989b; --d-c-ip: #7d7e84; --d-c-other: #66676d;
+  --d-ambient-1: rgb(255 122 26 / 0.08); --d-ambient-2: rgb(163 167 177 / 0.05); --d-ambient-3: rgb(255 154 82 / 0.06); --d-ambient-4: rgb(245 181 68 / 0.04);
+  --d-glass: rgb(29 30 34 / 0.72); --d-glass-strong: rgb(29 30 34 / 0.92); --d-shadow: 0 0 0; --d-bead: #9c9ea6;
+}
+
+/* ---------- 取值 ----------
+   没有 data-theme 时跟系统走；data-theme="light" / "dark" 是用户自己定的。
+   --accent、--fill、--terminus 这几个在 palette.css 里也有，这里一起换掉，整页跟着同一套配色。 */
+:root { color-scheme: light dark; }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+:root, [data-palette] {
+  --bg: var(--l-bg); --surface: var(--l-surface); --surface-muted: var(--l-muted); --line: var(--l-line); --line-strong: var(--l-line-strong); --text: var(--l-text); --dim: var(--l-dim);
+  --primary: var(--l-primary); --primary-hover: var(--l-primary-hover); --primary-subtle: var(--l-primary-subtle); --on-primary: var(--l-on-primary); --fill: var(--l-primary); --on-fill: var(--l-on-primary);
+  --accent: var(--l-accent); --badge: var(--l-badge); --on-badge: var(--l-on-badge); --terminus: var(--l-terminus); --on-terminus: var(--l-on-terminus); --bead: var(--l-bead); --knob: var(--l-surface);
+  --good: var(--l-good); --warn: var(--l-warn); --bad: var(--l-bad);
+  --c-ai: var(--l-c-ai); --c-video: var(--l-c-video); --c-web: var(--l-c-web); --c-social: var(--l-c-social); --c-dev: var(--l-c-dev); --c-game: var(--l-c-game); --c-update: var(--l-c-update); --c-ip: var(--l-c-ip); --c-other: var(--l-c-other);
+  --ambient-1: var(--l-ambient-1); --ambient-2: var(--l-ambient-2); --ambient-3: var(--l-ambient-3); --ambient-4: var(--l-ambient-4);
+  --glass: var(--l-glass); --glass-strong: var(--l-glass-strong); --glass-border: color-mix(in srgb, var(--l-line-strong) 60%, transparent);
+  --liquid-base: color-mix(in srgb, var(--l-surface) 52%, transparent); --liquid-sheen: rgb(255 255 255 / 0.8);
+  --liquid-from: rgb(255 255 255 / 0.46); --liquid-to: color-mix(in srgb, var(--l-ambient-1) 40%, transparent);
+  --liquid-edge: rgb(255 255 255 / 0.78); --liquid-highlight: rgb(255 255 255 / 0.95); --liquid-lowlight: rgb(var(--l-shadow) / 0.08); --liquid-saturate: 170%;
+  --shadow-tint: var(--l-shadow);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]), :root:not([data-theme="light"]) [data-palette] {
+    --bg: var(--d-bg); --surface: var(--d-surface); --surface-muted: var(--d-muted); --line: var(--d-line); --line-strong: var(--d-line-strong); --text: var(--d-text); --dim: var(--d-dim);
+    --primary: var(--d-primary); --primary-hover: var(--d-primary-hover); --primary-subtle: var(--d-primary-subtle); --on-primary: var(--d-on-primary); --fill: var(--d-primary); --on-fill: var(--d-on-primary);
+    --accent: var(--d-accent); --badge: var(--d-badge); --on-badge: var(--d-on-badge); --terminus: var(--d-terminus); --on-terminus: var(--d-on-terminus); --bead: var(--d-bead); --knob: var(--d-dim);
+    --good: var(--d-good); --warn: var(--d-warn); --bad: var(--d-bad);
+    --c-ai: var(--d-c-ai); --c-video: var(--d-c-video); --c-web: var(--d-c-web); --c-social: var(--d-c-social); --c-dev: var(--d-c-dev); --c-game: var(--d-c-game); --c-update: var(--d-c-update); --c-ip: var(--d-c-ip); --c-other: var(--d-c-other);
+    --ambient-1: var(--d-ambient-1); --ambient-2: var(--d-ambient-2); --ambient-3: var(--d-ambient-3); --ambient-4: var(--d-ambient-4);
+    --glass: var(--d-glass); --glass-strong: var(--d-glass-strong); --glass-border: color-mix(in srgb, var(--d-text) 10%, transparent);
+    --liquid-base: color-mix(in srgb, var(--d-surface) 74%, transparent); --liquid-sheen: color-mix(in srgb, var(--d-text) 6%, transparent);
+    --liquid-from: color-mix(in srgb, var(--d-text) 4%, transparent); --liquid-to: color-mix(in srgb, var(--d-primary) 4%, transparent);
+    --liquid-edge: color-mix(in srgb, var(--d-text) 12%, transparent); --liquid-highlight: color-mix(in srgb, var(--d-text) 10%, transparent); --liquid-lowlight: rgb(0 0 0 / 0.35); --liquid-saturate: 110%;
+    --shadow-tint: var(--d-shadow);
+  }
+}
+/* 和上一段一样，只是由用户指定而不是跟系统；CSS 没法把两种条件写在一起，改一处要改两处 */
+:root[data-theme="dark"], :root[data-theme="dark"] [data-palette] {
+  --bg: var(--d-bg); --surface: var(--d-surface); --surface-muted: var(--d-muted); --line: var(--d-line); --line-strong: var(--d-line-strong); --text: var(--d-text); --dim: var(--d-dim);
+  --primary: var(--d-primary); --primary-hover: var(--d-primary-hover); --primary-subtle: var(--d-primary-subtle); --on-primary: var(--d-on-primary); --fill: var(--d-primary); --on-fill: var(--d-on-primary);
+  --accent: var(--d-accent); --badge: var(--d-badge); --on-badge: var(--d-on-badge); --terminus: var(--d-terminus); --on-terminus: var(--d-on-terminus); --bead: var(--d-bead); --knob: var(--d-dim);
+  --good: var(--d-good); --warn: var(--d-warn); --bad: var(--d-bad);
+  --c-ai: var(--d-c-ai); --c-video: var(--d-c-video); --c-web: var(--d-c-web); --c-social: var(--d-c-social); --c-dev: var(--d-c-dev); --c-game: var(--d-c-game); --c-update: var(--d-c-update); --c-ip: var(--d-c-ip); --c-other: var(--d-c-other);
+  --ambient-1: var(--d-ambient-1); --ambient-2: var(--d-ambient-2); --ambient-3: var(--d-ambient-3); --ambient-4: var(--d-ambient-4);
+  --glass: var(--d-glass); --glass-strong: var(--d-glass-strong); --glass-border: color-mix(in srgb, var(--d-text) 10%, transparent);
+  --liquid-base: color-mix(in srgb, var(--d-surface) 74%, transparent); --liquid-sheen: color-mix(in srgb, var(--d-text) 6%, transparent);
+  --liquid-from: color-mix(in srgb, var(--d-text) 4%, transparent); --liquid-to: color-mix(in srgb, var(--d-primary) 4%, transparent);
+  --liquid-edge: color-mix(in srgb, var(--d-text) 12%, transparent); --liquid-highlight: color-mix(in srgb, var(--d-text) 10%, transparent); --liquid-lowlight: rgb(0 0 0 / 0.35); --liquid-saturate: 110%;
+  --shadow-tint: var(--d-shadow);
+}

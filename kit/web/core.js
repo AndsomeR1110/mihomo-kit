@@ -52,7 +52,7 @@ export async function api(method, path, body) {
 }
 
 export function toast(text) {
-  const el = h('div', null, text);
+  const el = h('div.glass-strong', null, text);
   document.getElementById('toast').append(el);
   setTimeout(() => el.remove(), 5000);
 }
@@ -87,6 +87,20 @@ export function live(ms, fn) {
   stopLast = () => { prev(); on = false; clearTimeout(timer); };
 }
 export function stopLive() { stopLast(); stopLast = () => {}; }
+
+// 定时重画用：内容没变的卡片原样留着，变了的只换里面，悬停、焦点和呼吸灯不会每隔几秒断一下。
+// cards 的外框上只能有类名，别的属性和监听写在里面的元素上
+const shown = (el) => el.outerHTML + [...el.querySelectorAll('select, input')].map((x) => x.type === 'checkbox' ? x.checked : x.value).join(); // 选了哪项、开着没有，outerHTML 里看不出来
+export function refresh(box, cards) {
+  const next = cards.filter(Boolean);
+  next.forEach((el, i) => {
+    const old = box.children[i];
+    if (!old) box.append(el);
+    else if (old.tagName !== el.tagName) old.replaceWith(el);
+    else if (shown(old) !== shown(el)) { old.className = el.className; old.replaceChildren(...el.childNodes); }
+  });
+  while (box.children.length > next.length) box.lastElementChild.remove();
+}
 
 export const REGION = /^\p{Regional_Indicator}{2}\s*/u;
 export const plain = (name) => ({ DIRECT: '直连', REJECT: '拒绝', GLOBAL: '全局' })[name] || String(name || '').replace(REGION, '');

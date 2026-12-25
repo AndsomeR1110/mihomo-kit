@@ -1,12 +1,18 @@
 import { h, bytes } from './core.js';
 
 export const CATS = [['ai', 'AI'], ['video', '视频'], ['web', '搜索与常用网站'], ['social', '社交'], ['dev', '开发'], ['game', '游戏'], ['update', '下载与更新'], ['ip', 'IP 直连'], ['other', '其他']];
-const color = (cat) => `var(--c-${CATS.some((c) => c[0] === cat) ? cat : 'other'})`;
+export const color = (cat) => `var(--c-${CATS.some((c) => c[0] === cat) ? cat : 'other'})`;
 
 export const seg = (items, cur, pick, label) => h('.seg', { role: 'group', 'aria-label': label }, items.map(([k, t]) =>
   h('button', { type: 'button', 'aria-pressed': String(k === cur), onclick: () => pick(k) }, t)));
 
-const tip = h('.tip', { hidden: true });
+// 数值大、单位小：62.4 GB、1.2 MB/秒
+export const amount = (n, per = '') => { const [x, unit] = bytes(n).split(' '); return [x, h('small', null, ' ' + unit + per)]; };
+// 指标格：小标题下面一个大数字
+export const tile = (label, value, { icon, tone } = {}) => h('.tile', null,
+  h('span.label', null, icon && h('i.ico.' + icon), label), h('b.figure' + (tone ? '.' + tone : ''), null, value));
+
+const tip = h('.tip.glass-strong', { hidden: true });
 function hover(el, title, rows) {
   const show = (x, y) => {
     tip.replaceChildren(h('b', null, title), ...rows.map(([c, name, n]) => h('div', null, c && h('i.dot', { style: { '--c': color(c) } }), h('span', null, name), h('span', null, bytes(n)))));
@@ -26,9 +32,9 @@ export const hideTip = () => { tip.hidden = true; };
 export function categoryBar(cats) {
   const order = CATS.map((c) => c[0]);
   const list = [...cats].sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
-  return h('div', null,
+  return h('.share', null,
     h('.stackbar', { 'aria-hidden': 'true' }, list.map((c) => h('i', { style: { '--c': color(c.key), flex: String(Math.max(c.share, 0.004)) } }))),
-    h('ul.legend', null, [...cats].map((c) => h('li', null, h('i', { style: { '--c': color(c.key) } }), c.label, h('b', null, percent(c.share))))));
+    h('ul.legend', null, [...cats].map((c) => h('li', null, h('i.dot', { style: { '--c': color(c.key) } }), c.label, h('b', null, percent(c.share))))));
 }
 export const percent = (s) => s >= 0.995 ? '100%' : s >= 0.1 ? Math.round(s * 100) + '%' : s >= 0.001 ? (s * 100).toFixed(1) + '%' : '<0.1%';
 
@@ -38,9 +44,9 @@ export function bars(items, { cat, sub, limit = 12, tight, neutral } = {}) {
   return h('ul.bars' + (tight ? '.tight' : ''), null,
     shown.map((i) => h('li', null,
       h('.name', { title: i.label }, h('b', null, i.label), sub && sub(i) && h('small', null, sub(i))),
-      h('.track', null, h('.bar', { style: { '--c': neutral ? 'var(--faint)' : color(cat ? cat(i) : i.category), width: (i.bytes / max * 100) + '%' } })),
+      h('.track', null, h('.bar', { style: { '--c': neutral ? 'var(--bar)' : color(cat ? cat(i) : i.category), width: (i.bytes / max * 100) + '%' } })),
       h('.num', null, bytes(i.bytes)))),
-    rest.length > 0 && h('li', null, h('.name.quiet', null, `另外 ${rest.length} 项`), h('.track'), h('.num.quiet', null, bytes(rest.reduce((a, i) => a + i.bytes, 0)))));
+    rest.length > 0 && h('li', null, h('.name.quiet', null, `另外 ${rest.length} 项`), h('.track.none'), h('.num.quiet', null, bytes(rest.reduce((a, i) => a + i.bytes, 0)))));
 }
 
 function niceMax(n) {
@@ -52,7 +58,7 @@ function niceMax(n) {
 // 柱：按小时或按天，每根柱子按分类叠
 export function columns(list, { label, tick, onpick }) {
   const max = niceMax(Math.max(...list.map((b) => b.bytes)));
-  return h('div', null,
+  return h('.chart', null,
     h('.columns', null,
       [1, 0.5].map((f) => h('.rule', { style: { bottom: f * 100 + '%' } }, h('span', null, bytes(max * f).replace(/\.0+ /, ' ')))),
       list.map((b) => {
@@ -70,24 +76,27 @@ export function moments(hours) {
     h('time', null, `${String(m.hour).padStart(2, '0')}:00`),
     h('.what', null, m.items.filter((i) => i.share > 0.01).slice(0, 6).map((i) => h('span', { title: (i.sites || []).join('、') },
       h('i.dot', { style: { '--c': color(i.category) } }), i.label + (i.apps ? `（${i.apps[0]}）` : ''), h('span.quiet', null, bytes(i.bytes))))),
-    h('span', null, bytes(m.bytes)))));
+    h('b', null, bytes(m.bytes)))));
 }
+
+// 进度条分十段，一段一成，走到哪一段那段按比例填
+const meter = (share, tone) => h('.meter' + (tone ? '.' + tone : ''), { role: 'img', 'aria-label': '已用 ' + percent(share) },
+  Array.from({ length: 10 }, (_, i) => h('i', { style: { '--f': Math.max(0, Math.min(1, share * 10 - i)) * 100 + '%' } })));
 
 export function quotaCard(s, refresh) {
   const day = s.expire && new Date(s.expire);
   const days = day && Math.ceil((day - Date.now()) / 864e5);
-  const when = day && (days <= 0 ? '已经到期' : `${day.getMonth() + 1} 月 ${day.getDate()} 日到期或重置，还有 ${days} 天`);
-  const cls = { low: 'warn', out: 'bad' }[s.level];
   const head = h('header', null, h('h2', null, s.title), h('.row', null,
     refresh && h('button.plain', { onclick: refresh }, '刷新'), s.page && h('a.small', { href: s.page, target: '_blank', rel: 'noreferrer' }, '成员页')));
   if (s.level === 'unknown') return h('section.card', null, head, h('p.quiet', null, s.error ? '没问到剩余流量：' + s.error : '这个订阅没有报剩余流量'));
+  const tone = s.level === 'out' ? 'bad' : s.total > 0 && s.left < s.total / 10 ? 'warn' : '';
+  const facts = [s.total > 0 && `已用 ${bytes(s.used)}，共 ${bytes(s.total)}`, day && `${day.getMonth() + 1} 月 ${day.getDate()} 日到期或重置`].filter(Boolean).join('。');
   return h('section.card', null, head,
-    s.total > 0
-      ? [h('p.figure' + (cls ? '.' + cls : ''), null, h('small', null, '还剩 '), bytes(s.left)),
-        h('.left-line' + (s.level === 'out' ? '.out' : ''), { role: 'img', 'aria-label': '已用 ' + percent(s.used / s.total) }, h('i', { style: { width: Math.min(100, s.used / s.total * 100) + '%' } })),
-        h('p.quiet.small', null, `已用 ${bytes(s.used)}，共 ${bytes(s.total)}`)]
-      : h('p.figure', null, h('small', null, '已用 '), bytes(s.used)),
-    when && h('p.small' + (days <= 3 ? '.warn' : '.quiet'), null, when),
+    h('.tiles', null,
+      s.total > 0 ? tile('还剩流量', amount(s.left), { tone }) : tile('已用', amount(s.used)),
+      day && tile('还剩天数', days <= 0 ? '已到期' : [String(days), h('small', null, ' 天')], { tone: days <= 0 ? 'bad' : days <= 3 ? 'warn' : '' })),
+    s.total > 0 && meter(s.used / s.total, tone),
+    facts && h('p.quiet.small', null, facts),
     h('p.quiet.small', null, s.estimated ? '含本机刚用掉的估算，' : '', s.at ? ago(s.at) + '更新' : '', s.error && '；刚才没问到：' + s.error));
 }
 export function ago(t) {
