@@ -1889,6 +1889,82 @@ Invoke-Test 'tray/MihomoTray.cs compiles cleanly with .NET Framework csc.exe (an
             [IO.File]::WriteAllText($cfgPath, "external-controller: `"[fe80::1%eth0]:9098`"`nsecret: `"ok`"`n", (New-Object Text.UTF8Encoding($false)))
             $epPctHost = & $invokeOne $panelLink 'ReadApiFromConfig' ([string]$cfgPath)
             Assert-Equal $epPctHost.Base 'http://127.0.0.1:9097' 'Host containing % must fall back to ApiFallback'
+
+            # M1: CRLF config.yaml parsing for external-controller, secret, and mixed-port
+            $mihomoApi = $asm.GetType('MihomoTray.MihomoApi', $true)
+            [IO.File]::WriteAllText($cfgPath, "mixed-port: 17898`r`nexternal-controller: `"127.0.0.1:19099`"`r`nsecret: `"crlf-sec#1`" # trailing`r`n", (New-Object Text.UTF8Encoding($false)))
+            $epCrlf = & $invokeOne $panelLink 'ReadApiFromConfig' ([string]$cfgPath)
+            Assert-Equal $epCrlf.Base 'http://127.0.0.1:19099' 'CRLF external-controller must parse cleanly'
+            Assert-Equal $epCrlf.Secret 'crlf-sec#1' 'CRLF secret must parse cleanly'
+            $portCrlf = & $invokeOne $mihomoApi 'ReadMixedPortFromConfig' ([string]$cfgPath)
+            Assert-Equal $portCrlf 17898 'CRLF mixed-port must parse cleanly'
+
+            # B1: WinSysProxy third-party proxy ownership guard (never clobber or clear third-party proxy)
+            $winSysProxy = $asm.GetType('MihomoTray.WinSysProxy', $true)
+            $validateToggle = $winSysProxy.GetMethod('ValidateToggle')
+            $tArgs = New-Object object[] 4
+            $tArgs[0] = $true; $tArgs[1] = ''; $tArgs[2] = 7897; $tArgs[3] = $false
+            $msg = $validateToggle.Invoke($null, $tArgs)
+            Assert-Equal $msg $null 'Empty system proxy allows enable'
+            Assert-True ([bool]$tArgs[3]) 'Enable on empty proxy writes registry'
+
+            $tArgs[0] = $true; $tArgs[1] = '127.0.0.1:10809'; $tArgs[2] = 7897; $tArgs[3] = $false
+            $msg = $validateToggle.Invoke($null, $tArgs)
+            Assert-True (-not [string]::IsNullOrEmpty($msg)) 'Third-party proxy blocks overwrite on enable'
+            Assert-True (-not [bool]$tArgs[3]) 'Third-party proxy must not write registry on enable'
+
+            $tArgs[0] = $false; $tArgs[1] = '127.0.0.1:10809'; $tArgs[2] = 7897; $tArgs[3] = $false
+            $msg = $validateToggle.Invoke($null, $tArgs)
+            Assert-True (-not [string]::IsNullOrEmpty($msg)) 'Third-party proxy blocks clearing on disable'
+            Assert-True (-not [bool]$tArgs[3]) 'Third-party proxy must not write registry on disable'
+
+            $tArgs[0] = $false; $tArgs[1] = 'http://127.0.0.1:7897'; $tArgs[2] = 7897; $tArgs[3] = $false
+            $msg = $validateToggle.Invoke($null, $tArgs)
+            Assert-Equal $msg $null 'Our own proxy clears cleanly'
+            Assert-True ([bool]$tArgs[3]) 'Disable on our proxy writes registry'
+
+            # M5: ClassifyError distinguishes Unreachable vs HttpRejected vs Timeout
+            $errKind = $asm.GetType('MihomoTray.ApiErrorKind', $true)
+            $httpEx = [Activator]::CreateInstance($asm.GetType('MihomoTray.ApiHttpException', $true), @(409, 'tun_failed'))
+            $unrEx  = [Activator]::CreateInstance($asm.GetType('MihomoTray.ApiUnreachableException', $true), @('down', $null))
+            $toEx   = [Activator]::CreateInstance($asm.GetType('MihomoTray.ApiTimeoutException', $true), @('timeout', $null))
+            Assert-Equal (& $invokeOne $mihomoApi 'ClassifyError' $httpEx).ToString() 'HttpRejected'
+            Assert-Equal (& $invokeOne $mihomoApi 'ClassifyError' $unrEx).ToString() 'Unreachable'
+            Assert-Equal (& $invokeOne $mihomoApi 'ClassifyError' $toEx).ToString() 'Timeout'
+
+            # M4: Low work-area height (720px @ 175% DPI) clamps expanded More drawer into scrollable viewport with synced HitTest
+            $popupType = $asm.GetType('MihomoTray.PopupMenu', $true)
+            $modelType = $asm.GetType('MihomoTray.CockpitModel', $true)
+            $pm = [Activator]::CreateInstance($popupType)
+            try {
+                $cm = [Activator]::CreateInstance($modelType)
+                $modelType.GetField('Running').SetValue($cm, $true)
+                $modelType.GetField('Live').SetValue($cm, $true)
+                $modelType.GetField('ProxyOn').SetValue($cm, $true)
+                $modelType.GetField('MoreExpanded').SetValue($cm, $true)
+                $modelType.GetField('DnsState').SetValue($cm, 'on')
+                $noop = [Action]{ }
+                foreach ($cb in 'OnToggleDns', 'OnRestart', 'OnOpenImport', 'OnOpenCustomNodes', 'OnUpdatePanel', 'OnOpenReport', 'OnExitApp') {
+                    $popupType.GetField($cb).SetValue($pm, $noop)
+                }
+                $lArgs = New-Object object[] 6
+                $lArgs[0] = $cm; $lArgs[1] = 168; $lArgs[2] = 720; $lArgs[3] = $false; $lArgs[4] = 0; $lArgs[5] = 0
+                $totalH = [int]$popupType.GetMethod('LayoutForWorkHeight').Invoke($pm, $lArgs)
+                Assert-True ($totalH -le 700) ("Low-height expanded drawer must fit 720px working area, got $totalH")
+                Assert-True ([bool]$lArgs[3]) 'Low-height 720px @ 175% DPI expanded More drawer must enable scrolling'
+                Assert-True ([int]$lArgs[5] -gt [int]$lArgs[4]) 'contentH must exceed viewportH when clamped'
+
+                $vp = $popupType.GetMethod('GetMoreViewportRect').Invoke($pm, $null)
+                $midX = $vp.Left + [int]($vp.Width / 2)
+                $hitTop = $popupType.GetMethod('HitTestZoneIdAt').Invoke($pm, @($midX, ($vp.Top + 10)))
+                Assert-Equal $hitTop 'more-dns' 'Top of More viewport hits first item before scrolling'
+
+                $popupType.GetMethod('ScrollMoreToForTest').Invoke($pm, @([int]$lArgs[5]))
+                $hitBot = $popupType.GetMethod('HitTestZoneIdAt').Invoke($pm, @($midX, ($vp.Bottom - 10)))
+                Assert-Equal $hitBot 'more-quit' 'Bottom of More viewport hits last item (退出托盘) after scrolling'
+            } finally {
+                $pm.Dispose()
+            }
         }
     } finally {
         Remove-Item $tmpExe -Force -ErrorAction SilentlyContinue

@@ -345,12 +345,17 @@ rules:
   R['PATCH /api/settings'] = (q, b = {}) => {
     const next = { ...b };
     if ('palette' in next) {
-      const p = LEGACY_PALETTES[next.palette] || next.palette;
+      if (typeof next.palette !== 'string') throw mockError('bad_palette', '不支持的配色方案');
+      const raw = next.palette.trim().toLowerCase();
+      const p = LEGACY_PALETTES[raw] || raw;
       if (!VALID_PALETTES.has(p)) throw mockError('bad_palette', '不支持的配色方案');
       next.palette = p;
     }
-    if ('theme' in next && !VALID_THEMES.has(next.theme)) {
-      throw mockError('bad_theme', '外观明暗可以是 auto、light 或 dark');
+    if ('theme' in next) {
+      if (typeof next.theme !== 'string') throw mockError('bad_theme', '外观明暗可以是 auto、light 或 dark');
+      const t = next.theme.trim().toLowerCase();
+      if (!VALID_THEMES.has(t)) throw mockError('bad_theme', '外观明暗可以是 auto、light 或 dark');
+      next.theme = t;
     }
     return Object.assign(st.settings, next);
   };

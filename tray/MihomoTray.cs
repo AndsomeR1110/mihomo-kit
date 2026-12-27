@@ -108,7 +108,6 @@ namespace MihomoTray
                 }
                 catch (Exception ex)
                 {
-                    Log(ex);
                     try { Console.Error.WriteLine(ex.ToString()); } catch { }
                     return 1;
                 }
@@ -172,8 +171,6 @@ namespace MihomoTray
         KitUpdate kitUpdate;     // 助手查到的新版；助手没在运行为 null
         DateTime helperAt = DateTime.MinValue;
         DateTime quotaAt = DateTime.MinValue;
-        string toldVersion;      // 已经弹过气泡的版本，每次启动托盘只提醒一次
-        Action balloonClick;
 
         SubscriptionStatus sub;  // 主订阅流量（内核回退路径用）
         string helperQuotaHint;  // 助手 /api/quota 拿到的简短余量提示
@@ -211,6 +208,9 @@ namespace MihomoTray
 
         DateTime exitAt = DateTime.MinValue;
         int fetching;
+        int stateGen;            // 单调递增写操作代次：任何切换立即递增，丢弃晚到的旧 GET 快照
+        bool refreshPending;     // 刷新进行中再次请求时不丢弃，待当前刷新结束补跑一次
+        bool refreshPendingQuota;
         bool testing;
         bool cleaned;
 
@@ -226,7 +226,6 @@ namespace MihomoTray
             tray.Text = "mihomo";
             tray.MouseUp += OnTrayMouseUp;
             tray.MouseDoubleClick += OnTrayDoubleClick;
-            tray.BalloonTipClicked += delegate { Action a = balloonClick; balloonClick = null; if (a != null) a(); };
             tray.Visible = true;
 
             SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
@@ -312,12 +311,7 @@ namespace MihomoTray
         {
             bool now = u != null && u.Notify;
             kitUpdate = u;
-            if (now && toldVersion != u.Latest)
-            {
-                toldVersion = u.Latest;
-                Balloon("mihomo-kit 有新版 " + u.Latest, "点这里看改了什么，更不更新由你选。更新时上网不会断", ToolTipIcon.Info);
-                balloonClick = OpenHomeOrPanel;
-            }
+            // 新版提示严格保持在操控舱单窗内联展示，不弹外部气泡
             if (!now) updateExpanded = false;
             UpdateUi();
         }
@@ -366,10 +360,21 @@ namespace MihomoTray
             else Balloon("mihomo 已停止", "已切换为完全直连", ToolTipIcon.Info);
         }
 
+        int BumpStateGen()
+        {
+            return ++stateGen;
+        }
+
         // 优先读助手 /api/switch + /api/groups + /api/quota；助手离线自动回退内核 API + 本机系统代理
         void RefreshState(bool includeQuota)
         {
-            if (Interlocked.CompareExchange(ref fetching, 1, 0) != 0) return;
+            if (Interlocked.CompareExchange(ref fetching, 1, 0) != 0)
+            {
+                refreshPending = true;
+                if (includeQuota) refreshPendingQuota = true;
+                return;
+            }
+            int genAtStart = stateGen;
             exitAt = DateTime.UtcNow;
             bool wantSub = subMode;
             bool wantQuota = includeQuota || (DateTime.UtcNow - quotaAt).TotalSeconds >= 30;
@@ -384,13 +389,22 @@ namespace MihomoTray
                 Tone hQuotaTone = Tone.Dim;
                 bool quotaChecked = false;
 
-                // 路径 1：本机助手（瞬间拿到出口/延迟/模式/TUN/系统代理/DNS 覆写状态）
+                // 路径 1：本机助手（优先瞬间发布 /api/switch 核心状态，随后再补刷分组与余量）
                 try
                 {
                     hSwitch = KitHelper.GetSwitch();
                     if (hSwitch != null)
                     {
                         gotHelper = true;
+                        KitSwitchState swFirst = hSwitch;
+                        Post(delegate
+                        {
+                            if (genAtStart != stateGen) return;
+                            hasLiveSnapshot = true;
+                            helperOnline = true;
+                            ApplySwitchState(swFirst);
+                            UpdateUi();
+                        });
                         if (hSwitch.Running)
                         {
                             try { hGroups = KitHelper.GetGroups(); } catch { hGroups = null; }
@@ -405,15 +419,13 @@ namespace MihomoTray
                 catch { gotHelper = false; }
 
                 // 路径 2：助手离线，自动回退内核 API + Windows WinInet 注册表
-                string fbExit = null, fbMode = null, fbDns = null;
+                string fbExit = null, fbMode = null, fbDns = null, fbOtherProxy = null;
                 ProxySnapshot fbSnap = null;
                 SubscriptionStatus fbSub = null;
                 bool fbKernelUp = false, fbTun = false, fbSys = false;
                 if (!gotHelper)
                 {
                     fbDns = DnsOverride.ReadState();
-                    int mixedPort = MihomoApi.ReadMixedPort();
-                    fbSys = WinSysProxy.IsOurs(mixedPort);
                     if (svcRunning || state == ServiceState.Missing || state == ServiceState.Unknown)
                     {
                         List<string> hops = new List<string>();
@@ -430,62 +442,76 @@ namespace MihomoTray
                             if (wantSub) { try { fbSub = MihomoApi.Provider(Config.SubscriptionProvider); } catch { fbSub = null; } }
                         }
                     }
+                    int mixedPort = (fbKernelUp && MihomoApi.LiveMixedPort > 0) ? MihomoApi.LiveMixedPort : MihomoApi.ReadMixedPort();
+                    string curSys = WinSysProxy.ReadServer();
+                    fbSys = WinSysProxy.MatchesOurProxy(curSys, mixedPort);
+                    if (!fbSys && !string.IsNullOrEmpty(curSys)) fbOtherProxy = curSys;
                 }
 
                 Post(delegate
                 {
                     Interlocked.Exchange(ref fetching, 0);
-                    hasLiveSnapshot = true;
-                    if (gotHelper)
+                    if (genAtStart == stateGen)
                     {
-                        helperOnline = true;
-                        ApplySwitchState(hSwitch);
-                        if (hGroups != null) ApplySnapshot(hGroups);
-                        else if (!hSwitch.Running) proxies = null;
-                        if (quotaChecked)
+                        hasLiveSnapshot = true;
+                        if (gotHelper)
                         {
-                            quotaAt = DateTime.UtcNow;
-                            helperQuotaHint = hQuotaHint;
-                            helperQuotaTone = hQuotaTone;
-                        }
-                    }
-                    else
-                    {
-                        helperOnline = false;
-                        dnsState = fbDns;
-                        sysProxyOn = fbSys;
-                        canSysProxy = true;
-                        otherProxy = null;
-                        kernelRunning = fbKernelUp;
-                        if (fbKernelUp)
-                        {
-                            tunOn = fbTun;
-                            mode = string.IsNullOrEmpty(fbMode) ? "rule" : fbMode;
-                            proxyOn = mode != "direct" && (tunOn || sysProxyOn);
-                            exitRaw = fbExit;
-                            exitName = MihomoApi.Friendly(fbExit);
-                            sub = fbSub;
-                            if (fbSnap != null)
+                            helperOnline = true;
+                            ApplySwitchState(hSwitch);
+                            if (hGroups != null) ApplySnapshot(hGroups);
+                            else if (!hSwitch.Running) proxies = null;
+                            if (quotaChecked)
                             {
-                                ApplySnapshot(fbSnap);
-                                exitDelay = exitRaw != null ? fbSnap.Delay(exitRaw) : -1;
+                                quotaAt = DateTime.UtcNow;
+                                helperQuotaHint = hQuotaHint;
+                                helperQuotaTone = hQuotaTone;
                             }
-                            else exitDelay = -1;
                         }
                         else
                         {
-                            tunOn = false;
-                            proxyOn = false;
-                            mode = null;
-                            exitName = null;
-                            exitRaw = null;
-                            exitDelay = -1;
-                            proxies = null;
-                            if (state == ServiceState.Running)
-                                exitAt = DateTime.UtcNow.AddSeconds(2 - Config.ExitRefreshSec); // 内核刚起时 2 秒重试
+                            helperOnline = false;
+                            dnsState = fbDns;
+                            sysProxyOn = fbSys;
+                            canSysProxy = true;
+                            otherProxy = fbOtherProxy;
+                            kernelRunning = fbKernelUp;
+                            if (fbKernelUp)
+                            {
+                                tunOn = fbTun;
+                                mode = string.IsNullOrEmpty(fbMode) ? "rule" : fbMode;
+                                proxyOn = mode != "direct" && (tunOn || sysProxyOn);
+                                exitRaw = fbExit;
+                                exitName = MihomoApi.Friendly(fbExit);
+                                sub = fbSub;
+                                if (fbSnap != null)
+                                {
+                                    ApplySnapshot(fbSnap);
+                                    exitDelay = exitRaw != null ? fbSnap.Delay(exitRaw) : -1;
+                                }
+                                else exitDelay = -1;
+                            }
+                            else
+                            {
+                                tunOn = false;
+                                proxyOn = false;
+                                mode = null;
+                                exitName = null;
+                                exitRaw = null;
+                                exitDelay = -1;
+                                proxies = null;
+                                if (state == ServiceState.Running)
+                                    exitAt = DateTime.UtcNow.AddSeconds(2 - Config.ExitRefreshSec); // 内核刚起时 2 秒重试
+                            }
                         }
+                        UpdateUi();
                     }
-                    UpdateUi();
+                    if (refreshPending)
+                    {
+                        bool rq = refreshPendingQuota;
+                        refreshPending = false;
+                        refreshPendingQuota = false;
+                        RefreshState(rq);
+                    }
                 });
             });
         }
@@ -759,6 +785,7 @@ namespace MihomoTray
         void ToggleMore()
         {
             moreExpanded = !moreExpanded;
+            menu.ResetMoreScroll();
             UpdateUi();
         }
 
@@ -791,48 +818,30 @@ namespace MihomoTray
         }
 
         // ── 主开关 / 模式 / 独立 TUN / 独立系统代理 ──────────────
+        static bool WaitKernelConfigs(out Dictionary<string, object> cfg)
+        {
+            cfg = null;
+            for (int i = 0; i < 20; i++)
+            {
+                try
+                {
+                    cfg = MihomoApi.GetConfigs();
+                    if (cfg != null) return true;
+                }
+                catch { }
+                Thread.Sleep(250);
+            }
+            return false;
+        }
+
         void ToggleProxy()
         {
             if (busy) return;
             bool wantOn = !(kernelRunning && proxyOn);
-            if (helperOnline)
-            {
-                busy = true;
-                busyText = wantOn ? "正在开启代理…" : "正在关闭代理…";
-                UpdateUi();
-                ThreadPool.QueueUserWorkItem(delegate
-                {
-                    KitSwitchState next = null;
-                    string err = null;
-                    try
-                    {
-                        Dictionary<string, object> payload = new Dictionary<string, object>();
-                        payload["on"] = wantOn;
-                        next = KitHelper.PostSwitch(payload);
-                    }
-                    catch (Exception ex) { err = ex.Message; }
-                    Post(delegate
-                    {
-                        busy = false;
-                        busyText = null;
-                        if (next != null) ApplySwitchState(next);
-                        else if (err != null) Balloon("代理切换未完成", err, ToolTipIcon.Warning);
-                        exitAt = DateTime.MinValue;
-                        UpdateUi();
-                        RefreshState(false);
-                    });
-                });
-                return;
-            }
-            if (state == ServiceState.Running || state == ServiceState.Starting) DoStop();
-            else DoStart();
-        }
-
-        void ToggleTun()
-        {
-            if (busy || tunBusy) return;
-            bool want = !(kernelRunning && tunOn);
-            tunBusy = true;
+            BumpStateGen();
+            busy = true;
+            busyText = wantOn ? "正在开启代理…" : "正在关闭代理…";
+            bool tryHelper = helperOnline;
             UpdateUi();
 
             ThreadPool.QueueUserWorkItem(delegate
@@ -840,7 +849,145 @@ namespace MihomoTray
                 KitSwitchState next = null;
                 string err = null;
                 bool usedHelper = false;
-                if (helperOnline)
+                bool helperLost = false;
+                bool fbUpdated = false;
+                bool fbKernel = false, fbTun = false, fbSys = false, fbProxyOn = false;
+                string fbMode = null;
+
+                if (tryHelper)
+                {
+                    try
+                    {
+                        Dictionary<string, object> payload = new Dictionary<string, object>();
+                        payload["on"] = wantOn;
+                        next = KitHelper.PostSwitch(payload);
+                        usedHelper = next != null;
+                    }
+                    catch (Exception ex)
+                    {
+                        ApiErrorKind kind = MihomoApi.ClassifyError(ex);
+                        if (kind == ApiErrorKind.Unreachable) helperLost = true;
+                        else if (kind == ApiErrorKind.Timeout) err = "代理切换超时，正在复查最新状态";
+                        else err = ex.Message;
+                    }
+                }
+
+                if (!usedHelper && err == null)
+                {
+                    try
+                    {
+                        if (wantOn)
+                        {
+                            // 助手离线且有效代理为关（含内核在跑但 TUN/系统代理均关或直连）：开启服务并恢复接管
+                            if (ServiceOps.Query() != ServiceState.Running)
+                            {
+                                string startErr = ServiceOps.Start();
+                                if (startErr != null) throw new InvalidOperationException(startErr);
+                            }
+                            Dictionary<string, object> cfg;
+                            if (!WaitKernelConfigs(out cfg))
+                                throw new InvalidOperationException("内核已启动但控制接口暂未就绪，请稍候重试");
+
+                            string curMode = MihomoApi.Str(cfg, "mode").ToLowerInvariant();
+                            if (curMode == "direct")
+                            {
+                                MihomoApi.PatchConfigs("{\"mode\":\"rule\"}");
+                                curMode = "rule";
+                            }
+                            if (string.IsNullOrEmpty(curMode)) curMode = "rule";
+
+                            // 优先恢复 TUN 并读回核验；若无权限开 TUN 再安全回退系统代理
+                            bool tunNow = MihomoApi.ReadTunEnabled(cfg);
+                            if (!tunNow)
+                            {
+                                try { MihomoApi.PatchConfigs("{\"tun\":{\"enable\":true}}"); } catch { }
+                                Dictionary<string, object> afterCfg = MihomoApi.GetConfigs();
+                                tunNow = MihomoApi.ReadTunEnabled(afterCfg);
+                            }
+                            int port = MihomoApi.ReadEffectiveMixedPort();
+                            bool sysNow = WinSysProxy.IsOurs(port);
+                            if (tunNow)
+                            {
+                                WinSysProxy.FlushDns();
+                            }
+                            else if (!sysNow)
+                            {
+                                string sysErr = WinSysProxy.ToggleSafe(true, port);
+                                if (sysErr != null)
+                                    throw new InvalidOperationException("未能开启 TUN，且" + sysErr);
+                                sysNow = WinSysProxy.IsOurs(port);
+                                if (!sysNow)
+                                    throw new InvalidOperationException("未能开启 TUN 或系统代理");
+                            }
+                            fbUpdated = true;
+                            fbKernel = true;
+                            fbTun = tunNow;
+                            fbSys = sysNow;
+                            fbMode = curMode;
+                            fbProxyOn = curMode != "direct" && (tunNow || sysNow);
+                        }
+                        else
+                        {
+                            // 明确关闭代理并停止服务前，先安全撤销本套件系统代理（保留第三方代理），避免残留指向停机内核
+                            WinSysProxy.ClearIfOursQuiet(MihomoApi.ReadEffectiveMixedPort());
+                            try { MihomoApi.PatchConfigs("{\"tun\":{\"enable\":false}}"); } catch { }
+                            string stopErr = ServiceOps.Stop();
+                            if (stopErr != null) throw new InvalidOperationException(stopErr);
+                            fbUpdated = true;
+                            fbKernel = false;
+                            fbTun = false;
+                            fbSys = false;
+                            fbProxyOn = false;
+                            fbMode = null;
+                        }
+                    }
+                    catch (Exception ex) { err = ex.Message; }
+                }
+
+                Post(delegate
+                {
+                    busy = false;
+                    busyText = null;
+                    if (helperLost) helperOnline = false;
+                    ServiceState curSvc = ServiceOps.Query();
+                    state = curSvc;
+                    if (curSvc == ServiceState.Running || curSvc == ServiceState.Stopped) stable = curSvc;
+
+                    if (next != null) ApplySwitchState(next);
+                    else if (fbUpdated)
+                    {
+                        kernelRunning = fbKernel;
+                        tunOn = fbTun;
+                        sysProxyOn = fbSys;
+                        proxyOn = fbProxyOn;
+                        mode = fbMode;
+                        if (!fbKernel) { exitName = null; exitRaw = null; exitDelay = -1; proxies = null; }
+                    }
+                    else if (err != null) Balloon("代理切换未完成", err, ToolTipIcon.Warning);
+
+                    exitAt = DateTime.MinValue;
+                    UpdateUi();
+                    RefreshState(false);
+                });
+            });
+        }
+
+        void ToggleTun()
+        {
+            if (busy || tunBusy) return;
+            bool want = !(kernelRunning && tunOn);
+            BumpStateGen();
+            tunBusy = true;
+            bool tryHelper = helperOnline;
+            UpdateUi();
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                KitSwitchState next = null;
+                string err = null;
+                bool usedHelper = false;
+                bool helperLost = false;
+                if (tryHelper)
                 {
                     try
                     {
@@ -849,7 +996,13 @@ namespace MihomoTray
                         next = KitHelper.PostSwitch(payload);
                         usedHelper = next != null;
                     }
-                    catch (Exception ex) { err = ex.Message; }
+                    catch (Exception ex)
+                    {
+                        ApiErrorKind kind = MihomoApi.ClassifyError(ex);
+                        if (kind == ApiErrorKind.Unreachable) helperLost = true;
+                        else if (kind == ApiErrorKind.Timeout) err = "TUN 切换超时，正在复查最新状态";
+                        else err = ex.Message;
+                    }
                 }
                 if (!usedHelper && err == null)
                 {
@@ -859,8 +1012,14 @@ namespace MihomoTray
                         {
                             string startErr = ServiceOps.Start();
                             if (startErr != null) throw new InvalidOperationException(startErr);
+                            Dictionary<string, object> readyCfg;
+                            if (!WaitKernelConfigs(out readyCfg))
+                                throw new InvalidOperationException("内核已启动但控制接口暂未就绪");
                         }
                         MihomoApi.PatchConfigs("{\"tun\":{\"enable\":" + (want ? "true" : "false") + "}}");
+                        Dictionary<string, object> checkCfg = MihomoApi.GetConfigs();
+                        if (MihomoApi.ReadTunEnabled(checkCfg) != want)
+                            throw new InvalidOperationException(want ? "内核没能开启 TUN，多半未以系统服务运行" : "内核没能关闭 TUN");
                         WinSysProxy.FlushDns();
                     }
                     catch (Exception ex) { err = ex.Message; }
@@ -869,6 +1028,7 @@ namespace MihomoTray
                 Post(delegate
                 {
                     tunBusy = false;
+                    if (helperLost) helperOnline = false;
                     if (next != null) ApplySwitchState(next);
                     else if (err != null) Balloon("TUN 切换未完成", err, ToolTipIcon.Warning);
                     else
@@ -888,7 +1048,9 @@ namespace MihomoTray
         {
             if (busy || sysBusy) return;
             bool want = !sysProxyOn;
+            BumpStateGen();
             sysBusy = true;
+            bool tryHelper = helperOnline;
             UpdateUi();
 
             ThreadPool.QueueUserWorkItem(delegate
@@ -896,7 +1058,8 @@ namespace MihomoTray
                 KitSwitchState next = null;
                 string err = null;
                 bool usedHelper = false;
-                if (helperOnline)
+                bool helperLost = false;
+                if (tryHelper)
                 {
                     try
                     {
@@ -905,19 +1068,35 @@ namespace MihomoTray
                         next = KitHelper.PostSwitch(payload);
                         usedHelper = next != null;
                     }
-                    catch (Exception ex) { err = ex.Message; }
+                    catch (Exception ex)
+                    {
+                        ApiErrorKind kind = MihomoApi.ClassifyError(ex);
+                        if (kind == ApiErrorKind.Unreachable) helperLost = true;
+                        else if (kind == ApiErrorKind.Timeout) err = "系统代理切换超时，正在复查最新状态";
+                        else err = ex.Message;
+                    }
                 }
                 if (!usedHelper && err == null)
                 {
                     try
                     {
-                        if (want && ServiceOps.Query() != ServiceState.Running)
+                        if (want)
                         {
-                            string startErr = ServiceOps.Start();
-                            if (startErr != null) throw new InvalidOperationException(startErr);
+                            int prePort = MihomoApi.ReadEffectiveMixedPort();
+                            bool preWrite;
+                            string preGuard = WinSysProxy.ValidateToggle(true, WinSysProxy.ReadServer(), prePort, out preWrite);
+                            if (preGuard != null) throw new InvalidOperationException(preGuard);
+                            if (ServiceOps.Query() != ServiceState.Running)
+                            {
+                                string startErr = ServiceOps.Start();
+                                if (startErr != null) throw new InvalidOperationException(startErr);
+                                Dictionary<string, object> readyCfg;
+                                WaitKernelConfigs(out readyCfg);
+                            }
                         }
-                        int port = MihomoApi.ReadMixedPort();
-                        WinSysProxy.Set(want ? ("127.0.0.1:" + port) : "");
+                        int port = MihomoApi.ReadEffectiveMixedPort();
+                        string guardErr = WinSysProxy.ToggleSafe(want, port);
+                        if (guardErr != null) throw new InvalidOperationException(guardErr);
                     }
                     catch (Exception ex) { err = ex.Message; }
                 }
@@ -925,6 +1104,7 @@ namespace MihomoTray
                 Post(delegate
                 {
                     sysBusy = false;
+                    if (helperLost) helperOnline = false;
                     if (next != null) ApplySwitchState(next);
                     else if (err != null) Balloon("系统代理切换未完成", err, ToolTipIcon.Warning);
                     else
@@ -944,7 +1124,9 @@ namespace MihomoTray
         {
             if (busy || modeBusy || !(kernelRunning || state == ServiceState.Running) || m == mode) return;
             if (m != "rule" && m != "global" && m != "direct") return;
+            BumpStateGen();
             modeBusy = true;
+            bool tryHelper = helperOnline;
             UpdateUi();
 
             ThreadPool.QueueUserWorkItem(delegate
@@ -952,7 +1134,8 @@ namespace MihomoTray
                 KitSwitchState next = null;
                 string err = null;
                 bool usedHelper = false;
-                if (helperOnline)
+                bool helperLost = false;
+                if (tryHelper)
                 {
                     try
                     {
@@ -961,7 +1144,13 @@ namespace MihomoTray
                         next = KitHelper.PostSwitch(payload);
                         usedHelper = next != null;
                     }
-                    catch (Exception ex) { err = ex.Message; }
+                    catch (Exception ex)
+                    {
+                        ApiErrorKind kind = MihomoApi.ClassifyError(ex);
+                        if (kind == ApiErrorKind.Unreachable) helperLost = true;
+                        else if (kind == ApiErrorKind.Timeout) err = "模式切换超时，正在复查最新状态";
+                        else err = ex.Message;
+                    }
                 }
                 if (!usedHelper && err == null)
                 {
@@ -992,6 +1181,7 @@ namespace MihomoTray
                 Post(delegate
                 {
                     modeBusy = false;
+                    if (helperLost) helperOnline = false;
                     if (next != null) ApplySwitchState(next);
                     else if (err == null) mode = m;
                     else Balloon("模式没有切换", err, ToolTipIcon.Warning);
@@ -1005,6 +1195,7 @@ namespace MihomoTray
         void SelectNode(string group, string node)
         {
             if (!(kernelRunning || state == ServiceState.Running)) return;
+            BumpStateGen();
             // 乐观回切主视图，手感干脆
             if (proxies != null)
             {
@@ -1012,19 +1203,37 @@ namespace MihomoTray
                 if (g != null) g.Now = node;
             }
             viewMode = CockpitView.Main;
+            bool tryHelper = helperOnline;
             UpdateUi();
 
             ThreadPool.QueueUserWorkItem(delegate
             {
                 string err = null;
-                try
+                bool usedHelper = false;
+                bool helperLost = false;
+                if (tryHelper)
                 {
-                    if (helperOnline) KitHelper.SelectGroup(group, node);
-                    else MihomoApi.Select(group, node);
+                    try
+                    {
+                        KitHelper.SelectGroup(group, node);
+                        usedHelper = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        ApiErrorKind kind = MihomoApi.ClassifyError(ex);
+                        if (kind == ApiErrorKind.Unreachable) helperLost = true;
+                        else if (kind == ApiErrorKind.Timeout) err = "节点切换超时，正在复查最新状态";
+                        else err = ex.Message;
+                    }
                 }
-                catch (Exception ex) { err = ex.Message; }
+                if (!usedHelper && err == null)
+                {
+                    try { MihomoApi.Select(group, node); }
+                    catch (Exception ex) { err = ex.Message; }
+                }
                 Post(delegate
                 {
+                    if (helperLost) helperOnline = false;
                     if (err != null) Balloon("没有切换成功", err, ToolTipIcon.Warning);
                     exitAt = DateTime.MinValue;
                     RefreshState(false);
@@ -1036,18 +1245,30 @@ namespace MihomoTray
         {
             if (testing || !(kernelRunning || state == ServiceState.Running) || string.IsNullOrEmpty(group)) return;
             testing = true;
+            bool tryHelper = helperOnline;
             UpdateUi();
             ThreadPool.QueueUserWorkItem(delegate
             {
-                try
+                bool usedHelper = false;
+                bool helperLost = false;
+                bool stopFallback = false;
+                if (tryHelper)
                 {
-                    if (helperOnline) KitHelper.TestGroup(group);
-                    else MihomoApi.TestGroupDelay(group);
+                    try { KitHelper.TestGroup(group); usedHelper = true; }
+                    catch (Exception ex)
+                    {
+                        if (MihomoApi.ClassifyError(ex) == ApiErrorKind.Unreachable) helperLost = true;
+                        else stopFallback = true;
+                    }
                 }
-                catch { }
+                if (!usedHelper && !stopFallback)
+                {
+                    try { MihomoApi.TestGroupDelay(group); } catch { }
+                }
                 Post(delegate
                 {
                     testing = false;
+                    if (helperLost) helperOnline = false;
                     exitAt = DateTime.MinValue;
                     UpdateUi();
                     RefreshState(false);
@@ -1057,12 +1278,20 @@ namespace MihomoTray
 
         // ── 服务启停与次级工具 ───────────────────────────────────
         void DoStart()   { RunService("启动中…", ServiceOps.Start, false); }
-        void DoStop()    { RunService("停止中…", ServiceOps.Stop, false); }
+        void DoStop()
+        {
+            RunService("停止中…", delegate
+            {
+                WinSysProxy.ClearIfOursQuiet(MihomoApi.ReadEffectiveMixedPort());
+                return ServiceOps.Stop();
+            }, false);
+        }
         void DoRestart() { RunService("重启中…", ServiceOps.Restart, true); }
 
         void RunService(string text, Func<string> op, bool isRestart)
         {
             if (busy) return;
+            BumpStateGen();
             busy = true;
             busyText = text;
             UpdateUi();
@@ -1089,7 +1318,7 @@ namespace MihomoTray
                         stable = state;
                     }
                     if (err != null) Balloon("操作未完成", err, ToolTipIcon.Warning);
-                    if (state != ServiceState.Running) { kernelRunning = false; exitName = null; proxies = null; }
+                    if (state != ServiceState.Running) { kernelRunning = false; proxyOn = false; tunOn = false; exitName = null; proxies = null; }
                     exitAt = DateTime.MinValue;
                     UpdateUi();
                     RefreshState(false);
@@ -1103,6 +1332,7 @@ namespace MihomoTray
             if (helperOnline && (dnsState == "on" || dnsState == "off"))
             {
                 bool want = dnsState != "on";
+                BumpStateGen();
                 busy = true;
                 busyText = want ? "开启 DNS 覆写…" : "关闭 DNS 覆写…";
                 UpdateUi();
@@ -1110,17 +1340,32 @@ namespace MihomoTray
                 {
                     KitSwitchState next = null;
                     string err = null;
+                    bool helperLost = false;
                     try
                     {
                         Dictionary<string, object> payload = new Dictionary<string, object>();
                         payload["dns_guard"] = want;
                         next = KitHelper.PostSwitch(payload);
                     }
-                    catch (Exception ex) { err = ex.Message; }
+                    catch (Exception ex)
+                    {
+                        ApiErrorKind kind = MihomoApi.ClassifyError(ex);
+                        if (kind == ApiErrorKind.Unreachable) helperLost = true;
+                        else if (kind == ApiErrorKind.Timeout) err = "DNS 覆写切换超时，正在复查最新状态";
+                        else err = ex.Message;
+                    }
                     Post(delegate
                     {
                         busy = false;
                         busyText = null;
+                        if (helperLost)
+                        {
+                            helperOnline = false;
+                            string fallbackTarget = want ? "on" : "off";
+                            UpdateUi();
+                            RunScriptWindow(Config.DnsOverrideScript, "-State " + fallbackTarget);
+                            return;
+                        }
                         if (next != null) ApplySwitchState(next);
                         else if (err != null) Balloon("DNS 覆写未切换", err, ToolTipIcon.Warning);
                         exitAt = DateTime.MinValue;
@@ -1536,13 +1781,59 @@ namespace MihomoTray
             catch { return ""; }
         }
 
-        public static bool IsOurs(int mixedPort)
+        public static bool MatchesOurProxy(string currentServer, int mixedPort)
         {
-            string cur = ReadServer();
-            if (string.IsNullOrEmpty(cur)) return false;
+            if (string.IsNullOrEmpty(currentServer)) return false;
+            string cur = currentServer.Trim();
+            if (cur.Length == 0) return false;
             string addr = "127.0.0.1:" + mixedPort;
             return string.Equals(cur, addr, StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(cur, "http://" + addr, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool IsOurs(int mixedPort)
+        {
+            return MatchesOurProxy(ReadServer(), mixedPort);
+        }
+
+        // 写注册表前的纯逻辑归属校验：绝不覆盖或清空第三方代理
+        public static string ValidateToggle(bool wantOn, string currentServer, int mixedPort, out bool shouldWrite)
+        {
+            string cur = string.IsNullOrEmpty(currentServer) ? "" : currentServer.Trim();
+            bool ours = MatchesOurProxy(cur, mixedPort);
+            if (wantOn)
+            {
+                if (cur.Length == 0) { shouldWrite = true; return null; }
+                if (ours) { shouldWrite = false; return null; }
+                shouldWrite = false;
+                return "当前由其他代理接管（" + cur + "），已保留原有代理设置";
+            }
+            if (cur.Length == 0) { shouldWrite = false; return null; }
+            if (ours) { shouldWrite = true; return null; }
+            shouldWrite = false;
+            return "当前由其他代理接管（" + cur + "），未改动系统代理设置";
+        }
+
+        public static string ToggleSafe(bool wantOn, int mixedPort)
+        {
+            // 实际写注册表前重新读取当前注册表代理并校验归属
+            string cur = ReadServer();
+            bool shouldWrite;
+            string msg = ValidateToggle(wantOn, cur, mixedPort, out shouldWrite);
+            if (msg != null) return msg;
+            if (!shouldWrite) return null;
+            Set(wantOn ? ("127.0.0.1:" + mixedPort) : "");
+            return null;
+        }
+
+        public static void ClearIfOursQuiet(int mixedPort)
+        {
+            try
+            {
+                string cur = ReadServer();
+                if (MatchesOurProxy(cur, mixedPort)) Set("");
+            }
+            catch { }
         }
 
         public static void Set(string addr)
@@ -1798,14 +2089,14 @@ namespace MihomoTray
             if (string.IsNullOrEmpty(configPath) || !File.Exists(configPath)) return ep;
             try
             {
-                string text = File.ReadAllText(configPath, Encoding.UTF8);
-                Match mc = Regex.Match(text, @"(?m)^external-controller\s*:\s*([^\r\n]*)$");
+                string text = File.ReadAllText(configPath, Encoding.UTF8).Replace("\r\n", "\n").Replace('\r', '\n');
+                Match mc = Regex.Match(text, @"(?m)^external-controller\s*:\s*([^\r\n]*)\r?$");
                 if (mc.Success)
                 {
                     string ctrl = ParseYamlScalar(mc.Groups[1].Value);
                     if (!string.IsNullOrEmpty(ctrl)) ep.Base = NormalizeControllerBase(ctrl);
                 }
-                Match ms = Regex.Match(text, @"(?m)^secret\s*:\s*([^\r\n]*)$");
+                Match ms = Regex.Match(text, @"(?m)^secret\s*:\s*([^\r\n]*)\r?$");
                 if (ms.Success)
                 {
                     string sec = ParseYamlScalar(ms.Groups[1].Value);
@@ -1880,21 +2171,64 @@ namespace MihomoTray
         }
     }
 
+    enum ApiErrorKind { None, Unreachable, HttpRejected, Timeout, Other }
+
+    sealed class ApiHttpException : Exception
+    {
+        public readonly int StatusCode;
+        public ApiHttpException(int statusCode, string message) : base(message) { StatusCode = statusCode; }
+    }
+
+    sealed class ApiUnreachableException : Exception
+    {
+        public ApiUnreachableException(string message, Exception inner) : base(message, inner) { }
+    }
+
+    sealed class ApiTimeoutException : Exception
+    {
+        public ApiTimeoutException(string message, Exception inner) : base(message, inner) { }
+    }
+
     static class MihomoApi
     {
         public static volatile bool TunOff;
+        public static volatile int LiveMixedPort;
 
         static string matchGroup;
         static DateTime matchAt = DateTime.MinValue;
 
-        public static int ReadMixedPort()
+        public static ApiErrorKind ClassifyError(Exception ex)
+        {
+            if (ex == null) return ApiErrorKind.None;
+            if (ex is ApiHttpException) return ApiErrorKind.HttpRejected;
+            if (ex is ApiTimeoutException) return ApiErrorKind.Timeout;
+            if (ex is ApiUnreachableException) return ApiErrorKind.Unreachable;
+            WebException w = ex as WebException;
+            if (w != null)
+            {
+                if (w.Response is HttpWebResponse) return ApiErrorKind.HttpRejected;
+                if (w.Status == WebExceptionStatus.Timeout) return ApiErrorKind.Timeout;
+                if (w.Status == WebExceptionStatus.ConnectFailure ||
+                    w.Status == WebExceptionStatus.NameResolutionFailure ||
+                    w.Status == WebExceptionStatus.ConnectionClosed ||
+                    w.Status == WebExceptionStatus.SendFailure ||
+                    w.Status == WebExceptionStatus.ReceiveFailure ||
+                    w.Status == WebExceptionStatus.KeepAliveFailure ||
+                    w.Status == WebExceptionStatus.ServerProtocolViolation ||
+                    w.Status == WebExceptionStatus.UnknownError)
+                    return ApiErrorKind.Unreachable;
+            }
+            return ApiErrorKind.Other;
+        }
+
+        public static int ReadMixedPortFromConfig(string configPath)
         {
             try
             {
-                if (File.Exists(Config.ConfigFile))
+                if (!string.IsNullOrEmpty(configPath) && File.Exists(configPath))
                 {
-                    string text = File.ReadAllText(Config.ConfigFile, Encoding.UTF8);
-                    Match m = Regex.Match(text, @"(?m)^mixed-port\s*:\s*([^\r\n]*)$");
+                    string text = File.ReadAllText(configPath, Encoding.UTF8).Replace("\r\n", "\n").Replace('\r', '\n');
+                    Match m = Regex.Match(text, @"(?m)^mixed-port\s*:\s*([^\r\n]*)\r?$");
                     if (m.Success)
                     {
                         int p;
@@ -1907,10 +2241,51 @@ namespace MihomoTray
             return 7897;
         }
 
+        public static int ReadMixedPort()
+        {
+            return ReadMixedPortFromConfig(Config.ConfigFile);
+        }
+
+        public static int ReadEffectiveMixedPort()
+        {
+            try
+            {
+                Dictionary<string, object> configs = GetWithTimeout(PanelLink.ReadApi(), "/configs", 1500);
+                int lp = Int(configs, "mixed-port", 0);
+                if (lp >= 1 && lp <= 65535)
+                {
+                    LiveMixedPort = lp;
+                    return lp;
+                }
+            }
+            catch { }
+            int cached = LiveMixedPort;
+            if (cached >= 1 && cached <= 65535) return cached;
+            return ReadMixedPort();
+        }
+
+        public static Dictionary<string, object> GetConfigs()
+        {
+            Dictionary<string, object> configs = Get(PanelLink.ReadApi(), "/configs");
+            int lp = Int(configs, "mixed-port", 0);
+            if (lp >= 1 && lp <= 65535) LiveMixedPort = lp;
+            return configs;
+        }
+
+        public static bool ReadTunEnabled(Dictionary<string, object> configs)
+        {
+            if (configs == null) return false;
+            object tun, enable = null;
+            Dictionary<string, object> t = configs.TryGetValue("tun", out tun) ? tun as Dictionary<string, object> : null;
+            return t != null && t.TryGetValue("enable", out enable) && enable is bool && (bool)enable;
+        }
+
         public static string ResolveExit(out string mode, List<string> hops)
         {
             ApiEndpoint ep = PanelLink.ReadApi();
             Dictionary<string, object> configs = Get(ep, "/configs");
+            int lp = Int(configs, "mixed-port", 0);
+            if (lp >= 1 && lp <= 65535) LiveMixedPort = lp;
             mode = Str(configs, "mode").ToLowerInvariant();
             object tun, enable = null;
             Dictionary<string, object> t = configs.TryGetValue("tun", out tun) ? tun as Dictionary<string, object> : null;
@@ -2033,12 +2408,18 @@ namespace MihomoTray
             catch (WebException ex)
             {
                 HttpWebResponse r = ex.Response as HttpWebResponse;
-                if (r == null) throw;
-                string msg = "";
-                try { using (StreamReader sr = new StreamReader(r.GetResponseStream(), Encoding.UTF8)) msg = sr.ReadToEnd(); } catch { }
-                r.Close();
-                string clean = ExtractErrorMessage(msg);
-                throw new InvalidOperationException(clean.Length > 0 ? clean : "接口返回 " + (int)r.StatusCode);
+                if (r != null)
+                {
+                    string msg = "";
+                    try { using (StreamReader sr = new StreamReader(r.GetResponseStream(), Encoding.UTF8)) msg = sr.ReadToEnd(); } catch { }
+                    int code = (int)r.StatusCode;
+                    r.Close();
+                    string clean = ExtractErrorMessage(msg);
+                    throw new ApiHttpException(code, clean.Length > 0 ? clean : "接口返回 " + code);
+                }
+                if (ex.Status == WebExceptionStatus.Timeout)
+                    throw new ApiTimeoutException("请求超时", ex);
+                throw new ApiUnreachableException("连接目标服务失败", ex);
             }
         }
 
@@ -2176,12 +2557,12 @@ namespace MihomoTray
         static ApiEndpoint Endpoint()
         {
             if (!File.Exists(Config.HelperEndpointFile) || !File.Exists(Config.HelperTokenFile))
-                throw new InvalidOperationException("助手没在运行");
+                throw new ApiUnreachableException("助手没在运行", null);
             JavaScriptSerializer js = new JavaScriptSerializer();
             Dictionary<string, object> d = js.DeserializeObject(File.ReadAllText(Config.HelperEndpointFile, Encoding.UTF8)) as Dictionary<string, object>;
             int port;
             if (!int.TryParse(MihomoApi.Str(d, "port"), out port) || port < 1 || port > 65535)
-                throw new InvalidOperationException("助手没在运行");
+                throw new ApiUnreachableException("助手没在运行", null);
             ApiEndpoint ep = new ApiEndpoint();
             ep.Base = "http://127.0.0.1:" + port;
             ep.Secret = File.ReadAllText(Config.HelperTokenFile, Encoding.UTF8).Trim();
@@ -3342,7 +3723,7 @@ namespace MihomoTray
             System.Drawing.Text.TextRenderingHint oldHint = g.TextRenderingHint;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
             using (SolidBrush br = new SolidBrush(color))
-            using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
+            using (StringFormat sf = StringFormat.GenericTypographic)
             {
                 sf.FormatFlags |= StringFormatFlags.NoWrap;
                 sf.Alignment = align;
@@ -3359,7 +3740,7 @@ namespace MihomoTray
             if (string.IsNullOrEmpty(text) || font == null) return 0;
             using (Bitmap tmp = new Bitmap(1, 1, PixelFormat.Format32bppArgb))
             using (Graphics g = Graphics.FromImage(tmp))
-            using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
+            using (StringFormat sf = StringFormat.GenericTypographic)
             {
                 g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
                 sf.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces;
@@ -3382,7 +3763,7 @@ namespace MihomoTray
             g.SmoothingMode = SmoothingMode.AntiAlias;
             using (GraphicsPath clip = KitArt.Round(rc, radius))
             {
-                Region prev = g.Clip;
+                GraphicsState gs = g.Save();
                 g.SetClip(clip, CombineMode.Intersect);
                 try
                 {
@@ -3458,7 +3839,7 @@ namespace MihomoTray
                         }
                     }
                 }
-                finally { g.Clip = prev; }
+                finally { g.Restore(gs); }
             }
 
             Color border = live ? Color.FromArgb(t.IsDark ? 150 : 165, t.Rim) : t.SubtleBorder();
@@ -3528,6 +3909,7 @@ namespace MihomoTray
         public bool Enabled = true;
         public bool KeepOpen = true;
         public bool InNodeScroll; // 属于节点滚动视口
+        public bool InMoreScroll; // 属于「更多」抽屉滚动视口
         public Action Click;
     }
 
@@ -3546,7 +3928,7 @@ namespace MihomoTray
         const float TileH = 50f;
         const float PanelBtnH = 34f;
         const float FooterH = 30f;
-        const float MoreRowH = 26f, MoreTallRowH = 28f, MoreSepH = 7f, MorePad = 4f;
+        const float MoreRowH = 24f, MoreTallRowH = 26f, MoreSepH = 6f, MorePad = 3f;
 
         // 钻入节点视图（96dpi）
         const float NodesTopH = 32f, GroupPillH = 24f, NodeRowH = 32f, NodeRowGap = 2f, NodesMaxViewportH = 238f;
@@ -3578,14 +3960,16 @@ namespace MihomoTray
         Rectangle tunTileRc, sysTileRc;
         Rectangle homeBtnRc, panelBtnRc;
         Rectangle footerSepRc, footerNodesRc, footerMoreRc;
-        Rectangle moreBoxRc;
+        Rectangle moreBoxRc, moreViewportRc;
         readonly List<MoreItemLayout> moreItems = new List<MoreItemLayout>();
+        int moreScrollY, moreContentH;
 
         // 节点钻入视图布局
         Rectangle nodesBackRc, nodesTitleRc, nodesTestRc, nodesSepRc, nodesViewportRc;
         readonly List<GroupPillLayout> groupPills = new List<GroupPillLayout>();
         readonly List<NodeRowLayout> nodeRows = new List<NodeRowLayout>();
         int nodeScrollY, nodeContentH;
+        int maxLayoutHeight;
         int totalH;
 
         int hotIndex = -1;
@@ -3642,22 +4026,54 @@ namespace MihomoTray
             }
         }
 
+        int MaxWorkHeightAt(Point p, int dpi)
+        {
+            Rectangle wa = Screen.FromPoint(p).WorkingArea;
+            return Math.Max(200, wa.Height - (int)Math.Round(16f * dpi / 96f));
+        }
+
         public void UpdateModel(CockpitModel m)
         {
             model = m ?? new CockpitModel();
             if (Visible)
             {
+                maxLayoutHeight = MaxWorkHeightAt(anchor, dpiNow);
                 Size sz = Relayout(dpiNow);
                 Bounds = PlaceAdaptive(sz, false);
                 Invalidate();
             }
             else
             {
+                maxLayoutHeight = 0;
                 Relayout(dpiNow);
             }
         }
 
         public void ResetNodeScroll() { nodeScrollY = 0; }
+        public void ResetMoreScroll() { moreScrollY = 0; }
+
+        // 供反射测试验证低高度工作区（如 720px @ 175% DPI）下「更多」抽屉高度约束与滚轮命中同步
+        public int LayoutForWorkHeight(CockpitModel m, int dpi, int workAreaHeight, out bool moreScrollable, out int viewportH, out int contentH)
+        {
+            model = m ?? new CockpitModel();
+            moreScrollY = 0;
+            nodeScrollY = 0;
+            maxLayoutHeight = Math.Max(200, workAreaHeight - (int)Math.Round(16f * dpi / 96f));
+            Size sz = Relayout(dpi);
+            moreScrollable = !moreViewportRc.IsEmpty && moreContentH > moreViewportRc.Height;
+            viewportH = moreViewportRc.Height;
+            contentH = moreContentH;
+            return sz.Height;
+        }
+
+        public string HitTestZoneIdAt(int x, int y)
+        {
+            int idx = HitTest(new Point(x, y));
+            return idx >= 0 && idx < zones.Count ? zones[idx].Id : null;
+        }
+
+        public Rectangle GetMoreViewportRect() { return moreViewportRc; }
+        public void ScrollMoreToForTest(int y) { ScrollMoreTo(y); }
 
         public void ShowAt(Point at, TrayTheme nextTheme)
         {
@@ -3668,9 +4084,11 @@ namespace MihomoTray
             dpiNow = Dpi.At(at);
             anchor = at;
             nodeScrollY = 0;
+            moreScrollY = 0;
             hotIndex = -1;
             pressed = false;
 
+            maxLayoutHeight = MaxWorkHeightAt(at, dpiNow);
             Size sz = Relayout(dpiNow);
             Bounds = PlaceAdaptive(sz, true);
             ApplyDwm();
@@ -3764,11 +4182,13 @@ namespace MihomoTray
             model = previewModel;
             theme = previewTheme;
             nodeScrollY = 0;
+            moreScrollY = 0;
+            maxLayoutHeight = 0;
             hotIndex = -1;
             Size sz = Relayout(dpi);
             int w = sz.Width, h = sz.Height;
 
-            // 先在不透明 32bppRgb 位图上执行与 OnPaint 完全一致的 GDI+ + TextRenderer 绘制，杜绝透明底 ClearType Alpha 失真
+            // 先在不透明 32bppRgb 位图上执行与 OnPaint 完全一致的 GDI+ 绘制，杜绝透明底 ClearType Alpha 失真
             Bitmap content = new Bitmap(w, h, PixelFormat.Format32bppRgb);
             using (Graphics g = Graphics.FromImage(content))
             {
@@ -3802,9 +4222,13 @@ namespace MihomoTray
                 Rectangle dest = new Rectangle(pad, pad, w, h);
                 using (GraphicsPath clip = KitArt.Round(dest, corner))
                 {
-                    g.SetClip(clip);
-                    g.DrawImage(content, dest);
-                    g.ResetClip();
+                    GraphicsState gs = g.Save();
+                    try
+                    {
+                        g.SetClip(clip);
+                        g.DrawImage(content, dest);
+                    }
+                    finally { g.Restore(gs); }
                 }
                 TrayArt.StrokeRound(g, dest, corner, Color.FromArgb(theme.IsDark ? 190 : 210, theme.Rim), Math.Max(1f, 1f * scale));
             }
@@ -3828,10 +4252,17 @@ namespace MihomoTray
             return TrayArt.MeasureText(s, f);
         }
 
-        void AddZone(string id, Rectangle rc, bool enabled, bool keepOpen, bool inScroll, Action click)
+        void AddZone(string id, Rectangle rc, bool enabled, bool keepOpen, bool inNodeScroll, Action click)
         {
             HitZone z = new HitZone();
-            z.Id = id; z.Rect = rc; z.Enabled = enabled; z.KeepOpen = keepOpen; z.InNodeScroll = inScroll; z.Click = click;
+            z.Id = id; z.Rect = rc; z.Enabled = enabled; z.KeepOpen = keepOpen; z.InNodeScroll = inNodeScroll; z.Click = click;
+            zones.Add(z);
+        }
+
+        void AddMoreZone(string id, Rectangle rc, bool enabled, bool keepOpen, Action click)
+        {
+            HitZone z = new HitZone();
+            z.Id = id; z.Rect = rc; z.Enabled = enabled; z.KeepOpen = keepOpen; z.InMoreScroll = true; z.Click = click;
             zones.Add(z);
         }
 
@@ -3946,13 +4377,14 @@ namespace MihomoTray
             AddZone("footer-more", footerMoreRc, true, true, false, OnToggleMore);
             y = footerNodesRc.Bottom;
 
-            // 原地内联展开「更多」工具抽屉（零外部浮窗！）
+            // 原地内联展开「更多」工具抽屉（零外部浮窗！低高度工作区自动启用抽屉内滚轮滚动）
             if (model.MoreExpanded)
             {
                 y += S(5);
                 int mp = S(MorePad);
                 int boxTop = y;
-                int my = boxTop + mp;
+                int vpTop = boxTop + mp;
+                int my = vpTop;
                 int mw = cw - mp * 2;
                 int mx = px + mp;
 
@@ -3978,14 +4410,30 @@ namespace MihomoTray
                 my += S(MoreSepH);
 
                 AddMoreItem("more-quit", "quit", "退出托盘", "内核不受影响", new Rectangle(mx, my, mw, S(MoreTallRowH)), true, 0, true, false, OnExitApp);
-                my += S(MoreTallRowH) + mp;
+                my += S(MoreTallRowH);
 
-                moreBoxRc = new Rectangle(px, boxTop, cw, my - boxTop);
+                moreContentH = my - vpTop;
+                int fullBoxH = moreContentH + mp * 2;
+                int boxH = fullBoxH;
+                if (maxLayoutHeight > 0)
+                {
+                    int availBoxH = maxLayoutHeight - boxTop - S(PadBot);
+                    if (availBoxH < fullBoxH) boxH = Math.Max(S(78), availBoxH);
+                }
+
+                moreBoxRc = new Rectangle(px, boxTop, cw, boxH);
+                moreViewportRc = new Rectangle(mx, vpTop, mw, Math.Max(0, boxH - mp * 2));
+                int maxMoreScroll = Math.Max(0, moreContentH - moreViewportRc.Height);
+                if (moreScrollY > maxMoreScroll) moreScrollY = maxMoreScroll;
+                if (moreScrollY < 0) moreScrollY = 0;
                 y = moreBoxRc.Bottom;
             }
             else
             {
                 moreBoxRc = Rectangle.Empty;
+                moreViewportRc = Rectangle.Empty;
+                moreContentH = 0;
+                moreScrollY = 0;
             }
 
             totalH = y + S(PadBot);
@@ -3998,7 +4446,7 @@ namespace MihomoTray
             it.Id = id; it.Glyph = glyph; it.Text = text; it.Hint = hint;
             it.Rect = rc; it.Enabled = enabled; it.ToggleState = toggleState; it.IsDanger = isDanger;
             moreItems.Add(it);
-            AddZone(id, rc, enabled, keepOpen, false, click);
+            AddMoreZone(id, rc, enabled, keepOpen, click);
         }
 
         Size RelayoutNodes(int width)
@@ -4068,6 +4516,11 @@ namespace MihomoTray
             }
             nodeContentH = ny;
             int maxVp = S(NodesMaxViewportH);
+            if (maxLayoutHeight > 0)
+            {
+                int availVp = maxLayoutHeight - y - S(PadBot);
+                if (availVp < maxVp) maxVp = Math.Max(S(76), availVp);
+            }
             int vpH = Math.Min(Math.Max(S(76), nodeContentH), maxVp);
             nodesViewportRc = new Rectangle(px, y, cw, vpH);
             int maxScroll = Math.Max(0, nodeContentH - vpH);
@@ -4398,52 +4851,75 @@ namespace MihomoTray
             KitArt.FillRound(g, moreBoxRc, S(11), theme.Sc1);
             TrayArt.StrokeRound(g, moreBoxRc, S(11), theme.SubtleBorder(), Math.Max(1f, 1f * scale));
 
-            foreach (MoreItemLayout it in moreItems)
+            bool scrollable = !moreViewportRc.IsEmpty && moreContentH > moreViewportRc.Height;
+            int sbReserve = scrollable ? S(7) : 0;
+
+            GraphicsState gs = g.Save();
+            g.SetClip(moreViewportRc);
+            try
             {
-                if (it.IsSeparator)
+                foreach (MoreItemLayout it in moreItems)
                 {
-                    using (SolidBrush sb = new SolidBrush(theme.SubtleBorder()))
-                        g.FillRectangle(sb, it.Rect.Left + S(8), it.Rect.Top + it.Rect.Height / 2, it.Rect.Width - S(16), Math.Max(1, S(1)));
-                    continue;
+                    Rectangle rc = it.Rect;
+                    rc.Offset(0, -moreScrollY);
+                    if (rc.Bottom < moreViewportRc.Top || rc.Top > moreViewportRc.Bottom) continue;
+                    rc.Width -= sbReserve;
+
+                    if (it.IsSeparator)
+                    {
+                        using (SolidBrush sb = new SolidBrush(theme.SubtleBorder()))
+                            g.FillRectangle(sb, rc.Left + S(8), rc.Top + rc.Height / 2, rc.Width - S(16), Math.Max(1, S(1)));
+                        continue;
+                    }
+
+                    bool hot = IsHot(it.Id) && it.Enabled;
+                    if (hot)
+                    {
+                        Color hBg = it.IsDanger ? Color.FromArgb(theme.IsDark ? 110 : 140, theme.BadContainer) : theme.Sc3;
+                        KitArt.FillRound(g, rc, S(7), hBg);
+                    }
+
+                    Color fg = !it.Enabled ? theme.DisabledText() : (it.IsDanger && hot ? theme.Bad : theme.On);
+                    Color dim = !it.Enabled ? theme.DisabledText() : theme.OnV;
+                    int x = rc.Left + S(8);
+                    int right = rc.Right - S(8);
+
+                    TrayArt.Glyph(g, it.Glyph, new RectangleF(x, rc.Top + (rc.Height - S(14)) / 2f, S(14), S(14)),
+                        it.IsDanger ? (hot ? theme.Bad : dim) : (it.ToggleState == 2 ? theme.Primary : dim));
+                    x += S(21);
+
+                    if (it.ToggleState > 0)
+                    {
+                        int swW = S(28), swH = S(16);
+                        Rectangle sw = new Rectangle(right - swW, rc.Top + (rc.Height - swH) / 2, swW, swH);
+                        bool on = it.ToggleState == 2;
+                        KitArt.Switch(g, sw, on,
+                            on ? theme.Primary : (theme.IsDark ? theme.Sc3 : theme.Sc4),
+                            on ? theme.OnPrimary : (theme.IsDark ? theme.OnV : theme.Sc0),
+                            on ? Color.Empty : theme.Line);
+                        right = sw.Left - S(8);
+                    }
+                    else if (!string.IsNullOrEmpty(it.Hint))
+                    {
+                        int hw = Measure(it.Hint, smallFont);
+                        TrayArt.DrawText(g, it.Hint, smallFont,
+                            Rectangle.FromLTRB(right - hw - S(2), rc.Top, right, rc.Bottom),
+                            dim, StringAlignment.Far);
+                        right -= hw + S(8);
+                    }
+
+                    TrayArt.DrawText(g, it.Text, textFont, Rectangle.FromLTRB(x, rc.Top, Math.Max(x, right), rc.Bottom), fg, StringAlignment.Near);
                 }
+            }
+            finally { g.Restore(gs); }
 
-                bool hot = IsHot(it.Id) && it.Enabled;
-                if (hot)
-                {
-                    Color hBg = it.IsDanger ? Color.FromArgb(theme.IsDark ? 110 : 140, theme.BadContainer) : theme.Sc3;
-                    KitArt.FillRound(g, it.Rect, S(7), hBg);
-                }
-
-                Color fg = !it.Enabled ? theme.DisabledText() : (it.IsDanger && hot ? theme.Bad : theme.On);
-                Color dim = !it.Enabled ? theme.DisabledText() : theme.OnV;
-                int x = it.Rect.Left + S(8);
-                int right = it.Rect.Right - S(8);
-
-                TrayArt.Glyph(g, it.Glyph, new RectangleF(x, it.Rect.Top + (it.Rect.Height - S(14)) / 2f, S(14), S(14)),
-                    it.IsDanger ? (hot ? theme.Bad : dim) : (it.ToggleState == 2 ? theme.Primary : dim));
-                x += S(21);
-
-                if (it.ToggleState > 0)
-                {
-                    int swW = S(28), swH = S(16);
-                    Rectangle sw = new Rectangle(right - swW, it.Rect.Top + (it.Rect.Height - swH) / 2, swW, swH);
-                    bool on = it.ToggleState == 2;
-                    KitArt.Switch(g, sw, on,
-                        on ? theme.Primary : (theme.IsDark ? theme.Sc3 : theme.Sc4),
-                        on ? theme.OnPrimary : (theme.IsDark ? theme.OnV : theme.Sc0),
-                        on ? Color.Empty : theme.Line);
-                    right = sw.Left - S(8);
-                }
-                else if (!string.IsNullOrEmpty(it.Hint))
-                {
-                    int hw = Measure(it.Hint, smallFont);
-                    TrayArt.DrawText(g, it.Hint, smallFont,
-                        Rectangle.FromLTRB(right - hw - S(2), it.Rect.Top, right, it.Rect.Bottom),
-                        dim, StringAlignment.Far);
-                    right -= hw + S(8);
-                }
-
-                TrayArt.DrawText(g, it.Text, textFont, Rectangle.FromLTRB(x, it.Rect.Top, right, it.Rect.Bottom), fg, StringAlignment.Near);
+            if (scrollable)
+            {
+                int track = moreViewportRc.Height - S(4);
+                int thumb = Math.Max(S(20), track * moreViewportRc.Height / moreContentH);
+                int maxScroll = moreContentH - moreViewportRc.Height;
+                int top = moreViewportRc.Top + S(2) + (maxScroll <= 0 ? 0 : (track - thumb) * moreScrollY / maxScroll);
+                KitArt.FillRound(g, new Rectangle(moreViewportRc.Right - S(4), top, S(3), thumb), S(1.5f), theme.Rim);
             }
         }
 
@@ -4485,7 +4961,7 @@ namespace MihomoTray
                 g.FillRectangle(sb, nodesSepRc);
 
             // 滚轮裁剪视口
-            Region prevClip = g.Clip;
+            GraphicsState gsNodes = g.Save();
             g.SetClip(nodesViewportRc);
             try
             {
@@ -4570,7 +5046,7 @@ namespace MihomoTray
                     }
                 }
             }
-            finally { g.Clip = prevClip; }
+            finally { g.Restore(gsNodes); }
 
             // 自定义细圆角滚动条
             if (nodeContentH > nodesViewportRc.Height)
@@ -4620,6 +5096,13 @@ namespace MihomoTray
                     r.Offset(0, -nodeScrollY);
                     if (r.Contains(pt)) return i;
                 }
+                else if (z.InMoreScroll)
+                {
+                    if (!moreViewportRc.Contains(pt)) continue;
+                    Rectangle r = z.Rect;
+                    r.Offset(0, -moreScrollY);
+                    if (r.Contains(pt)) return i;
+                }
                 else if (z.Rect.Contains(pt))
                 {
                     return i;
@@ -4643,12 +5126,26 @@ namespace MihomoTray
             if (ny != nodeScrollY) { nodeScrollY = ny; Invalidate(); }
         }
 
+        void ScrollMoreTo(int y)
+        {
+            int max = Math.Max(0, moreContentH - moreViewportRc.Height);
+            int ny = Math.Max(0, Math.Min(y, max));
+            if (ny != moreScrollY) { moreScrollY = ny; Invalidate(); }
+        }
+
         protected override void OnMouseWheel(MouseEventArgs e)
         {
             base.OnMouseWheel(e);
-            if (model.View != CockpitView.Nodes || nodeContentH <= nodesViewportRc.Height) return;
-            ScrollNodesTo(nodeScrollY - e.Delta / 120 * S(NodeRowH) * 2);
-            SetHot(HitTest(e.Location));
+            if (model.View == CockpitView.Nodes && nodeContentH > nodesViewportRc.Height)
+            {
+                ScrollNodesTo(nodeScrollY - e.Delta / 120 * S(NodeRowH) * 2);
+                SetHot(HitTest(e.Location));
+            }
+            else if (model.View == CockpitView.Main && model.MoreExpanded && moreContentH > moreViewportRc.Height)
+            {
+                ScrollMoreTo(moreScrollY - e.Delta / 120 * S(MoreRowH) * 2);
+                SetHot(HitTest(e.Location));
+            }
         }
 
         protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); SetHot(HitTest(e.Location)); }
@@ -4721,6 +5218,12 @@ namespace MihomoTray
                         Rectangle r = zones[idx].Rect;
                         if (r.Top - nodeScrollY < nodesViewportRc.Top) ScrollNodesTo(r.Top - nodesViewportRc.Top);
                         else if (r.Bottom - nodeScrollY > nodesViewportRc.Bottom) ScrollNodesTo(r.Bottom - nodesViewportRc.Bottom);
+                    }
+                    else if (zones[idx].InMoreScroll)
+                    {
+                        Rectangle r = zones[idx].Rect;
+                        if (r.Top - moreScrollY < moreViewportRc.Top) ScrollMoreTo(r.Top - moreViewportRc.Top);
+                        else if (r.Bottom - moreScrollY > moreViewportRc.Bottom) ScrollMoreTo(r.Bottom - moreViewportRc.Bottom);
                     }
                     return;
                 }

@@ -291,10 +291,21 @@ func (s *Switcher) setMode(mode string) error {
 	return s.keep("", "mode", mode)
 }
 
+func (s *Switcher) clearSystemProxyIntent() error {
+	st := s.app.settings.Get()
+	if !st.SystemProxy && !st.SystemProxyPaused {
+		return nil
+	}
+	return s.app.settings.Update(func(x *Settings) { x.SystemProxy, x.SystemProxyPaused = false, false })
+}
+
 func (s *Switcher) setSystemProxy(on bool) error {
 	addr := s.proxyAddr()
 	cur, err := s.sysGet()
 	if err != nil {
+		if !on {
+			_ = s.clearSystemProxyIntent()
+		}
 		return err
 	}
 	switch {
@@ -325,7 +336,7 @@ func (s *Switcher) ensureKernel() error {
 func (s *Switcher) toggleTun(on bool) error {
 	if !on {
 		if s.app.kernel.version() == "" {
-			return nil
+			return s.keep("tun", "enable", "false")
 		}
 		return s.setTun(false)
 	}
@@ -353,10 +364,14 @@ func (s *Switcher) toggleSystemProxy(on bool) error {
 func (s *Switcher) turn(on bool, way string) error {
 	if s.app.kernel.version() == "" {
 		if !on {
-			if cur, _ := s.sysGet(); cur != "" && cur == s.proxyAddr() {
-				return s.setSystemProxy(false)
+			if cur, err := s.sysGet(); err == nil && cur != "" && cur == s.proxyAddr() {
+				if err := s.setSystemProxy(false); err != nil {
+					return err
+				}
+			} else if err := s.clearSystemProxyIntent(); err != nil {
+				return err
 			}
-			return nil
+			return s.keep("tun", "enable", "false")
 		}
 		if err := s.ensureKernel(); err != nil {
 			return err
@@ -375,6 +390,8 @@ func (s *Switcher) turn(on bool, way string) error {
 			if err := s.setSystemProxy(false); err != nil {
 				return err
 			}
+		} else if err := s.clearSystemProxyIntent(); err != nil {
+			return err
 		}
 		return s.setTun(false)
 	}
@@ -407,36 +424,46 @@ func (s *Switcher) loop(ctx context.Context) {
 			return
 		case <-time.After(4 * time.Second):
 		}
-		set := s.app.settings.Get()
-		if !set.SystemProxy {
-			continue
+		s.loopStep(&down)
+	}
+}
+
+func (s *Switcher) loopStep(down *int) {
+	if !s.app.settings.Get().SystemProxy {
+		*down = 0
+		return
+	}
+	up := s.app.kernel.version() != ""
+	if up {
+		*down = 0
+	} else {
+		*down++
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// 拿到锁后重新读取设置，避免并发显式关闭系统代理后仍被旧快照恢复
+	set := s.app.settings.Get()
+	if !set.SystemProxy {
+		*down = 0
+		return
+	}
+	cur, err := s.sysGet()
+	addr := s.proxyAddr()
+	switch {
+	case err != nil:
+	case *down >= 2 && cur == addr:
+		if s.app.kernel.version() == "" && s.sysSet("") == nil {
+			log.Print("内核停了，先关掉系统代理，免得上不了网")
+			_ = s.app.settings.Update(func(x *Settings) { x.SystemProxyPaused = true })
 		}
-		up := s.app.kernel.version() != ""
-		if up {
-			down = 0
-		} else {
-			down++
+	case up && set.SystemProxyPaused && cur == "":
+		if s.app.kernel.version() != "" && s.sysSet(addr) == nil {
+			log.Print("内核回来了，重新打开系统代理")
+			_ = s.app.settings.Update(func(x *Settings) { x.SystemProxyPaused = false })
 		}
-		s.mu.Lock()
-		cur, err := s.sysGet()
-		addr := s.proxyAddr()
-		switch {
-		case err != nil:
-		case down >= 2 && cur == addr:
-			if s.sysSet("") == nil {
-				log.Print("内核停了，先关掉系统代理，免得上不了网")
-				_ = s.app.settings.Update(func(x *Settings) { x.SystemProxyPaused = true })
-			}
-		case up && set.SystemProxyPaused && cur == "":
-			if s.sysSet(addr) == nil {
-				log.Print("内核回来了，重新打开系统代理")
-				_ = s.app.settings.Update(func(x *Settings) { x.SystemProxyPaused = false })
-			}
-		case up && !set.SystemProxyPaused && cur != addr:
-			// 用户或别的软件自己改掉了，听他们的
-			_ = s.app.settings.Update(func(x *Settings) { x.SystemProxy = false })
-		}
-		s.mu.Unlock()
+	case up && !set.SystemProxyPaused && cur != addr:
+		// 用户或别的软件自己改掉了，听他们的
+		_ = s.app.settings.Update(func(x *Settings) { x.SystemProxy = false })
 	}
 }
 

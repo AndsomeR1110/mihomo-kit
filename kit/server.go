@@ -378,15 +378,32 @@ func (a *App) settingsView() settingsView {
 
 func (a *App) apiSettings(*http.Request) (any, error) { return a.settingsView(), nil }
 
+type patchString struct {
+	set bool
+	ok  bool
+	val string
+}
+
+func (p *patchString) UnmarshalJSON(b []byte) error {
+	p.set = true
+	var s string
+	if string(b) == "null" || json.Unmarshal(b, &s) != nil {
+		p.ok = false
+		return nil
+	}
+	p.val, p.ok = s, true
+	return nil
+}
+
 func (a *App) apiSettingsPatch(r *http.Request) (any, error) {
 	var in struct {
-		UpdateCheck *bool   `json:"update_check"`
-		Autostart   *bool   `json:"autostart"`
-		UsageRecord *bool   `json:"usage_record"`
-		UsageSites  *bool   `json:"usage_sites"`
-		UsageDays   *int    `json:"usage_days"`
-		Palette     *string `json:"palette"`
-		Theme       *string `json:"theme"`
+		UpdateCheck *bool       `json:"update_check"`
+		Autostart   *bool       `json:"autostart"`
+		UsageRecord *bool       `json:"usage_record"`
+		UsageSites  *bool       `json:"usage_sites"`
+		UsageDays   *int        `json:"usage_days"`
+		Palette     patchString `json:"palette"`
+		Theme       patchString `json:"theme"`
 	}
 	if err := readBody(r, &in); err != nil {
 		return nil, err
@@ -395,16 +412,20 @@ func (a *App) apiSettingsPatch(r *http.Request) (any, error) {
 		return nil, fail(http.StatusBadRequest, "bad_days", "明细可以留 1 到 %d 天", usageKeepDays)
 	}
 	var palette, theme string
-	if in.Palette != nil {
+	if in.Palette.set {
 		var ok bool
-		palette, ok = normalizePalette(*in.Palette)
+		if in.Palette.ok {
+			palette, ok = normalizePalette(in.Palette.val)
+		}
 		if !ok {
 			return nil, fail(http.StatusBadRequest, "bad_palette", "不支持的配色方案")
 		}
 	}
-	if in.Theme != nil {
+	if in.Theme.set {
 		var ok bool
-		theme, ok = normalizeTheme(*in.Theme)
+		if in.Theme.ok {
+			theme, ok = normalizeTheme(in.Theme.val)
+		}
 		if !ok {
 			return nil, fail(http.StatusBadRequest, "bad_theme", "外观明暗可以是 auto、light 或 dark")
 		}
@@ -428,10 +449,10 @@ func (a *App) apiSettingsPatch(r *http.Request) (any, error) {
 		if in.UsageDays != nil {
 			s.UsageDays = *in.UsageDays
 		}
-		if in.Palette != nil {
+		if in.Palette.set {
 			s.Palette = palette
 		}
-		if in.Theme != nil {
+		if in.Theme.set {
 			s.Theme = theme
 		}
 	})
