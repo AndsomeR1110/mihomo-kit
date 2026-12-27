@@ -1899,9 +1899,11 @@ Invoke-Test 'tray/MihomoTray.cs compiles cleanly with .NET Framework csc.exe (an
             $portCrlf = & $invokeOne $mihomoApi 'ReadMixedPortFromConfig' ([string]$cfgPath)
             Assert-Equal $portCrlf 17898 'CRLF mixed-port must parse cleanly'
 
-            # B1: WinSysProxy third-party proxy ownership guard (never clobber or clear third-party proxy)
+            # B1: WinSysProxy third-party proxy ownership guard + read-failure refusal + non-stale mixed-port resolution
             $winSysProxy = $asm.GetType('MihomoTray.WinSysProxy', $true)
             $validateToggle = $winSysProxy.GetMethod('ValidateToggle')
+            $validateChecked = $winSysProxy.GetMethod('ValidateToggleChecked')
+            $verifyCleared = $winSysProxy.GetMethod('VerifyCleared')
             $tArgs = New-Object object[] 4
             $tArgs[0] = $true; $tArgs[1] = ''; $tArgs[2] = 7897; $tArgs[3] = $false
             $msg = $validateToggle.Invoke($null, $tArgs)
@@ -1923,16 +1925,63 @@ Invoke-Test 'tray/MihomoTray.cs compiles cleanly with .NET Framework csc.exe (an
             Assert-Equal $msg $null 'Our own proxy clears cleanly'
             Assert-True ([bool]$tArgs[3]) 'Disable on our proxy writes registry'
 
-            # M5: ClassifyError distinguishes Unreachable vs HttpRejected vs Timeout
-            $errKind = $asm.GetType('MihomoTray.ApiErrorKind', $true)
+            # B1: Registry read failure MUST refuse write (never treat read failure as empty proxy)
+            $cArgs = New-Object object[] 7
+            $cArgs[0] = $false; $cArgs[1] = $false; $cArgs[2] = ''; $cArgs[3] = 'access denied'; $cArgs[4] = $true; $cArgs[5] = 7897; $cArgs[6] = $false
+            $msg = $validateChecked.Invoke($null, $cArgs)
+            Assert-True (-not [string]::IsNullOrEmpty($msg)) 'Read failure must refuse enable'
+            Assert-True (-not [bool]$cArgs[6]) 'Read failure must not write registry'
+
+            # B1: Offline mixed-port resolution MUST re-read config.yaml instead of trusting stale LiveMixedPort
+            $resolvePort = $mihomoApi.GetMethod('ResolveMixedPort')
+            Assert-Equal ([int]$resolvePort.Invoke($null, @($false, 7897, [string]$cfgPath))) 17898 'Offline must re-read config.yaml port (17898), not stale 7897'
+            Assert-Equal ([int]$resolvePort.Invoke($null, @($true, 18888, [string]$cfgPath))) 18888 'Online prefers live kernel mixed-port'
+
+            # M2: VerifyCleared rejects read failure or still-enabled kit proxy so stop aborts
+            $vArgs = New-Object object[] 6
+            $vArgs[0] = $true; $vArgs[1] = $true; $vArgs[2] = '127.0.0.1:7897'; $vArgs[3] = $null; $vArgs[4] = 7897; $vArgs[5] = $null
+            Assert-True (-not [bool]$verifyCleared.Invoke($null, $vArgs)) 'Still pointing to kit proxy must fail VerifyCleared'
+            Assert-True (-not [string]::IsNullOrEmpty([string]$vArgs[5])) 'VerifyCleared provides clear error message'
+            $vArgs[0] = $false; $vArgs[1] = $false; $vArgs[2] = ''; $vArgs[3] = 'reg error'; $vArgs[4] = 7897; $vArgs[5] = $null
+            Assert-True (-not [bool]$verifyCleared.Invoke($null, $vArgs)) 'Read failure must fail VerifyCleared'
+            $vArgs[0] = $true; $vArgs[1] = $false; $vArgs[2] = ''; $vArgs[3] = $null; $vArgs[4] = 7897; $vArgs[5] = $null
+            Assert-True ([bool]$verifyCleared.Invoke($null, $vArgs)) 'Disabled proxy passes VerifyCleared'
+
+            # M3: RefreshGate discards any GET started during an in-flight mutation
+            $gateType = $asm.GetType('MihomoTray.RefreshGate', $true)
+            $gate = [Activator]::CreateInstance($gateType)
+            [void]$gateType.GetMethod('BeginMutation').Invoke($gate, $null)
+            $genDuring = [int]$gateType.GetMethod('CaptureForRefresh').Invoke($gate, $null)
+            Assert-True (-not [bool]$gateType.GetMethod('CanApplyRefresh').Invoke($gate, @($genDuring))) 'Cannot apply GET while mutation is still in flight'
+            [void]$gateType.GetMethod('EndMutation').Invoke($gate, $null)
+            Assert-True (-not [bool]$gateType.GetMethod('CanApplyRefresh').Invoke($gate, @($genDuring))) 'GET started during mutation MUST be discarded after EndMutation bumps stateGen'
+            $genAfter = [int]$gateType.GetMethod('CaptureForRefresh').Invoke($gate, $null)
+            Assert-True ([bool]$gateType.GetMethod('CanApplyRefresh').Invoke($gate, @($genAfter))) 'Fresh GET after EndMutation applies cleanly'
+
+            # M5: ClassifyError distinguishes pre-connect Unreachable vs Ambiguous vs Timeout vs HttpRejected
             $httpEx = [Activator]::CreateInstance($asm.GetType('MihomoTray.ApiHttpException', $true), @(409, 'tun_failed'))
             $unrEx  = [Activator]::CreateInstance($asm.GetType('MihomoTray.ApiUnreachableException', $true), @('down', $null))
             $toEx   = [Activator]::CreateInstance($asm.GetType('MihomoTray.ApiTimeoutException', $true), @('timeout', $null))
+            $ambEx  = [Activator]::CreateInstance($asm.GetType('MihomoTray.ApiAmbiguousException', $true), @('dropped', $null))
             Assert-Equal (& $invokeOne $mihomoApi 'ClassifyError' $httpEx).ToString() 'HttpRejected'
             Assert-Equal (& $invokeOne $mihomoApi 'ClassifyError' $unrEx).ToString() 'Unreachable'
             Assert-Equal (& $invokeOne $mihomoApi 'ClassifyError' $toEx).ToString() 'Timeout'
+            Assert-Equal (& $invokeOne $mihomoApi 'ClassifyError' $ambEx).ToString() 'Ambiguous'
+            foreach ($st in @([System.Net.WebExceptionStatus]::ConnectFailure, [System.Net.WebExceptionStatus]::NameResolutionFailure, [System.Net.WebExceptionStatus]::ProxyNameResolutionFailure)) {
+                [Exception]$we = New-Object System.Net.WebException('pre-connect', $st)
+                Assert-Equal (& $invokeOne $mihomoApi 'ClassifyError' $we).ToString() 'Unreachable' "WebException($st) -> Unreachable"
+            }
+            [Exception]$sockRefused = New-Object System.Net.Sockets.SocketException(10061) # ConnectionRefused
+            [Exception]$weRefused = New-Object System.Net.WebException('refused', $sockRefused, [System.Net.WebExceptionStatus]::UnknownError, $null)
+            Assert-Equal (& $invokeOne $mihomoApi 'ClassifyError' $weRefused).ToString() 'Unreachable' 'Socket ConnectionRefused -> Unreachable'
+            foreach ($st in @([System.Net.WebExceptionStatus]::ReceiveFailure, [System.Net.WebExceptionStatus]::ConnectionClosed, [System.Net.WebExceptionStatus]::KeepAliveFailure, [System.Net.WebExceptionStatus]::SendFailure)) {
+                [Exception]$we = New-Object System.Net.WebException('in-flight', $st)
+                Assert-Equal (& $invokeOne $mihomoApi 'ClassifyError' $we).ToString() 'Ambiguous' "WebException($st) -> Ambiguous (never duplicate offline ops)"
+            }
+            [Exception]$weTo = New-Object System.Net.WebException('timeout', [System.Net.WebExceptionStatus]::Timeout)
+            Assert-Equal (& $invokeOne $mihomoApi 'ClassifyError' $weTo).ToString() 'Timeout' 'WebException(Timeout) -> Timeout'
 
-            # M4: Low work-area height (720px @ 175% DPI) clamps expanded More drawer into scrollable viewport with synced HitTest
+            # M4: Low work-area height (720px @ 175% DPI) clamps expanded More drawer with zero overflow even with UpdateNotify+UpdateExpanded both set (enforces mutual exclusion)
             $popupType = $asm.GetType('MihomoTray.PopupMenu', $true)
             $modelType = $asm.GetType('MihomoTray.CockpitModel', $true)
             $pm = [Activator]::CreateInstance($popupType)
@@ -1941,16 +1990,20 @@ Invoke-Test 'tray/MihomoTray.cs compiles cleanly with .NET Framework csc.exe (an
                 $modelType.GetField('Running').SetValue($cm, $true)
                 $modelType.GetField('Live').SetValue($cm, $true)
                 $modelType.GetField('ProxyOn').SetValue($cm, $true)
+                $modelType.GetField('UpdateNotify').SetValue($cm, $true)
+                $modelType.GetField('UpdateLatest').SetValue($cm, '1.9.0')
+                $modelType.GetField('UpdateExpanded').SetValue($cm, $true)
                 $modelType.GetField('MoreExpanded').SetValue($cm, $true)
                 $modelType.GetField('DnsState').SetValue($cm, 'on')
                 $noop = [Action]{ }
-                foreach ($cb in 'OnToggleDns', 'OnRestart', 'OnOpenImport', 'OnOpenCustomNodes', 'OnUpdatePanel', 'OnOpenReport', 'OnExitApp') {
+                foreach ($cb in 'OnToggleDns', 'OnRestart', 'OnOpenImport', 'OnOpenCustomNodes', 'OnUpdatePanel', 'OnOpenReport', 'OnExitApp', 'OnToggleUpdate', 'OnUpdateApply', 'OnOpenHome', 'OnUpdateSnooze', 'OnUpdateSkip') {
                     $popupType.GetField($cb).SetValue($pm, $noop)
                 }
+                $maxAllowed = 720 - [int][Math]::Round(16.0 * 168 / 96.0)
                 $lArgs = New-Object object[] 6
                 $lArgs[0] = $cm; $lArgs[1] = 168; $lArgs[2] = 720; $lArgs[3] = $false; $lArgs[4] = 0; $lArgs[5] = 0
                 $totalH = [int]$popupType.GetMethod('LayoutForWorkHeight').Invoke($pm, $lArgs)
-                Assert-True ($totalH -le 700) ("Low-height expanded drawer must fit 720px working area, got $totalH")
+                Assert-True ($totalH -le $maxAllowed) ("720px @ 175% DPI with UpdateNotify+UpdateExpanded+MoreExpanded MUST NOT overflow ($totalH <= $maxAllowed)")
                 Assert-True ([bool]$lArgs[3]) 'Low-height 720px @ 175% DPI expanded More drawer must enable scrolling'
                 Assert-True ([int]$lArgs[5] -gt [int]$lArgs[4]) 'contentH must exceed viewportH when clamped'
 

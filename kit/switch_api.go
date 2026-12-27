@@ -3,7 +3,6 @@ package main
 import (
 	"net/http"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -44,9 +43,8 @@ func (a *App) apiSwitchSet(r *http.Request) (any, error) {
 		}
 	}
 
-	// 统一在锁内预判内核启动依赖：先拉起内核再按序应用各字段，避免停机组合请求乱序或误启 TUN
-	needStart := in.Mode != "" ||
-		(in.On != nil && *in.On) ||
+	// 仅显式开启代理或独立接管（或已开启态切 way）才拉起内核；单独传 mode 且停机时仍返回 kernel_down
+	needStart := (in.On != nil && *in.On) ||
 		(in.Tun != nil && *in.Tun) ||
 		(in.SystemProxy != nil && *in.SystemProxy) ||
 		(in.On == nil && in.Way != "" && (origCfg.Tun.Enable || (origSysErr == nil && origSys != "" && origSys == s.proxyAddr())))
@@ -59,12 +57,13 @@ func (a *App) apiSwitchSet(r *http.Request) (any, error) {
 	}
 
 	if !wasRunning && needStart && in.Tun != nil && !*in.Tun {
-		if err := s.keep("tun", "enable", "false"); err != nil {
-			return nil, err
-		}
 		if origConfigTun != "" && origConfigTun != "false" {
 			prev := origConfigTun
 			undo = append(undo, func() { _ = s.keep("tun", "enable", prev) })
+		}
+		if err := s.keep("tun", "enable", "false"); err != nil {
+			rollback()
+			return nil, err
 		}
 	}
 
@@ -104,24 +103,41 @@ func (a *App) apiSwitchSet(r *http.Request) (any, error) {
 	}
 
 	if in.Mode != "" {
+		if err := s.needKernel(); err != nil {
+			rollback()
+			return nil, err
+		}
 		prevMode := strings.ToLower(origCfg.Mode)
+		if prevMode != "" && prevMode != in.Mode {
+			undo = append(undo, func() {
+				if c, err := a.kernel.configs(); err == nil && !strings.EqualFold(c.Mode, prevMode) {
+					_ = s.setMode(prevMode)
+				}
+			})
+		}
 		if err := s.setMode(in.Mode); err != nil {
 			rollback()
 			return nil, err
 		}
-		if prevMode != "" && prevMode != in.Mode {
-			undo = append(undo, func() { _ = s.setMode(prevMode) })
-		}
 	}
 	if in.DNSGuard != nil {
-		if err := s.setDNSGuard(byFrom(r), *in.DNSGuard); err != nil {
+		origConfText := a.paths.configText()
+		wasDNSCfg, wasDNSCfgErr := a.kernel.configs()
+		by := byFrom(r)
+		// 产生副作用前登记回滚钩子：无论原状态为 on / off 还是 custom 均可完整复原
+		undo = append(undo, func() {
+			if a.paths.configText() == origConfText {
+				return
+			}
+			if origGuard == "on" || origGuard == "off" {
+				_ = s.setDNSGuard(by, origGuard == "on")
+				return
+			}
+			_ = s.restoreConfigSnapshot(origConfText, wasDNSCfg, wasDNSCfgErr == nil)
+		})
+		if err := s.setDNSGuard(by, *in.DNSGuard); err != nil {
 			rollback()
 			return nil, err
-		}
-		if (origGuard == "on" || origGuard == "off") && s.dnsGuard() != origGuard {
-			want := origGuard == "on"
-			by := byFrom(r)
-			undo = append(undo, func() { _ = s.setDNSGuard(by, want) })
 		}
 	}
 	switch {
@@ -129,26 +145,7 @@ func (a *App) apiSwitchSet(r *http.Request) (any, error) {
 		prevSet := a.settings.Get()
 		prevSys, prevSysErr := s.sysGet()
 		prevCfg, prevCfgErr := a.kernel.configs()
-		if err := s.turn(*in.On, in.Way); err != nil {
-			restoreSysProxy(prevSys, prevSysErr)
-			if prevCfgErr == nil {
-				if c, e := a.kernel.configs(); e == nil {
-					if c.Tun.Enable != prevCfg.Tun.Enable {
-						_ = s.setTun(prevCfg.Tun.Enable)
-					}
-					if prevCfg.Mode != "" && !strings.EqualFold(c.Mode, prevCfg.Mode) {
-						_ = s.setMode(strings.ToLower(prevCfg.Mode))
-					}
-				}
-			}
-			_ = a.settings.Update(func(x *Settings) {
-				x.Way = prevSet.Way
-				x.SystemProxy = prevSet.SystemProxy
-				x.SystemProxyPaused = prevSet.SystemProxyPaused
-			})
-			rollback()
-			return nil, err
-		}
+		prevDiskTun := parseConf(a.paths.configText()).scalarIn("tun", "enable")
 		undo = append(undo, func() {
 			restoreSysProxy(prevSys, prevSysErr)
 			if prevCfgErr == nil {
@@ -160,80 +157,79 @@ func (a *App) apiSwitchSet(r *http.Request) (any, error) {
 						_ = s.setMode(strings.ToLower(prevCfg.Mode))
 					}
 				}
+			} else if prevDiskTun != "" {
+				_ = s.keep("tun", "enable", prevDiskTun)
 			}
 		})
 		pushSettingsUndo(prevSet)
+		if err := s.turn(*in.On, in.Way); err != nil {
+			rollback()
+			return nil, err
+		}
 	case in.Way != "":
 		// 只换办法：开着就马上换过去，关着就记住下次用
 		if v := s.View(); v.Tun || v.SystemProxy {
 			prevSet := a.settings.Get()
 			prevSys, prevSysErr := s.sysGet()
 			prevCfg, prevCfgErr := a.kernel.configs()
-			if err := s.turn(true, in.Way); err != nil {
-				restoreSysProxy(prevSys, prevSysErr)
-				if prevCfgErr == nil {
-					if c, e := a.kernel.configs(); e == nil && c.Tun.Enable != prevCfg.Tun.Enable {
-						_ = s.setTun(prevCfg.Tun.Enable)
-					}
-				}
-				_ = a.settings.Update(func(x *Settings) {
-					x.Way = prevSet.Way
-					x.SystemProxy = prevSet.SystemProxy
-					x.SystemProxyPaused = prevSet.SystemProxyPaused
-				})
-				rollback()
-				return nil, err
-			}
 			undo = append(undo, func() {
 				restoreSysProxy(prevSys, prevSysErr)
 				if prevCfgErr == nil {
-					if c, e := a.kernel.configs(); e == nil && c.Tun.Enable != prevCfg.Tun.Enable {
-						_ = s.setTun(prevCfg.Tun.Enable)
+					if c, e := a.kernel.configs(); e == nil {
+						if c.Tun.Enable != prevCfg.Tun.Enable {
+							_ = s.setTun(prevCfg.Tun.Enable)
+						}
+						if prevCfg.Mode != "" && !strings.EqualFold(c.Mode, prevCfg.Mode) {
+							_ = s.setMode(strings.ToLower(prevCfg.Mode))
+						}
 					}
 				}
 			})
 			pushSettingsUndo(prevSet)
+			if err := s.turn(true, in.Way); err != nil {
+				rollback()
+				return nil, err
+			}
 		} else {
 			prevSet := a.settings.Get()
+			pushSettingsUndo(prevSet)
 			if err := a.settings.Update(func(x *Settings) { x.Way = in.Way }); err != nil {
 				rollback()
 				return nil, err
 			}
-			pushSettingsUndo(prevSet)
 		}
 	}
 	if in.Tun != nil {
 		prevSet := a.settings.Get()
 		prevCfg, prevCfgErr := a.kernel.configs()
 		prevDiskTun := parseConf(a.paths.configText()).scalarIn("tun", "enable")
+		undo = append(undo, func() {
+			if prevCfgErr == nil {
+				if c, e := a.kernel.configs(); e == nil && c.Tun.Enable != prevCfg.Tun.Enable {
+					_ = s.setTun(prevCfg.Tun.Enable)
+				}
+				if prevDiskTun != "" && parseConf(a.paths.configText()).scalarIn("tun", "enable") != prevDiskTun {
+					_ = s.keep("tun", "enable", prevDiskTun)
+				}
+			} else if prevDiskTun != "" && parseConf(a.paths.configText()).scalarIn("tun", "enable") != prevDiskTun {
+				_ = s.keep("tun", "enable", prevDiskTun)
+			}
+		})
+		pushSettingsUndo(prevSet)
 		if err := s.toggleTun(*in.Tun); err != nil {
 			rollback()
 			return nil, err
 		}
-		if prevCfgErr == nil && prevCfg.Tun.Enable != *in.Tun {
-			want := prevCfg.Tun.Enable
-			undo = append(undo, func() { _ = s.setTun(want) })
-		} else if prevCfgErr != nil && prevDiskTun != "" && prevDiskTun != strconv.FormatBool(*in.Tun) {
-			want := prevDiskTun
-			undo = append(undo, func() { _ = s.keep("tun", "enable", want) })
-		}
-		pushSettingsUndo(prevSet)
 	}
 	if in.SystemProxy != nil {
 		prevSet := a.settings.Get()
 		prevSys, prevSysErr := s.sysGet()
+		undo = append(undo, func() { restoreSysProxy(prevSys, prevSysErr) })
+		pushSettingsUndo(prevSet)
 		if err := s.toggleSystemProxy(*in.SystemProxy); err != nil {
-			restoreSysProxy(prevSys, prevSysErr)
-			_ = a.settings.Update(func(x *Settings) {
-				x.Way = prevSet.Way
-				x.SystemProxy = prevSet.SystemProxy
-				x.SystemProxyPaused = prevSet.SystemProxyPaused
-			})
 			rollback()
 			return nil, err
 		}
-		undo = append(undo, func() { restoreSysProxy(prevSys, prevSysErr) })
-		pushSettingsUndo(prevSet)
 	}
 	return s.View(), nil
 }

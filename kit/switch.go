@@ -22,10 +22,12 @@ type Switcher struct {
 	changer  *Changer
 	explain  *Explainer
 	mu       sync.Mutex // 一次只做一个切换
-	sysGet   func() (string, error)
-	sysSet   func(string) error
-	startSvc func(Paths) error
-	flush    func()
+	sysGet     func() (string, error)
+	sysSet     func(string) error
+	startSvc   func(Paths) error
+	flush      func()
+	keepFn     func(section, key, value string) error
+	settingsFn func(func(*Settings)) error
 
 	mapMu  sync.Mutex
 	mapKey string
@@ -251,33 +253,56 @@ func (s *Switcher) needKernel() error {
 	return nil
 }
 
+func (s *Switcher) updateSettings(f func(*Settings)) error {
+	if s.settingsFn != nil {
+		return s.settingsFn(f)
+	}
+	return s.app.settings.Update(f)
+}
+
 func (s *Switcher) setTun(on bool) error {
 	k := s.app.kernel
-	if c, err := k.configs(); err != nil {
+	c, err := k.configs()
+	if err != nil {
 		return err
-	} else if c.Tun.Enable == on {
+	}
+	was := c.Tun.Enable
+	if was == on {
 		return s.keep("tun", "enable", strconv.FormatBool(on))
 	}
 	if err := k.call(20*time.Second, "PATCH", "/configs", map[string]any{"tun": map[string]bool{"enable": on}}, nil); err != nil {
 		return err
 	}
-	c, err := k.configs()
+	c, err = k.configs()
 	if err != nil {
+		_ = k.call(20*time.Second, "PATCH", "/configs", map[string]any{"tun": map[string]bool{"enable": was}}, nil)
 		return err
 	}
 	if c.Tun.Enable != on {
 		return fail(http.StatusConflict, "tun_failed", "内核没能%s全局接管，多半是没有以系统服务的方式运行", map[bool]string{true: "打开", false: "关掉"}[on])
 	}
 	s.flush()
-	return s.keep("tun", "enable", strconv.FormatBool(on))
+	if err := s.keep("tun", "enable", strconv.FormatBool(on)); err != nil {
+		_ = k.call(20*time.Second, "PATCH", "/configs", map[string]any{"tun": map[string]bool{"enable": was}}, nil)
+		s.flush()
+		return err
+	}
+	return nil
 }
 
 func (s *Switcher) keep(section, key, value string) error {
+	if s.keepFn != nil {
+		return s.keepFn(section, key, value)
+	}
 	return s.changer.quiet(func(c *confText) { c.setScalar(section, key, value) })
 }
 
 func (s *Switcher) setMode(mode string) error {
 	k := s.app.kernel
+	var prevMode string
+	if c, err := k.configs(); err == nil {
+		prevMode = strings.ToLower(c.Mode)
+	}
 	if err := k.call(10*time.Second, "PATCH", "/configs", map[string]string{"mode": mode}, nil); err != nil {
 		return err
 	}
@@ -288,7 +313,13 @@ func (s *Switcher) setMode(mode string) error {
 			}
 		}
 	}
-	return s.keep("", "mode", mode)
+	if err := s.keep("", "mode", mode); err != nil {
+		if prevMode != "" && prevMode != mode {
+			_ = k.call(10*time.Second, "PATCH", "/configs", map[string]string{"mode": prevMode}, nil)
+		}
+		return err
+	}
+	return nil
 }
 
 func (s *Switcher) clearSystemProxyIntent() error {
@@ -296,7 +327,7 @@ func (s *Switcher) clearSystemProxyIntent() error {
 	if !st.SystemProxy && !st.SystemProxyPaused {
 		return nil
 	}
-	return s.app.settings.Update(func(x *Settings) { x.SystemProxy, x.SystemProxyPaused = false, false })
+	return s.updateSettings(func(x *Settings) { x.SystemProxy, x.SystemProxyPaused = false, false })
 }
 
 func (s *Switcher) setSystemProxy(on bool) error {
@@ -308,16 +339,28 @@ func (s *Switcher) setSystemProxy(on bool) error {
 		}
 		return err
 	}
+	changed := false
 	switch {
+	case on && cur != "" && cur != addr:
+		// 第三方代理正在接管：绝不静默覆盖
+		return fail(http.StatusConflict, "other_proxy", "当前由其他代理接管（%s），未覆盖系统代理设置", cur)
 	case on && cur != addr:
 		err = s.sysSet(addr)
+		changed = err == nil
 	case !on && cur == addr: // 指着别的代理软件的，不动
 		err = s.sysSet("")
+		changed = err == nil
 	}
 	if err != nil {
 		return err
 	}
-	return s.app.settings.Update(func(x *Settings) { x.SystemProxy, x.SystemProxyPaused = on, false })
+	if err := s.updateSettings(func(x *Settings) { x.SystemProxy, x.SystemProxyPaused = on, false }); err != nil {
+		if changed {
+			_ = s.sysSet(cur)
+		}
+		return err
+	}
+	return nil
 }
 
 func (s *Switcher) ensureKernel() error {
@@ -343,10 +386,44 @@ func (s *Switcher) toggleTun(on bool) error {
 	if err := s.ensureKernel(); err != nil {
 		return err
 	}
+	prevTun := false
+	if c, err := s.app.kernel.configs(); err == nil {
+		prevTun = c.Tun.Enable
+	}
+	prevWay := s.app.settings.Get().Way
 	if err := s.setTun(true); err != nil {
 		return err
 	}
-	return s.app.settings.Update(func(x *Settings) { x.Way = wayTun })
+	if err := s.updateSettings(func(x *Settings) { x.Way = wayTun }); err != nil {
+		if !prevTun {
+			_ = s.setTun(false)
+		}
+		_ = s.app.settings.Update(func(x *Settings) { x.Way = prevWay })
+		return err
+	}
+	return nil
+}
+
+func (s *Switcher) restoreConfigSnapshot(origText string, prevCfg kernelConfigs, hadRunning bool) error {
+	if origText == "" || s.app.paths.configText() == origText {
+		return nil
+	}
+	s.changer.mu.Lock()
+	err := s.changer.write(origText)
+	if err == nil && s.app.kernel.version() != "" {
+		_ = s.changer.reload()
+	}
+	s.changer.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if hadRunning && s.app.kernel.version() != "" {
+		_ = s.app.kernel.call(20*time.Second, "PATCH", "/configs", map[string]any{
+			"tun": map[string]bool{"enable": prevCfg.Tun.Enable, "strict-route": prevCfg.Tun.StrictRoute},
+		}, nil)
+		s.flush()
+	}
+	return nil
 }
 
 // toggleSystemProxy 单独开关系统代理，不影响 TUN 状态

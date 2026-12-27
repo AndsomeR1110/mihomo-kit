@@ -20,6 +20,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.ServiceProcess;
@@ -161,6 +162,35 @@ namespace MihomoTray
 
     enum ServiceState { Unknown, Missing, Stopped, Starting, Running, Stopping }
 
+    // 写操作与后台 GET 刷新代次门控：写操作开始/结束双向递增代次并在执行期内拦截一切 GET 覆盖
+    sealed class RefreshGate
+    {
+        int stateGen;
+        int mutatingCount;
+
+        public int StateGen { get { return stateGen; } }
+        public int MutatingCount { get { return mutatingCount; } }
+
+        public int BeginMutation()
+        {
+            mutatingCount++;
+            return ++stateGen;
+        }
+
+        public int EndMutation()
+        {
+            if (mutatingCount > 0) mutatingCount--;
+            return ++stateGen;
+        }
+
+        public int CaptureForRefresh() { return stateGen; }
+
+        public bool CanApplyRefresh(int genAtStart)
+        {
+            return mutatingCount == 0 && genAtStart == stateGen;
+        }
+    }
+
     // ═══════════════════════════ 托盘主体 ═══════════════════════════
     sealed class TrayApp : ApplicationContext
     {
@@ -208,8 +238,8 @@ namespace MihomoTray
 
         DateTime exitAt = DateTime.MinValue;
         int fetching;
-        int stateGen;            // 单调递增写操作代次：任何切换立即递增，丢弃晚到的旧 GET 快照
-        bool refreshPending;     // 刷新进行中再次请求时不丢弃，待当前刷新结束补跑一次
+        readonly RefreshGate gate = new RefreshGate();
+        bool refreshPending;     // 刷新进行中或写操作期间收到请求不丢弃，待完成后自动补跑一次
         bool refreshPendingQuota;
         bool testing;
         bool cleaned;
@@ -360,21 +390,22 @@ namespace MihomoTray
             else Balloon("mihomo 已停止", "已切换为完全直连", ToolTipIcon.Info);
         }
 
-        int BumpStateGen()
-        {
-            return ++stateGen;
-        }
-
         // 优先读助手 /api/switch + /api/groups + /api/quota；助手离线自动回退内核 API + 本机系统代理
         void RefreshState(bool includeQuota)
         {
+            if (gate.MutatingCount > 0)
+            {
+                refreshPending = true;
+                if (includeQuota) refreshPendingQuota = true;
+                return;
+            }
             if (Interlocked.CompareExchange(ref fetching, 1, 0) != 0)
             {
                 refreshPending = true;
                 if (includeQuota) refreshPendingQuota = true;
                 return;
             }
-            int genAtStart = stateGen;
+            int genAtStart = gate.CaptureForRefresh();
             exitAt = DateTime.UtcNow;
             bool wantSub = subMode;
             bool wantQuota = includeQuota || (DateTime.UtcNow - quotaAt).TotalSeconds >= 30;
@@ -399,7 +430,7 @@ namespace MihomoTray
                         KitSwitchState swFirst = hSwitch;
                         Post(delegate
                         {
-                            if (genAtStart != stateGen) return;
+                            if (!gate.CanApplyRefresh(genAtStart)) return;
                             hasLiveSnapshot = true;
                             helperOnline = true;
                             ApplySwitchState(swFirst);
@@ -442,16 +473,27 @@ namespace MihomoTray
                             if (wantSub) { try { fbSub = MihomoApi.Provider(Config.SubscriptionProvider); } catch { fbSub = null; } }
                         }
                     }
-                    int mixedPort = (fbKernelUp && MihomoApi.LiveMixedPort > 0) ? MihomoApi.LiveMixedPort : MihomoApi.ReadMixedPort();
-                    string curSys = WinSysProxy.ReadServer();
-                    fbSys = WinSysProxy.MatchesOurProxy(curSys, mixedPort);
-                    if (!fbSys && !string.IsNullOrEmpty(curSys)) fbOtherProxy = curSys;
+                    if (!fbKernelUp) MihomoApi.InvalidateLiveMixedPort();
+                    int mixedPort = MihomoApi.ResolveMixedPort(fbKernelUp, MihomoApi.LiveMixedPort, Config.ConfigFile);
+                    bool sysEn; string curSys; string sysReadErr;
+                    if (WinSysProxy.TryReadServer(out sysEn, out curSys, out sysReadErr) && sysEn)
+                    {
+                        fbSys = WinSysProxy.MatchesOurProxy(curSys, mixedPort);
+                        if (!fbSys && !string.IsNullOrEmpty(curSys)) fbOtherProxy = curSys;
+                    }
                 }
 
                 Post(delegate
                 {
                     Interlocked.Exchange(ref fetching, 0);
-                    if (genAtStart == stateGen)
+                    if (gate.MutatingCount > 0)
+                    {
+                        // 写操作仍在进行中：丢弃旧快照并登记待补刷
+                        refreshPending = true;
+                        if (wantQuota) refreshPendingQuota = true;
+                        return;
+                    }
+                    if (gate.CanApplyRefresh(genAtStart))
                     {
                         hasLiveSnapshot = true;
                         if (gotHelper)
@@ -505,7 +547,7 @@ namespace MihomoTray
                         }
                         UpdateUi();
                     }
-                    if (refreshPending)
+                    if (refreshPending && gate.MutatingCount == 0)
                     {
                         bool rq = refreshPendingQuota;
                         refreshPending = false;
@@ -785,6 +827,7 @@ namespace MihomoTray
         void ToggleMore()
         {
             moreExpanded = !moreExpanded;
+            if (moreExpanded) updateExpanded = false; // 与新版展开区互斥，防止低高度溢出
             menu.ResetMoreScroll();
             UpdateUi();
         }
@@ -792,6 +835,7 @@ namespace MihomoTray
         void ToggleUpdateExpanded()
         {
             updateExpanded = !updateExpanded;
+            if (updateExpanded) moreExpanded = false; // 与更多抽屉互斥，防止低高度溢出
             UpdateUi();
         }
 
@@ -838,7 +882,7 @@ namespace MihomoTray
         {
             if (busy) return;
             bool wantOn = !(kernelRunning && proxyOn);
-            BumpStateGen();
+            gate.BeginMutation();
             busy = true;
             busyText = wantOn ? "正在开启代理…" : "正在关闭代理…";
             bool tryHelper = helperOnline;
@@ -867,7 +911,7 @@ namespace MihomoTray
                     {
                         ApiErrorKind kind = MihomoApi.ClassifyError(ex);
                         if (kind == ApiErrorKind.Unreachable) helperLost = true;
-                        else if (kind == ApiErrorKind.Timeout) err = "代理切换超时，正在复查最新状态";
+                        else if (kind == ApiErrorKind.Timeout || kind == ApiErrorKind.Ambiguous) err = "代理切换结果未确认，正在复查最新状态";
                         else err = ex.Message;
                     }
                 }
@@ -903,8 +947,10 @@ namespace MihomoTray
                                 try { MihomoApi.PatchConfigs("{\"tun\":{\"enable\":true}}"); } catch { }
                                 Dictionary<string, object> afterCfg = MihomoApi.GetConfigs();
                                 tunNow = MihomoApi.ReadTunEnabled(afterCfg);
+                                cfg = afterCfg;
                             }
-                            int port = MihomoApi.ReadEffectiveMixedPort();
+                            int port = MihomoApi.Int(cfg, "mixed-port", 0);
+                            if (port < 1 || port > 65535) port = MihomoApi.ReadEffectiveMixedPort();
                             bool sysNow = WinSysProxy.IsOurs(port);
                             if (tunNow)
                             {
@@ -928,11 +974,14 @@ namespace MihomoTray
                         }
                         else
                         {
-                            // 明确关闭代理并停止服务前，先安全撤销本套件系统代理（保留第三方代理），避免残留指向停机内核
-                            WinSysProxy.ClearIfOursQuiet(MihomoApi.ReadEffectiveMixedPort());
+                            // 明确关闭代理并停止服务前，先安全撤销本套件系统代理并回读确认；清理失败则中止停服！
+                            string clearErr;
+                            if (!WinSysProxy.TryClearIfOurs(MihomoApi.ReadEffectiveMixedPort(), out clearErr))
+                                throw new InvalidOperationException(clearErr);
                             try { MihomoApi.PatchConfigs("{\"tun\":{\"enable\":false}}"); } catch { }
                             string stopErr = ServiceOps.Stop();
                             if (stopErr != null) throw new InvalidOperationException(stopErr);
+                            MihomoApi.InvalidateLiveMixedPort();
                             fbUpdated = true;
                             fbKernel = false;
                             fbTun = false;
@@ -948,6 +997,7 @@ namespace MihomoTray
                 {
                     busy = false;
                     busyText = null;
+                    gate.EndMutation();
                     if (helperLost) helperOnline = false;
                     ServiceState curSvc = ServiceOps.Query();
                     state = curSvc;
@@ -976,7 +1026,7 @@ namespace MihomoTray
         {
             if (busy || tunBusy) return;
             bool want = !(kernelRunning && tunOn);
-            BumpStateGen();
+            gate.BeginMutation();
             tunBusy = true;
             bool tryHelper = helperOnline;
             UpdateUi();
@@ -1000,7 +1050,7 @@ namespace MihomoTray
                     {
                         ApiErrorKind kind = MihomoApi.ClassifyError(ex);
                         if (kind == ApiErrorKind.Unreachable) helperLost = true;
-                        else if (kind == ApiErrorKind.Timeout) err = "TUN 切换超时，正在复查最新状态";
+                        else if (kind == ApiErrorKind.Timeout || kind == ApiErrorKind.Ambiguous) err = "TUN 切换结果未确认，正在复查最新状态";
                         else err = ex.Message;
                     }
                 }
@@ -1028,6 +1078,7 @@ namespace MihomoTray
                 Post(delegate
                 {
                     tunBusy = false;
+                    gate.EndMutation();
                     if (helperLost) helperOnline = false;
                     if (next != null) ApplySwitchState(next);
                     else if (err != null) Balloon("TUN 切换未完成", err, ToolTipIcon.Warning);
@@ -1048,7 +1099,7 @@ namespace MihomoTray
         {
             if (busy || sysBusy) return;
             bool want = !sysProxyOn;
-            BumpStateGen();
+            gate.BeginMutation();
             sysBusy = true;
             bool tryHelper = helperOnline;
             UpdateUi();
@@ -1072,7 +1123,7 @@ namespace MihomoTray
                     {
                         ApiErrorKind kind = MihomoApi.ClassifyError(ex);
                         if (kind == ApiErrorKind.Unreachable) helperLost = true;
-                        else if (kind == ApiErrorKind.Timeout) err = "系统代理切换超时，正在复查最新状态";
+                        else if (kind == ApiErrorKind.Timeout || kind == ApiErrorKind.Ambiguous) err = "系统代理切换结果未确认，正在复查最新状态";
                         else err = ex.Message;
                     }
                 }
@@ -1083,20 +1134,32 @@ namespace MihomoTray
                         if (want)
                         {
                             int prePort = MihomoApi.ReadEffectiveMixedPort();
+                            bool preEn; string preSrv; string preReadErr;
+                            bool preOk = WinSysProxy.TryReadServer(out preEn, out preSrv, out preReadErr);
                             bool preWrite;
-                            string preGuard = WinSysProxy.ValidateToggle(true, WinSysProxy.ReadServer(), prePort, out preWrite);
+                            string preGuard = WinSysProxy.ValidateToggleChecked(preOk, preEn, preSrv, preReadErr, true, prePort, out preWrite);
                             if (preGuard != null) throw new InvalidOperationException(preGuard);
                             if (ServiceOps.Query() != ServiceState.Running)
                             {
                                 string startErr = ServiceOps.Start();
                                 if (startErr != null) throw new InvalidOperationException(startErr);
-                                Dictionary<string, object> readyCfg;
-                                WaitKernelConfigs(out readyCfg);
                             }
+                            // 必须确认内核已就绪并读到实际代理端口，绝不把未经确认的端口写入 WinInet
+                            Dictionary<string, object> readyCfg;
+                            if (!WaitKernelConfigs(out readyCfg))
+                                throw new InvalidOperationException("内核控制接口未就绪，未修改系统代理设置");
+                            int livePort = MihomoApi.Int(readyCfg, "mixed-port", 0);
+                            if (livePort < 1 || livePort > 65535)
+                                throw new InvalidOperationException("未确认内核代理端口，未修改系统代理设置");
+                            string guardErr = WinSysProxy.ToggleSafe(true, livePort);
+                            if (guardErr != null) throw new InvalidOperationException(guardErr);
                         }
-                        int port = MihomoApi.ReadEffectiveMixedPort();
-                        string guardErr = WinSysProxy.ToggleSafe(want, port);
-                        if (guardErr != null) throw new InvalidOperationException(guardErr);
+                        else
+                        {
+                            int port = MihomoApi.ReadEffectiveMixedPort();
+                            string guardErr = WinSysProxy.ToggleSafe(false, port);
+                            if (guardErr != null) throw new InvalidOperationException(guardErr);
+                        }
                     }
                     catch (Exception ex) { err = ex.Message; }
                 }
@@ -1104,6 +1167,7 @@ namespace MihomoTray
                 Post(delegate
                 {
                     sysBusy = false;
+                    gate.EndMutation();
                     if (helperLost) helperOnline = false;
                     if (next != null) ApplySwitchState(next);
                     else if (err != null) Balloon("系统代理切换未完成", err, ToolTipIcon.Warning);
@@ -1124,7 +1188,7 @@ namespace MihomoTray
         {
             if (busy || modeBusy || !(kernelRunning || state == ServiceState.Running) || m == mode) return;
             if (m != "rule" && m != "global" && m != "direct") return;
-            BumpStateGen();
+            gate.BeginMutation();
             modeBusy = true;
             bool tryHelper = helperOnline;
             UpdateUi();
@@ -1148,7 +1212,7 @@ namespace MihomoTray
                     {
                         ApiErrorKind kind = MihomoApi.ClassifyError(ex);
                         if (kind == ApiErrorKind.Unreachable) helperLost = true;
-                        else if (kind == ApiErrorKind.Timeout) err = "模式切换超时，正在复查最新状态";
+                        else if (kind == ApiErrorKind.Timeout || kind == ApiErrorKind.Ambiguous) err = "模式切换结果未确认，正在复查最新状态";
                         else err = ex.Message;
                     }
                 }
@@ -1181,6 +1245,7 @@ namespace MihomoTray
                 Post(delegate
                 {
                     modeBusy = false;
+                    gate.EndMutation();
                     if (helperLost) helperOnline = false;
                     if (next != null) ApplySwitchState(next);
                     else if (err == null) mode = m;
@@ -1195,7 +1260,7 @@ namespace MihomoTray
         void SelectNode(string group, string node)
         {
             if (!(kernelRunning || state == ServiceState.Running)) return;
-            BumpStateGen();
+            gate.BeginMutation();
             // 乐观回切主视图，手感干脆
             if (proxies != null)
             {
@@ -1222,7 +1287,7 @@ namespace MihomoTray
                     {
                         ApiErrorKind kind = MihomoApi.ClassifyError(ex);
                         if (kind == ApiErrorKind.Unreachable) helperLost = true;
-                        else if (kind == ApiErrorKind.Timeout) err = "节点切换超时，正在复查最新状态";
+                        else if (kind == ApiErrorKind.Timeout || kind == ApiErrorKind.Ambiguous) err = "节点切换结果未确认，正在复查最新状态";
                         else err = ex.Message;
                     }
                 }
@@ -1233,6 +1298,7 @@ namespace MihomoTray
                 }
                 Post(delegate
                 {
+                    gate.EndMutation();
                     if (helperLost) helperOnline = false;
                     if (err != null) Balloon("没有切换成功", err, ToolTipIcon.Warning);
                     exitAt = DateTime.MinValue;
@@ -1282,8 +1348,12 @@ namespace MihomoTray
         {
             RunService("停止中…", delegate
             {
-                WinSysProxy.ClearIfOursQuiet(MihomoApi.ReadEffectiveMixedPort());
-                return ServiceOps.Stop();
+                string clearErr;
+                if (!WinSysProxy.TryClearIfOurs(MihomoApi.ReadEffectiveMixedPort(), out clearErr))
+                    return clearErr;
+                string stopErr = ServiceOps.Stop();
+                if (stopErr == null) MihomoApi.InvalidateLiveMixedPort();
+                return stopErr;
             }, false);
         }
         void DoRestart() { RunService("重启中…", ServiceOps.Restart, true); }
@@ -1291,7 +1361,7 @@ namespace MihomoTray
         void RunService(string text, Func<string> op, bool isRestart)
         {
             if (busy) return;
-            BumpStateGen();
+            gate.BeginMutation();
             busy = true;
             busyText = text;
             UpdateUi();
@@ -1306,6 +1376,7 @@ namespace MihomoTray
                 {
                     busy = false;
                     busyText = null;
+                    gate.EndMutation();
                     ServiceState before = stable;
                     state = ServiceOps.Query();
                     if (state == ServiceState.Running || state == ServiceState.Stopped)
@@ -1332,7 +1403,7 @@ namespace MihomoTray
             if (helperOnline && (dnsState == "on" || dnsState == "off"))
             {
                 bool want = dnsState != "on";
-                BumpStateGen();
+                gate.BeginMutation();
                 busy = true;
                 busyText = want ? "开启 DNS 覆写…" : "关闭 DNS 覆写…";
                 UpdateUi();
@@ -1351,13 +1422,14 @@ namespace MihomoTray
                     {
                         ApiErrorKind kind = MihomoApi.ClassifyError(ex);
                         if (kind == ApiErrorKind.Unreachable) helperLost = true;
-                        else if (kind == ApiErrorKind.Timeout) err = "DNS 覆写切换超时，正在复查最新状态";
+                        else if (kind == ApiErrorKind.Timeout || kind == ApiErrorKind.Ambiguous) err = "DNS 覆写切换结果未确认，正在复查最新状态";
                         else err = ex.Message;
                     }
                     Post(delegate
                     {
                         busy = false;
                         busyText = null;
+                        gate.EndMutation();
                         if (helperLost)
                         {
                             helperOnline = false;
@@ -1765,20 +1837,49 @@ namespace MihomoTray
         const string InetKey = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
         const string ProxyBypass = "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;<local>";
 
-        public static string ReadServer()
+        // 明确区分「读取失败」vs「代理关闭/空」vs「套件代理」vs「第三方代理」，绝不把异常当空代理放行
+        public static bool TryReadServer(out bool enabled, out string server, out string readErr)
         {
+            enabled = false;
+            server = "";
+            readErr = null;
             try
             {
                 using (RegistryKey k = Registry.CurrentUser.OpenSubKey(InetKey))
                 {
-                    if (k == null) return "";
+                    if (k == null)
+                    {
+                        readErr = "无法打开系统代理注册表项";
+                        return false;
+                    }
                     object en = k.GetValue("ProxyEnable");
-                    if (!(en is int) || (int)en == 0) return "";
+                    if (en == null)
+                    {
+                        enabled = false;
+                        server = "";
+                        return true;
+                    }
+                    if (!(en is int))
+                    {
+                        readErr = "系统代理 ProxyEnable 字段格式异常";
+                        return false;
+                    }
+                    enabled = (int)en != 0;
+                    if (!enabled)
+                    {
+                        server = "";
+                        return true;
+                    }
                     object srv = k.GetValue("ProxyServer");
-                    return srv == null ? "" : srv.ToString().Trim();
+                    server = srv == null ? "" : srv.ToString().Trim();
+                    return true;
                 }
             }
-            catch { return ""; }
+            catch (Exception ex)
+            {
+                readErr = "读取系统代理设置失败：" + ex.Message;
+                return false;
+            }
         }
 
         public static bool MatchesOurProxy(string currentServer, int mixedPort)
@@ -1793,7 +1894,8 @@ namespace MihomoTray
 
         public static bool IsOurs(int mixedPort)
         {
-            return MatchesOurProxy(ReadServer(), mixedPort);
+            bool enabled; string cur; string readErr;
+            return TryReadServer(out enabled, out cur, out readErr) && enabled && MatchesOurProxy(cur, mixedPort);
         }
 
         // 写注册表前的纯逻辑归属校验：绝不覆盖或清空第三方代理
@@ -1814,26 +1916,74 @@ namespace MihomoTray
             return "当前由其他代理接管（" + cur + "），未改动系统代理设置";
         }
 
+        // 带读取状态校验的完整归属判定：读取失败或异常启用状态一律拒绝写入
+        public static string ValidateToggleChecked(bool readOk, bool enabled, string currentServer, string readErr, bool wantOn, int mixedPort, out bool shouldWrite)
+        {
+            if (!readOk)
+            {
+                shouldWrite = false;
+                return string.IsNullOrEmpty(readErr) ? "无法读取当前系统代理设置，已拒绝修改以免误伤原代理" : readErr;
+            }
+            string cur = enabled && !string.IsNullOrEmpty(currentServer) ? currentServer.Trim() : "";
+            if (enabled && cur.Length == 0)
+            {
+                shouldWrite = false;
+                return "系统代理处于异常启用状态，已拒绝修改原有代理设置";
+            }
+            return ValidateToggle(wantOn, cur, mixedPort, out shouldWrite);
+        }
+
         public static string ToggleSafe(bool wantOn, int mixedPort)
         {
             // 实际写注册表前重新读取当前注册表代理并校验归属
-            string cur = ReadServer();
+            bool enabled; string cur; string readErr;
+            bool readOk = TryReadServer(out enabled, out cur, out readErr);
             bool shouldWrite;
-            string msg = ValidateToggle(wantOn, cur, mixedPort, out shouldWrite);
+            string msg = ValidateToggleChecked(readOk, enabled, cur, readErr, wantOn, mixedPort, out shouldWrite);
             if (msg != null) return msg;
             if (!shouldWrite) return null;
             Set(wantOn ? ("127.0.0.1:" + mixedPort) : "");
             return null;
         }
 
-        public static void ClearIfOursQuiet(int mixedPort)
+        public static bool VerifyCleared(bool readOk, bool enabled, string server, string readErr, int mixedPort, out string err)
         {
-            try
+            err = null;
+            if (!readOk)
             {
-                string cur = ReadServer();
-                if (MatchesOurProxy(cur, mixedPort)) Set("");
+                err = "无法确认系统代理是否已撤销，已中止停止内核：" + (readErr ?? "读取失败");
+                return false;
             }
-            catch { }
+            if (enabled && MatchesOurProxy(server, mixedPort))
+            {
+                err = "系统代理仍指向本套件端口（" + server + "），已中止停止内核以免断网";
+                return false;
+            }
+            return true;
+        }
+
+        // 停服前安全清理并回读确认：清理失败或仍指向本套件端口时返回 false 中止停服
+        public static bool TryClearIfOurs(int mixedPort, out string err)
+        {
+            err = null;
+            bool enabled; string cur; string readErr;
+            if (!TryReadServer(out enabled, out cur, out readErr))
+            {
+                err = string.IsNullOrEmpty(readErr) ? "无法读取当前系统代理，已中止停止内核以免残留失效代理" : readErr;
+                return false;
+            }
+            if (!enabled || !MatchesOurProxy(cur, mixedPort)) return true;
+
+            try { Set(""); }
+            catch (Exception ex)
+            {
+                err = "撤销本套件系统代理失败，已中止停止内核：" + ex.Message;
+                return false;
+            }
+
+            bool afterEn; string afterSrv; string afterErr;
+            bool afterOk = TryReadServer(out afterEn, out afterSrv, out afterErr);
+            return VerifyCleared(afterOk, afterEn, afterSrv, afterErr, mixedPort, out err);
         }
 
         public static void Set(string addr)
@@ -2171,7 +2321,7 @@ namespace MihomoTray
         }
     }
 
-    enum ApiErrorKind { None, Unreachable, HttpRejected, Timeout, Other }
+    enum ApiErrorKind { None, Unreachable, HttpRejected, Timeout, Ambiguous, Other }
 
     sealed class ApiHttpException : Exception
     {
@@ -2189,6 +2339,11 @@ namespace MihomoTray
         public ApiTimeoutException(string message, Exception inner) : base(message, inner) { }
     }
 
+    sealed class ApiAmbiguousException : Exception
+    {
+        public ApiAmbiguousException(string message, Exception inner) : base(message, inner) { }
+    }
+
     static class MihomoApi
     {
         public static volatile bool TunOff;
@@ -2197,11 +2352,51 @@ namespace MihomoTray
         static string matchGroup;
         static DateTime matchAt = DateTime.MinValue;
 
+        public static void InvalidateLiveMixedPort() { LiveMixedPort = 0; }
+
+        static bool HasConnectionRefusedSocketError(Exception ex)
+        {
+            for (Exception e = ex; e != null; e = e.InnerException)
+            {
+                SocketException se = e as SocketException;
+                if (se != null && (se.SocketErrorCode == SocketError.ConnectionRefused ||
+                                   se.SocketErrorCode == SocketError.HostNotFound ||
+                                   se.SocketErrorCode == SocketError.HostUnreachable ||
+                                   se.SocketErrorCode == SocketError.NetworkUnreachable))
+                    return true;
+            }
+            return false;
+        }
+
+        static Exception WrapWebException(WebException ex)
+        {
+            HttpWebResponse r = ex.Response as HttpWebResponse;
+            if (r != null)
+            {
+                string msg = "";
+                try { using (StreamReader sr = new StreamReader(r.GetResponseStream(), Encoding.UTF8)) msg = sr.ReadToEnd(); } catch { }
+                int code = (int)r.StatusCode;
+                r.Close();
+                string clean = ExtractErrorMessage(msg);
+                return new ApiHttpException(code, clean.Length > 0 ? clean : "接口返回 " + code);
+            }
+            if (ex.Status == WebExceptionStatus.Timeout)
+                return new ApiTimeoutException("请求超时，正在复查最新状态", ex);
+            if (ex.Status == WebExceptionStatus.ConnectFailure ||
+                ex.Status == WebExceptionStatus.NameResolutionFailure ||
+                ex.Status == WebExceptionStatus.ProxyNameResolutionFailure ||
+                HasConnectionRefusedSocketError(ex))
+                return new ApiUnreachableException("连接目标服务失败", ex);
+            // ReceiveFailure / ConnectionClosed / KeepAliveFailure / SendFailure 等结果未知，绝不盲目回退重复操作
+            return new ApiAmbiguousException("连接中断，结果未知，正在复查最新状态", ex);
+        }
+
         public static ApiErrorKind ClassifyError(Exception ex)
         {
             if (ex == null) return ApiErrorKind.None;
             if (ex is ApiHttpException) return ApiErrorKind.HttpRejected;
             if (ex is ApiTimeoutException) return ApiErrorKind.Timeout;
+            if (ex is ApiAmbiguousException) return ApiErrorKind.Ambiguous;
             if (ex is ApiUnreachableException) return ApiErrorKind.Unreachable;
             WebException w = ex as WebException;
             if (w != null)
@@ -2210,13 +2405,17 @@ namespace MihomoTray
                 if (w.Status == WebExceptionStatus.Timeout) return ApiErrorKind.Timeout;
                 if (w.Status == WebExceptionStatus.ConnectFailure ||
                     w.Status == WebExceptionStatus.NameResolutionFailure ||
-                    w.Status == WebExceptionStatus.ConnectionClosed ||
-                    w.Status == WebExceptionStatus.SendFailure ||
-                    w.Status == WebExceptionStatus.ReceiveFailure ||
-                    w.Status == WebExceptionStatus.KeepAliveFailure ||
-                    w.Status == WebExceptionStatus.ServerProtocolViolation ||
-                    w.Status == WebExceptionStatus.UnknownError)
+                    w.Status == WebExceptionStatus.ProxyNameResolutionFailure ||
+                    HasConnectionRefusedSocketError(w))
                     return ApiErrorKind.Unreachable;
+                if (w.Status == WebExceptionStatus.ReceiveFailure ||
+                    w.Status == WebExceptionStatus.ConnectionClosed ||
+                    w.Status == WebExceptionStatus.KeepAliveFailure ||
+                    w.Status == WebExceptionStatus.SendFailure ||
+                    w.Status == WebExceptionStatus.ServerProtocolViolation ||
+                    w.Status == WebExceptionStatus.PipelineFailure ||
+                    w.Status == WebExceptionStatus.RequestCanceled)
+                    return ApiErrorKind.Ambiguous;
             }
             return ApiErrorKind.Other;
         }
@@ -2246,6 +2445,13 @@ namespace MihomoTray
             return ReadMixedPortFromConfig(Config.ConfigFile);
         }
 
+        // 实时内核可达时取运行端口；内核不可达/离线时绝不复用过期缓存，直接重读磁盘 config.yaml
+        public static int ResolveMixedPort(bool kernelReachable, int livePort, string configPath)
+        {
+            if (kernelReachable && livePort >= 1 && livePort <= 65535) return livePort;
+            return ReadMixedPortFromConfig(configPath);
+        }
+
         public static int ReadEffectiveMixedPort()
         {
             try
@@ -2259,8 +2465,7 @@ namespace MihomoTray
                 }
             }
             catch { }
-            int cached = LiveMixedPort;
-            if (cached >= 1 && cached <= 65535) return cached;
+            LiveMixedPort = 0; // 控制接口不可达时立即失效旧缓存，改读磁盘最新 config.yaml
             return ReadMixedPort();
         }
 
@@ -2407,19 +2612,7 @@ namespace MihomoTray
             }
             catch (WebException ex)
             {
-                HttpWebResponse r = ex.Response as HttpWebResponse;
-                if (r != null)
-                {
-                    string msg = "";
-                    try { using (StreamReader sr = new StreamReader(r.GetResponseStream(), Encoding.UTF8)) msg = sr.ReadToEnd(); } catch { }
-                    int code = (int)r.StatusCode;
-                    r.Close();
-                    string clean = ExtractErrorMessage(msg);
-                    throw new ApiHttpException(code, clean.Length > 0 ? clean : "接口返回 " + code);
-                }
-                if (ex.Status == WebExceptionStatus.Timeout)
-                    throw new ApiTimeoutException("请求超时", ex);
-                throw new ApiUnreachableException("连接目标服务失败", ex);
+                throw WrapWebException(ex);
             }
         }
 
@@ -2458,12 +2651,19 @@ namespace MihomoTray
             req.ReadWriteTimeout = timeoutMs;
             req.KeepAlive = false;
             if (!string.IsNullOrEmpty(ep.Secret)) req.Headers[HttpRequestHeader.Authorization] = "Bearer " + ep.Secret;
-            using (WebResponse resp = req.GetResponse())
-            using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+            try
             {
-                JavaScriptSerializer js = new JavaScriptSerializer();
-                js.MaxJsonLength = int.MaxValue;
-                return js.DeserializeObject(sr.ReadToEnd()) as Dictionary<string, object>;
+                using (WebResponse resp = req.GetResponse())
+                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                {
+                    JavaScriptSerializer js = new JavaScriptSerializer();
+                    js.MaxJsonLength = int.MaxValue;
+                    return js.DeserializeObject(sr.ReadToEnd()) as Dictionary<string, object>;
+                }
+            }
+            catch (WebException ex)
+            {
+                throw WrapWebException(ex);
             }
         }
 
@@ -4304,13 +4504,13 @@ namespace MihomoTray
             AddZone("header-switch", Rectangle.Inflate(headerSwitchRc, S(6), S(8)), model.CanToggleProxy, true, false, OnToggleProxy);
             y = headerRc.Bottom + gap;
 
-            // 可选：单窗内联新版提示条
+            // 可选：单窗内联新版提示条（与「更多」抽屉互斥，防止同时展开导致低高度工作区溢出）
             if (model.UpdateNotify)
             {
                 updateBarRc = new Rectangle(px, y, cw, S(UpdateBarH));
                 AddZone("update-toggle", updateBarRc, true, true, false, OnToggleUpdate);
                 y = updateBarRc.Bottom + S(4);
-                if (model.UpdateExpanded)
+                if (model.UpdateExpanded && !model.MoreExpanded)
                 {
                     int upPad = S(5), colGap = S(5), btnW = (cw - upPad * 2 - colGap) / 2, btnH = S(UpdateActH);
                     updateBoxRc = new Rectangle(px, y, cw, upPad * 2 + btnH * 2 + S(4));
@@ -4417,8 +4617,9 @@ namespace MihomoTray
                 int boxH = fullBoxH;
                 if (maxLayoutHeight > 0)
                 {
-                    int availBoxH = maxLayoutHeight - boxTop - S(PadBot);
-                    if (availBoxH < fullBoxH) boxH = Math.Max(S(78), availBoxH);
+                    // 严格按真实剩余高度动态夹紧，总高绝不超过 maxLayoutHeight
+                    int availBoxH = Math.Max(0, maxLayoutHeight - boxTop - S(PadBot));
+                    if (availBoxH < fullBoxH) boxH = availBoxH;
                 }
 
                 moreBoxRc = new Rectangle(px, boxTop, cw, boxH);
@@ -4518,10 +4719,10 @@ namespace MihomoTray
             int maxVp = S(NodesMaxViewportH);
             if (maxLayoutHeight > 0)
             {
-                int availVp = maxLayoutHeight - y - S(PadBot);
-                if (availVp < maxVp) maxVp = Math.Max(S(76), availVp);
+                int availVp = Math.Max(0, maxLayoutHeight - y - S(PadBot));
+                if (availVp < maxVp) maxVp = availVp;
             }
-            int vpH = Math.Min(Math.Max(S(76), nodeContentH), maxVp);
+            int vpH = Math.Min(Math.Max(Math.Min(S(76), maxVp), nodeContentH), maxVp);
             nodesViewportRc = new Rectangle(px, y, cw, vpH);
             int maxScroll = Math.Max(0, nodeContentH - vpH);
             if (nodeScrollY > maxScroll) nodeScrollY = maxScroll;
@@ -4653,7 +4854,7 @@ namespace MihomoTray
             TrayArt.DrawText(g, label, smallBold,
                 Rectangle.FromLTRB(updateBarRc.Left + S(27), updateBarRc.Top, updateBarRc.Right - S(24), updateBarRc.Bottom),
                 theme.OnPc, StringAlignment.Near);
-            TrayArt.Glyph(g, model.UpdateExpanded ? "up" : "down",
+            TrayArt.Glyph(g, !updateBoxRc.IsEmpty ? "up" : "down",
                 new RectangleF(updateBarRc.Right - S(20), updateBarRc.Top + S(8), S(12), S(12)), theme.OnPc);
 
             if (model.UpdateExpanded && !updateBoxRc.IsEmpty)

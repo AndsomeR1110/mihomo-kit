@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 )
@@ -432,5 +433,135 @@ func TestSwitchPausedSystemProxyAndLoopRace(t *testing.T) {
 	v.switcher.loopStep(&down)
 	if sysProxy != "" {
 		t.Fatalf("B3 停机 on:false 后内核恢复，loopStep 不应误开系统代理：sys=%q", sysProxy)
+	}
+}
+
+func TestSwitchSecondReviewGuardsAndTransactions(t *testing.T) {
+	v := newV3Rig(t)
+	installTestChecker(t, v.App)
+	for _, f := range []string{"on.yaml", "off.yaml"} {
+		b, err := os.ReadFile("../config/dns/" + f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, v.paths.Root, "config/dns/"+f, string(b))
+	}
+
+	customConfig := "mode: rule\nmixed-port: 7898\ndns:\n  enable: true\n  nameserver:\n    - 9.9.9.9\ntun:\n  enable: false\n  strict-route: false\nrules:\n  - MATCH,DIRECT\n"
+	write(t, v.paths.Root, "config/config.yaml", customConfig)
+
+	running := false
+	tunOn := false
+	strictRoute := false
+	mode := "rule"
+	sysProxy := ""
+	started := 0
+	failSysSet := false
+
+	v.switcher.sysGet = func() (string, error) { return sysProxy, nil }
+	v.switcher.sysSet = func(addr string) error {
+		if failSysSet {
+			return errors.New("sysproxy denied")
+		}
+		sysProxy = addr
+		return nil
+	}
+	v.switcher.startSvc = func(Paths) error {
+		started++
+		running = true
+		return nil
+	}
+	v.switcher.flush = func() {}
+	v.kernel.http.Transport = v3Transport(func(r *http.Request) (*http.Response, error) {
+		if !running {
+			return nil, errors.New("offline")
+		}
+		var body string
+		if r.Body != nil {
+			b, _ := io.ReadAll(r.Body)
+			r.Body.Close()
+			body = string(b)
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "GET /version":
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"version":"v1.19"}`)), Header: http.Header{}}, nil
+		case "GET /configs":
+			resp := `{"mode":"` + mode + `","mixed-port":7898,"tun":{"enable":` + map[bool]string{true: "true", false: "false"}[tunOn] + `,"strict-route":` + map[bool]string{true: "true", false: "false"}[strictRoute] + `}}`
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(resp)), Header: http.Header{}}, nil
+		case "PATCH /configs":
+			var patch struct {
+				Mode string `json:"mode"`
+				Tun  *struct {
+					Enable      *bool `json:"enable"`
+					StrictRoute *bool `json:"strict-route"`
+				} `json:"tun"`
+			}
+			_ = json.Unmarshal([]byte(body), &patch)
+			if patch.Mode != "" {
+				mode = patch.Mode
+			}
+			if patch.Tun != nil {
+				if patch.Tun.Enable != nil {
+					tunOn = *patch.Tun.Enable
+				}
+				if patch.Tun.StrictRoute != nil {
+					strictRoute = *patch.Tun.StrictRoute
+				}
+			}
+			return &http.Response{StatusCode: 204, Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}}, nil
+		case "PUT /configs":
+			return &http.Response{StatusCode: 204, Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}}, nil
+		default:
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{}`)), Header: http.Header{}}, nil
+		}
+	})
+
+	// N1：内核停机时仅传 {"mode":"global"} 必须直接返回 503 kernel_down，绝不意外拉起内核
+	got := v.api(503, "POST", "/api/switch", `{"mode":"global"}`)
+	if started != 0 || running || !strings.Contains(got, `"code":"kernel_down"`) {
+		t.Fatalf("N1 停机仅切 mode 不应启动内核：started=%d running=%v got=%s", started, running, got)
+	}
+
+	// B1：在线 setSystemProxy(true) 遇第三方代理时拒绝覆盖，保持第三方代理原值
+	running = true
+	sysProxy = "127.0.0.1:10809"
+	got = v.api(409, "POST", "/api/switch", `{"system_proxy":true}`)
+	if sysProxy != "127.0.0.1:10809" || !strings.Contains(got, `"code":"other_proxy"`) {
+		t.Fatalf("B1 在线开启系统代理不得覆盖第三方代理：sys=%q got=%s", sysProxy, got)
+	}
+	sysProxy = ""
+
+	// M6-a：setTun 修改运行内核后若 keep() 落盘失败，必须立即回滚运行内核 tun.enable
+	tunOn = false
+	v.switcher.keepFn = func(section, key, value string) error {
+		return errors.New("disk full")
+	}
+	v.api(500, "POST", "/api/switch", `{"tun":true}`)
+	v.switcher.keepFn = nil
+	if tunOn {
+		t.Fatal("M6-a keep() 写盘失败后未回滚运行内核 tun.enable")
+	}
+
+	// M6-b：toggleTun(true) 若写 Settings.Way 失败，必须一并回滚运行内核 TUN、config.yaml 与 Way
+	tunOn = false
+	_ = v.settings.Update(func(x *Settings) { x.Way = waySystem })
+	v.switcher.settingsFn = func(func(*Settings)) error {
+		return errors.New("settings locked")
+	}
+	v.api(500, "POST", "/api/switch", `{"tun":true}`)
+	v.switcher.settingsFn = nil
+	if tunOn || v.settings.Get().Way != waySystem || parseConf(v.paths.configText()).scalarIn("tun", "enable") != "false" {
+		t.Fatalf("M6-b 写 Settings.Way 失败后未完整回滚：tun=%v way=%q disk=%q", tunOn, v.settings.Get().Way, parseConf(v.paths.configText()).scalarIn("tun", "enable"))
+	}
+
+	// M6-c：原 DNSGuard == "custom"，组合请求 {"dns_guard":true,"system_proxy":true} 下游失败时必须完整还原原自定义 DNS 配置与 strict-route
+	if v.switcher.dnsGuard() != "custom" {
+		t.Fatalf("前置条件应为 custom DNS，got=%q", v.switcher.dnsGuard())
+	}
+	failSysSet = true
+	v.api(500, "POST", "/api/switch", `{"dns_guard":true,"system_proxy":true}`)
+	failSysSet = false
+	if v.paths.configText() != customConfig || strictRoute || v.switcher.dnsGuard() != "custom" {
+		t.Fatalf("M6-c custom DNS 事务回滚不完整：strict=%v guard=%q text=%q", strictRoute, v.switcher.dnsGuard(), v.paths.configText())
 	}
 }
