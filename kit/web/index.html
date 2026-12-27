@@ -21,28 +21,28 @@
 <body>
   <!-- L0 光景舞台：两组光褶分别锚定左缘与右上角，任何屏宽下明暗交界都落在玻璃背后 -->
   <div class="stage" aria-hidden="true">
-    <svg class="fold fold-left" viewBox="0 0 1440 900" preserveAspectRatio="xMinYMid slice">
+    <svg class="aurora-fold fold-left" viewBox="0 0 1440 900" preserveAspectRatio="xMinYMid slice">
       <defs>
         <radialGradient id="fa" gradientUnits="userSpaceOnUse" cx="-420" cy="980" r="900">
-          <stop offset=".5" style="stop-color:var(--fold-a);stop-opacity:0"/>
-          <stop offset=".84" style="stop-color:var(--fold-a);stop-opacity:.42"/>
-          <stop offset="1" style="stop-color:var(--fold-a);stop-opacity:.95"/>
+          <stop offset=".5" stop-color="var(--fold-a)" stop-opacity="0"/>
+          <stop offset=".84" stop-color="var(--fold-a)" stop-opacity=".42"/>
+          <stop offset="1" stop-color="var(--fold-a)" stop-opacity=".95"/>
         </radialGradient>
         <radialGradient id="fb" gradientUnits="userSpaceOnUse" cx="760" cy="1500" r="1000">
-          <stop offset=".56" style="stop-color:var(--fold-b);stop-opacity:0"/>
-          <stop offset=".88" style="stop-color:var(--fold-b);stop-opacity:.34"/>
-          <stop offset="1" style="stop-color:var(--fold-b);stop-opacity:.8"/>
+          <stop offset=".56" stop-color="var(--fold-b)" stop-opacity="0"/>
+          <stop offset=".88" stop-color="var(--fold-b)" stop-opacity=".34"/>
+          <stop offset="1" stop-color="var(--fold-b)" stop-opacity=".8"/>
         </radialGradient>
       </defs>
       <circle cx="760" cy="1500" r="1000" fill="url(#fb)"/>
       <circle cx="-420" cy="980" r="900" fill="url(#fa)"/>
     </svg>
-    <svg class="fold fold-right" viewBox="0 0 1440 900" preserveAspectRatio="xMaxYMin slice">
+    <svg class="aurora-fold fold-right" viewBox="0 0 1440 900" preserveAspectRatio="xMaxYMin slice">
       <defs>
         <radialGradient id="fc" gradientUnits="userSpaceOnUse" cx="1700" cy="-380" r="620">
-          <stop offset=".46" style="stop-color:var(--fold-c);stop-opacity:0"/>
-          <stop offset=".82" style="stop-color:var(--fold-c);stop-opacity:.45"/>
-          <stop offset="1" style="stop-color:var(--fold-c);stop-opacity:.95"/>
+          <stop offset=".46" stop-color="var(--fold-c)" stop-opacity="0"/>
+          <stop offset=".82" stop-color="var(--fold-c)" stop-opacity=".45"/>
+          <stop offset="1" stop-color="var(--fold-c)" stop-opacity=".95"/>
         </radialGradient>
       </defs>
       <circle cx="1700" cy="-380" r="620" fill="url(#fc)"/>

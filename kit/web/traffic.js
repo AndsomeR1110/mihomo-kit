@@ -440,7 +440,7 @@ async function mountConnections(body, ctx) {
           tdRoute.replaceChildren(routePill(chain));
         }
 
-        paintFlow(c, peak, members);
+        paintFlow(c, peak, child || expanded.has(target(c)) ? [c] : members);
       },
       gone() {
         isGone = true;
@@ -482,7 +482,7 @@ async function mountConnections(body, ctx) {
       }
       const members = grouped.get(target(c)) || [c];
       const child = members[0] !== c;
-      row.paint(c, peak, child || expanded.has(target(c)) ? [c] : members, child);
+      row.paint(c, peak, members, child);
       order.push(row.tr);
     }
     for (const [k, row] of rows) {

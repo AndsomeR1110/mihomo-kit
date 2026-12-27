@@ -230,14 +230,21 @@ export function live(a, b, guard) {
 
 // 定时重画用：内容没变的卡片原样留着，变了的只换里面，悬停、焦点和呼吸灯不会每隔几秒断一下。
 // cards 的外框上只能有类名，别的属性和监听写在里面的元素上
-const shown = (el) => el.outerHTML + [...el.querySelectorAll('select, input, textarea')].map((x) => x.type === 'checkbox' ? x.checked : x.value).join();
+// isEqualNode 比较结构和属性，用户刚输入的值与勾选状态还要单独比较。
+function sameCard(a, b) {
+  if (!a.isEqualNode(b)) return false;
+  const controls = 'select, input, textarea';
+  const next = b.querySelectorAll(controls);
+  return [...a.querySelectorAll(controls)].every((x, i) =>
+    x.value === next[i].value && x.checked === next[i].checked);
+}
 export function refresh(box, cards) {
   const next = cards.filter(Boolean);
   next.forEach((el, i) => {
     const old = box.children[i];
     if (!old) box.append(el);
     else if (old.tagName !== el.tagName) old.replaceWith(el);
-    else if (shown(old) !== shown(el)) { old.className = el.className; old.replaceChildren(...el.childNodes); }
+    else if (!sameCard(old, el)) { old.className = el.className; old.replaceChildren(...el.childNodes); }
   });
   while (box.children.length > next.length) box.lastElementChild.remove();
 }

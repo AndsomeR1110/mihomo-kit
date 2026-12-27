@@ -175,7 +175,7 @@ export async function proxies(page, opts = {}) {
         h('span.avail-track', null, h('i.good', { style: { width: count * 100 / (g.members.length || 1) + '%' } })),
         h('small.ell', { title: g.now }, plain(g.now), ' · ', msText(delayOf(g))));
     });
-    if (links.map(el => el.outerHTML).join() !== [...index.children].map(el => el.outerHTML).join()) index.replaceChildren(...links);
+    if (links.length !== index.children.length || links.some((el, i) => !el.isEqualNode(index.children[i]))) index.replaceChildren(...links);
     let cards;
     if (!groups.length) {
       cards = [h('section.card.stack', null,

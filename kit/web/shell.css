@@ -7,10 +7,10 @@ ul, ol { list-style: none; }
 .i { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 /* —— L0 光景舞台 —— */
 .stage { position: fixed; inset: 0; z-index: -1; overflow: hidden; background: var(--stage-bg); }
-.stage .fold { position: absolute; inset: 0; width: 100%; height: 100%; opacity: .8; transition: opacity .7s var(--out), transform .7s var(--out); }
+.stage .aurora-fold { position: absolute; inset: 0; width: 100%; height: 100%; opacity: .8; transition: opacity .7s var(--out), transform .7s var(--out); }
 .stage::after { content: ""; position: absolute; inset: 0; background: var(--veil); opacity: 0; transition: opacity .7s var(--out); }
 [data-proxy="off"] .stage::after { opacity: var(--veil-k); }
-[data-proxy="off"] .stage .fold { opacity: .42; }
+[data-proxy="off"] .stage .aurora-fold { opacity: .42; }
 [data-proxy="off"] .fold-left { transform: translate(-26px, 20px); }
 [data-proxy="off"] .fold-right { transform: translate(24px, -18px); }
 
@@ -180,8 +180,7 @@ input::placeholder { color: var(--onv); opacity: 1; }
 .look h3 { font-size: 13px; font-weight: 600; margin-bottom: 8px; }
 .look .seg { width: 100%; }
 .look p { font-size: 12.5px; line-height: 1.55; color: var(--onv); margin-top: 8px; }
-.swatches { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-.swatch { display: grid; gap: 8px; text-align: center; font-size: 13px; font-weight: 550; border-radius: 18px; }
+button.swatch { display: grid; width: 100%; min-width: 0; grid-template-columns: minmax(0, 1fr); justify-content: stretch; gap: 8px; text-align: center; font-size: 13px; font-weight: 550; border-radius: 18px; }
 .sw-art { position: relative; display: grid; grid-template-columns: 1fr 1fr; height: 92px; border-radius: 18px; overflow: hidden; transition: box-shadow .2s; }
 .sw-half { position: relative; overflow: hidden; background: var(--stage-bg); }
 .sw-half::before { content: ""; position: absolute; width: 130px; height: 130px; border-radius: 50%; left: -62px; top: 26px; background: radial-gradient(circle, transparent 42%, var(--fold-a) 70%); }
@@ -233,7 +232,7 @@ dialog.cmd-dialog[open] { animation: none; }
 .seg button[aria-pressed=true] { color: var(--on-pc); background: var(--pc); box-shadow: none; }
 #toast > div { position: relative; pointer-events: auto; }
 #themePopover {
-  position: fixed; z-index: 70; width: min(540px, 100vw - 24px); max-height: calc(100dvh - 40px);
+  position: fixed; z-index: 70; width: min(660px, 100vw - 24px); max-height: calc(100dvh - 40px);
   bottom: 20px; left: 122px; padding: 14px 20px 24px; overflow: auto; overscroll-behavior: contain;
 }
 .look { padding: 10px 0 0; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 22px; }
@@ -274,7 +273,6 @@ button.icon-btn.lg { background: linear-gradient(165deg, var(--lg-hi), var(--lg-
 button:is(.seat,.tile,.rt-row,.g-chip,.port-rules,.conn-main) { justify-content: initial; white-space: normal; }
 button:is(.conn-main,.rt-row,.port-rules,.times) { background-color: transparent; }
 
-.swatch { grid-template-columns: minmax(0,1fr); justify-content: stretch; }
 .sw-half { min-width: 0; }
 @media (max-width: 839px) {
   .hero-ctrl .seg button { flex: 1; }
