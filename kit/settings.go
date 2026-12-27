@@ -22,6 +22,42 @@ type Settings struct {
 	SystemProxyPaused bool      `json:"system_proxy_paused,omitempty"` // 内核停了，暂时关掉，等它回来
 	AutostartSet      bool      `json:"autostart_set"`                 // 登录自启已经按默认打开过一次，之后听用户的
 	Port              int       `json:"port,omitempty"`                // 网页和接口的端口，0 = 9098
+	Palette           string    `json:"palette,omitempty"`             // 外观配色 ID（默认 mist-atlas）
+	Theme             string    `json:"theme,omitempty"`               // 外观明暗：auto / light / dark
+}
+
+var validPalettes = map[string]bool{
+	"mist-atlas":       true,
+	"terracotta-pine":  true,
+	"wisteria-sakura":  true,
+	"sunset-lotus":     true,
+	"ginkgo-osmanthus": true,
+	"amber-sand":       true,
+	"mother-of-pearl":  true,
+	"transit-classic":  true,
+}
+
+var legacyPalettes = map[string]string{
+	"celadon-bamboo": "wisteria-sakura",
+	"tundra-sand":    "amber-sand",
+}
+
+func normalizePalette(v string) (string, bool) {
+	v = strings.ToLower(strings.TrimSpace(v))
+	if mapped, ok := legacyPalettes[v]; ok {
+		v = mapped
+	}
+	return v, validPalettes[v]
+}
+
+func normalizeTheme(v string) (string, bool) {
+	v = strings.ToLower(strings.TrimSpace(v))
+	switch v {
+	case "auto", "light", "dark":
+		return v, true
+	default:
+		return "", false
+	}
 }
 
 type SettingsStore struct {

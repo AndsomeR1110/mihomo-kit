@@ -1,21 +1,15 @@
-﻿// MihomoTray.cs — mihomo 托盘管家 v3
+﻿// MihomoTray.cs — mihomo 托盘管家 v5「渡光 · Ferrylight」
 // 单文件 C# WinForms 托盘程序，由 .NET Framework 4.x 自带 csc 编译（C# 5 语法，无外部依赖）。
-// 编译与部署见同目录 build.ps1 / README.md。本文件编码：UTF-8 with BOM。
+// 编译与部署见同目录 build.ps1 / README.md。本文件编码：UTF-8 with BOM + CRLF。
 //
-// 相比 v2（PowerShell）的变化：
-//   · 进程 PerMonitorV2 DPI 感知（manifest），不再被系统位图拉伸 → 175% 下锐利
-//   · 自绘弹出菜单：所有尺寸按目标显示器 DPI 精确换算，96dpi 基准行高 24px
-//   · 深浅两套配色、Win11 圆角 + 细边框 + 阴影
-//   · 当前出口节点从 external-controller API 读取，secret 取自 .url
-//   · 功能契约与 v2 一致：双击开面板、气泡、免 UAC 启停（失败回退 UAC）
-// v3.1：代理模式热切换（规则 / 全局 / 直连，调 scripts\proxy-mode.ps1）与「DNS 覆写」开关（scripts\dns-override.ps1）
-// v3.2：菜单里直接切节点（每个 select 分组一行，点开是节点列表 + 延迟，可测速）；子菜单 / 长列表滚动；
-//       「导入订阅 / 节点」（scripts\import-subscription.ps1）与「更新面板」（scripts\update-panel.ps1）入口
-// v3.3：「订阅」菜单——已用 / 总量 / 到期（内核读订阅响应头 subscription-userinfo）、立即更新订阅、打开面板成员页
-// v3.4：「自建节点…」（自己的 IP / 家宽落地，可选前置；scripts\custom-node.ps1 的窗口）；新配色与图标；
-//       菜单顶部显示当前出口的延迟；导入 / 自建节点改为热加载（不弹管理员）
-// v4.0：「线路图」外观——顶部色块写明流量从哪出去、经过哪几站，启停是一个开关，代理模式是一排分段，
-//       常用入口是一排方格；图标全部自绘（不再依赖 Segoe Fluent Icons）；国旗显示成地区小标
+// v5.0：「渡光 · Ferrylight」精简单窗操控舱——
+//   · 彻底取消飘在窗口外的二级浮窗：「更多」改为原地内联展开/收起抽屉，「切换节点」改为单窗内钻入视图
+//   · 紧凑身材（96dpi 基准宽 272px，主视图高 ~263px），100% / 125% / 150% / 175% DPI 锐利零裁切
+//   · 主视图 5 大黄金分区：渡光头部卡（双弧光褶 + 呼吸点 + 主开关）/ 模式三段胶囊 / TUN 与系统代理双独立磁贴 /
+//     渡光面板 & 进阶面板（zashboard）双直达 / 紧凑底栏（切节点 › + 更多 ▾）
+//   · 优先读本机助手 /api/switch 瞬间同步状态，助手离线自动回退直连内核 API + Windows WinInet 注册表
+//   · 同步 data\settings.json 中的 V5 8 套无绿配色与明暗模式（默认 mist-atlas 雾紫晴图 + auto 跟随任务栏）
+//   · 内置 --render-preview <out-dir> 离线高保真 GDI+ 渲染取证（不建托盘图标、不改系统状态）
 
 using System;
 using System.Collections.Generic;
@@ -23,6 +17,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.IO;
 using System.Net;
 using System.Reflection;
@@ -37,8 +32,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("mihomo 托盘管家")]
 [assembly: AssemblyProduct("mihomo 托盘管家")]
-[assembly: AssemblyVersion("4.0.0.0")]
-[assembly: AssemblyFileVersion("4.0.0.0")]
+[assembly: AssemblyVersion("5.0.0.0")]
+[assembly: AssemblyFileVersion("5.0.0.0")]
 
 namespace MihomoTray
 {
@@ -52,11 +47,12 @@ namespace MihomoTray
 
         // 出口显示从哪个策略组开始解析；留空 = 自动（rule 模式取 MATCH 规则指向的组，global 模式取 GLOBAL）
         public const string ExitGroup = "";
-        // dark | light | auto（auto 跟随任务栏深浅色）
+        // dark | light | auto（auto 跟随任务栏深浅色；优先读 data\settings.json）
         public const string Theme = "auto";
+        public const string DefaultPalette = "mist-atlas";
 
         public const int PollMs = 3000;          // 服务状态轮询间隔
-        public const int ExitRefreshSec = 15;    // 出口节点刷新间隔
+        public const int ExitRefreshSec = 10;    // 出口与状态刷新间隔
         public const int ServiceTimeoutSec = 20; // 启停等待上限
 
         public static readonly string TrayDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
@@ -74,6 +70,7 @@ namespace MihomoTray
         public static readonly string HelperCli = Path.Combine(RootDir, @"bin\kit.exe");
         public static readonly string HelperEndpointFile = Path.Combine(RootDir, @"data\endpoint.json");
         public static readonly string HelperTokenFile = Path.Combine(RootDir, @"data\token");
+        public static readonly string HelperSettingsFile = Path.Combine(RootDir, @"data\settings.json");
         public const int HelperRefreshSec = 60;
         public static readonly string SubscriptionFile = Path.Combine(RootDir, @"config\private\subscription.txt");
         public static readonly string SubscriptionMetaFile = Path.Combine(RootDir, @"config\private\subscription-meta.json");
@@ -97,12 +94,30 @@ namespace MihomoTray
     static class Program
     {
         [STAThread]
-        static void Main()
+        static int Main(string[] args)
         {
+            string previewDir = ParseRenderPreviewArg(args);
+            if (previewDir != null)
+            {
+                try
+                {
+                    Application.EnableVisualStyles();
+                    Application.SetCompatibleTextRenderingDefault(false);
+                    PreviewRenderer.RenderAll(previewDir);
+                    return 0;
+                }
+                catch (Exception ex)
+                {
+                    Log(ex);
+                    try { Console.Error.WriteLine(ex.ToString()); } catch { }
+                    return 1;
+                }
+            }
+
             bool created;
             using (Mutex mutex = new Mutex(true, @"Local\mihomo-tray-manager", out created))
             {
-                if (!created) return; // 已有实例在运行
+                if (!created) return 0; // 已有实例在运行
 
                 Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
                 Application.ThreadException += delegate(object s, ThreadExceptionEventArgs e) { Log(e.Exception); };
@@ -113,6 +128,24 @@ namespace MihomoTray
                 Application.Run(new TrayApp());
                 GC.KeepAlive(mutex);
             }
+            return 0;
+        }
+
+        static string ParseRenderPreviewArg(string[] args)
+        {
+            if (args == null) return null;
+            for (int i = 0; i < args.Length; i++)
+            {
+                string a = args[i];
+                if (string.Equals(a, "--render-preview", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (i + 1 < args.Length && !string.IsNullOrEmpty(args[i + 1])) return args[i + 1];
+                    return Path.Combine(Path.GetTempPath(), "mihomo-tray-preview");
+                }
+                if (a != null && a.StartsWith("--render-preview=", StringComparison.OrdinalIgnoreCase))
+                    return a.Substring("--render-preview=".Length);
+            }
+            return null;
         }
 
         public static void Log(Exception ex)
@@ -135,30 +168,47 @@ namespace MihomoTray
         readonly NotifyIcon tray = new NotifyIcon();
         readonly PopupMenu menu = new PopupMenu();
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
-        readonly Row header, restartRow, panelRow, reportRow, quitRow;
-        readonly Row modeRow, dnsRow, importRow, customRow, updatePanelRow, moreRow, tilesRow, nodesLabel, subRow;
-        readonly Row homeRow, newVersionRow;
+
         KitUpdate kitUpdate;     // 助手查到的新版；助手没在运行为 null
         DateTime helperAt = DateTime.MinValue;
+        DateTime quotaAt = DateTime.MinValue;
         string toldVersion;      // 已经弹过气泡的版本，每次启动托盘只提醒一次
         Action balloonClick;
-        List<Row> groupRows = new List<Row>();
-        SubscriptionStatus sub;  // 主订阅的流量 / 到期（内核读订阅响应头得来）；内核没在运行时为 null
+
+        SubscriptionStatus sub;  // 主订阅流量（内核回退路径用）
+        string helperQuotaHint;  // 助手 /api/quota 拿到的简短余量提示
+        Tone helperQuotaTone = Tone.Dim;
         bool subMode;            // config\private\subscription.txt 里有订阅链接
-        bool refreshingSub;
 
         Icon iconOn, iconOff;
         ServiceState state = ServiceState.Unknown;
-        ServiceState stable = ServiceState.Unknown; // 最近一次稳定态（Running/Stopped），用于判断是否弹气泡
+        ServiceState stable = ServiceState.Unknown;
+        bool kernelRunning;      // 助手 /api/switch 或服务显示内核在运行
+        bool helperOnline;       // 最近一次 /api/switch 成功连上本机助手
+        bool proxyOn;            // 代理是否激活（mode != direct && (tun || sysProxy)）
+        bool tunOn;
+        bool sysProxyOn;
+        bool canSysProxy = true;
+        string otherProxy;
+        bool hasLiveSnapshot;    // 至少读完过一次状态（防止长期卡在「正在读取出口」）
+
         bool busy;
         string busyText;
+        bool tunBusy;
+        bool sysBusy;
+        bool modeBusy;
+
         string exitName;
-        string exitRaw;  // 出口节点在内核里的原名（查延迟用）
-        List<string> chain = new List<string>(); // 从规则指向的分组一路到出口节点，画线路条用
-        string mode;     // 运行中的代理模式：rule / global / direct；内核没在运行时为 null
-        string dnsState; // DNS 覆写：on / off / custom / missing；读不到为 null
-        ProxySnapshot proxies; // 最近一次读到的分组与节点；内核没在运行时为 null
-        string groupKey = "";  // 当前菜单里分组行对应的分组列表，变了才重排菜单
+        string exitRaw;
+        int exitDelay = -1;
+        string mode;             // rule / global / direct
+        string dnsState;         // on / off / custom / missing
+        ProxySnapshot proxies;
+        string activeGroup;      // 钻入节点视图当前选中的策略组
+        bool moreExpanded;       // 底栏「更多」原地内联抽屉展开态
+        bool updateExpanded;     // 有新版条原地内联操作展开态
+        CockpitView viewMode = CockpitView.Main;
+
         DateTime exitAt = DateTime.MinValue;
         int fetching;
         bool testing;
@@ -166,40 +216,9 @@ namespace MihomoTray
 
         public TrayApp()
         {
-            header     = Row.Header();
-            header.Click = ToggleService;
-            modeRow    = Row.Group(RowKind.Segments, ModePart("rule", "规则"), ModePart("global", "全局"), ModePart("direct", "直连"));
-            nodesLabel = Row.Label("节点");
-            nodesLabel.Glyph = "bolt";
-            nodesLabel.Click = TestAll;
-            nodesLabel.KeepOpen = true;
-            subRow     = Row.Cmd("cloud", "订阅", null, null);
-            subRow.Submenu = SubRows;
-            dnsRow     = Row.Cmd("shield", "DNS 覆写（防泄露）", null, ToggleDns);
-            panelRow   = Row.Cmd("panel", "打开面板", null, OpenPanel);
-            importRow  = Row.Cmd("import", "导入", null, OpenImport);
-            customRow  = Row.Cmd("server", "自建节点", null, OpenCustomNodes);
-            restartRow = Row.Cmd("restart", "重启代理", null, DoRestart);
-            updatePanelRow = Row.Cmd("update", "更新面板", "拉取 zashboard 最新版", UpdatePanel);
-            reportRow  = Row.Cmd("report", "详细状态报告", null, OpenReport);
-            quitRow    = Row.Cmd("quit", "退出托盘", "内核不受影响", ExitApp);
-            moreRow    = Row.Cmd("more", "更多", null, null);
-            bool helper = File.Exists(Config.HelperCli); // 有助手时第一格是首页，zashboard 面板收进「更多」
-            homeRow    = Row.Cmd("gauge", "首页", null, OpenHome);
-            moreRow.Submenu = delegate
-            {
-                List<Row> rows = new List<Row>();
-                if (helper) rows.Add(panelRow);
-                rows.AddRange(new[] { restartRow, updatePanelRow, reportRow, Row.Separator(), quitRow });
-                return rows;
-            };
-            if (helper) { panelRow.Text = "进阶面板"; panelRow.Hint = "zashboard"; }
-            tilesRow   = Row.Group(RowKind.Tiles, helper ? homeRow : panelRow, importRow, customRow, moreRow);
-            newVersionRow = Row.Cmd("update", "有新版", null, null);
-            newVersionRow.Submenu = NewVersionRows;
-
             subMode = SubscriptionMeta.HasSubscription();
-            RebuildRows();
+            WireMenuActions();
+
             IntPtr handle = menu.Handle; // 预建窗口句柄：后台线程要靠它 BeginInvoke 回 UI 线程
             if (handle == IntPtr.Zero) Program.Log(new InvalidOperationException("menu handle"));
 
@@ -217,40 +236,52 @@ namespace MihomoTray
             timer.Tick += delegate { Poll(); };
             timer.Start();
             Poll();
+            RefreshState(true);
             UpdateUi();
         }
 
-        Row ModePart(string key, string text)
+        void WireMenuActions()
         {
-            Row r = Row.Cmd(null, text, null, delegate { SetMode(key); });
-            r.Key = key;
-            r.KeepOpen = true;
-            return r;
-        }
-
-        // 菜单结构：线路（出口 + 开关）/ 模式 / 节点（每个可手选的分组一行，点开是节点列表）/ 订阅与 DNS / 一排常用入口
-        void RebuildRows()
-        {
-            List<Row> rows = new List<Row> { header };
-            if (kitUpdate != null && kitUpdate.Notify) rows.Add(newVersionRow);
-            if (state == ServiceState.Running) rows.Add(modeRow);
-            if (groupRows.Count > 0)
+            menu.OnToggleProxy = ToggleProxy;
+            menu.OnSetMode = SetMode;
+            menu.OnToggleTun = ToggleTun;
+            menu.OnToggleSysProxy = ToggleSystemProxy;
+            menu.OnOpenHome = OpenHomeOrPanel;
+            menu.OnOpenPanel = OpenPanel;
+            menu.OnToggleMore = ToggleMore;
+            menu.OnOpenNodes = OpenNodesView;
+            menu.OnBackToMain = BackToMainView;
+            menu.OnPickGroup = PickGroup;
+            menu.OnSelectNode = SelectNode;
+            menu.OnTestGroup = TestGroup;
+            menu.OnToggleDns = ToggleDns;
+            menu.OnRestart = DoRestart;
+            menu.OnOpenImport = OpenImport;
+            menu.OnOpenCustomNodes = OpenCustomNodes;
+            menu.OnUpdatePanel = UpdatePanel;
+            menu.OnOpenReport = OpenReport;
+            menu.OnExitApp = ExitApp;
+            menu.OnToggleUpdate = ToggleUpdateExpanded;
+            menu.OnUpdateApply = delegate { HelperPost("/api/update/apply", null, "正在更新", "一般一两分钟，好了托盘会自己换成新的"); };
+            menu.OnUpdateSnooze = delegate { updateExpanded = false; HelperPost("/api/update/snooze", "{}", null, null); };
+            menu.OnUpdateSkip = delegate
             {
-                rows.Add(nodesLabel);
-                rows.AddRange(groupRows);
-                rows.Add(Row.Separator());
-            }
-            if (subMode) rows.Add(subRow);
-            rows.Add(dnsRow);
-            rows.Add(Row.Separator());
-            rows.Add(tilesRow);
-            menu.SetRows(rows);
+                if (kitUpdate != null && !string.IsNullOrEmpty(kitUpdate.Latest))
+                {
+                    updateExpanded = false;
+                    HelperPost("/api/update/skip", KitHelper.SkipBody(kitUpdate.Latest), null, null);
+                }
+            };
+            menu.OnMenuClosed = delegate
+            {
+                // 下次打开恢复简洁主视图，避免停留在展开抽屉或深层列表
+                viewMode = CockpitView.Main;
+                moreExpanded = false;
+                updateExpanded = false;
+            };
         }
 
-        // 子菜单开着时不重排（会把它收掉），下次打开菜单再换
-        void RebuildIfIdle() { if (!menu.HasOpenChild) RebuildRows(); }
-
-        // ── 状态 ──────────────────────────────────────────
+        // ── 状态轮询与助手优先读取 ─────────────────────────────────
         void Poll()
         {
             ServiceState s = ServiceOps.Query();
@@ -259,13 +290,13 @@ namespace MihomoTray
                 state = s;
                 OnStateChanged();
             }
-            if (state == ServiceState.Running && (DateTime.UtcNow - exitAt).TotalSeconds >= Config.ExitRefreshSec)
-                RefreshExit();
-            if ((DateTime.UtcNow - helperAt).TotalSeconds >= Config.HelperRefreshSec) RefreshHelper();
+            if ((DateTime.UtcNow - exitAt).TotalSeconds >= Config.ExitRefreshSec)
+                RefreshState(false);
+            if ((DateTime.UtcNow - helperAt).TotalSeconds >= Config.HelperRefreshSec)
+                RefreshHelperUpdate();
         }
 
-        // ── 本机助手：有没有新版 ───────────────────────────────
-        void RefreshHelper()
+        void RefreshHelperUpdate()
         {
             helperAt = DateTime.UtcNow;
             if (!File.Exists(Config.HelperEndpointFile)) { SetKitUpdate(null); return; }
@@ -279,32 +310,16 @@ namespace MihomoTray
 
         void SetKitUpdate(KitUpdate u)
         {
-            bool before = kitUpdate != null && kitUpdate.Notify, now = u != null && u.Notify;
+            bool now = u != null && u.Notify;
             kitUpdate = u;
-            if (now)
+            if (now && toldVersion != u.Latest)
             {
-                newVersionRow.Text = "有新版 " + u.Latest;
-                newVersionRow.Hint = u.Busy ? "正在更新…" : "现在是 " + u.Current;
-                if (toldVersion != u.Latest)
-                {
-                    toldVersion = u.Latest;
-                    Balloon("mihomo-kit 有新版 " + u.Latest, "点这里看改了什么，更不更新由你选。更新时上网不会断", ToolTipIcon.Info);
-                    balloonClick = OpenHome;
-                }
+                toldVersion = u.Latest;
+                Balloon("mihomo-kit 有新版 " + u.Latest, "点这里看改了什么，更不更新由你选。更新时上网不会断", ToolTipIcon.Info);
+                balloonClick = OpenHomeOrPanel;
             }
-            if (before != now) RebuildIfIdle();
-            menu.Repaint();
-        }
-
-        List<Row> NewVersionRows()
-        {
-            bool idle = kitUpdate != null && !kitUpdate.Busy;
-            Row go = Row.Cmd("update", "现在更新", "上网不会断", delegate { HelperPost("/api/update/apply", null, "正在更新", "一般一两分钟，好了托盘会自己换成新的"); });
-            Row see = Row.Cmd("report", "看看改了什么", null, OpenHome);
-            Row later = Row.Cmd("clock", "三天后再提醒", null, delegate { HelperPost("/api/update/snooze", "{}", null, null); });
-            Row skip = Row.Cmd("chevron", "跳过这一版", null, delegate { HelperPost("/api/update/skip", KitHelper.SkipBody(kitUpdate.Latest), null, null); });
-            foreach (Row r in new[] { go, later, skip }) r.Enabled = idle;
-            return new List<Row> { go, see, Row.Separator(), later, skip };
+            if (!now) updateExpanded = false;
+            UpdateUi();
         }
 
         void HelperPost(string path, string json, string title, string text)
@@ -317,23 +332,9 @@ namespace MihomoTray
                 {
                     if (err != null) Balloon("没有成功", err, ToolTipIcon.Warning);
                     else if (title != null) Balloon(title, text, ToolTipIcon.Info);
-                    RefreshHelper();
+                    RefreshHelperUpdate();
                 });
             });
-        }
-
-        // 首页由助手提供；kit.exe open 会先把助手叫起来，再用一次性的链接打开浏览器
-        void OpenHome()
-        {
-            try
-            {
-                ProcessStartInfo psi = new ProcessStartInfo(Config.HelperCli, "open");
-                psi.UseShellExecute = false;
-                psi.CreateNoWindow = true;
-                psi.WorkingDirectory = Config.RootDir;
-                using (Process.Start(psi)) { }
-            }
-            catch (Exception ex) { Balloon("打不开首页", ex.Message, ToolTipIcon.Warning); }
         }
 
         void OnStateChanged()
@@ -343,10 +344,20 @@ namespace MihomoTray
                 if (stable != ServiceState.Unknown && stable != state) NotifyStable(state);
                 stable = state;
             }
-            if (state != ServiceState.Running) { exitName = null; mode = null; sub = null; ApplySnapshot(null); }
-            exitAt = DateTime.MinValue; // 状态一变就尽快刷新出口
+            if (state != ServiceState.Running && !helperOnline)
+            {
+                kernelRunning = false;
+                proxyOn = false;
+                tunOn = false;
+                exitName = null;
+                exitRaw = null;
+                exitDelay = -1;
+                mode = null;
+                sub = null;
+                proxies = null;
+            }
+            exitAt = DateTime.MinValue;
             UpdateUi();
-            RebuildIfIdle();
         }
 
         void NotifyStable(ServiceState s)
@@ -355,91 +366,349 @@ namespace MihomoTray
             else Balloon("mihomo 已停止", "已切换为完全直连", ToolTipIcon.Info);
         }
 
-        void UpdateUi()
+        // 优先读助手 /api/switch + /api/groups + /api/quota；助手离线自动回退内核 API + 本机系统代理
+        void RefreshState(bool includeQuota)
         {
-            bool running = state == ServiceState.Running;
-            bool starting = state == ServiceState.Starting;
-            string status, title;
-            bool pending = false;
+            if (Interlocked.CompareExchange(ref fetching, 1, 0) != 0) return;
+            exitAt = DateTime.UtcNow;
+            bool wantSub = subMode;
+            bool wantQuota = includeQuota || (DateTime.UtcNow - quotaAt).TotalSeconds >= 30;
+            bool svcRunning = state == ServiceState.Running;
 
-            if (busy) { status = "请稍候"; title = busyText; pending = true; }
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                bool gotHelper = false;
+                KitSwitchState hSwitch = null;
+                ProxySnapshot hGroups = null;
+                string hQuotaHint = null;
+                Tone hQuotaTone = Tone.Dim;
+                bool quotaChecked = false;
+
+                // 路径 1：本机助手（瞬间拿到出口/延迟/模式/TUN/系统代理/DNS 覆写状态）
+                try
+                {
+                    hSwitch = KitHelper.GetSwitch();
+                    if (hSwitch != null)
+                    {
+                        gotHelper = true;
+                        if (hSwitch.Running)
+                        {
+                            try { hGroups = KitHelper.GetGroups(); } catch { hGroups = null; }
+                        }
+                        if (wantQuota)
+                        {
+                            quotaChecked = true;
+                            try { hQuotaHint = KitHelper.GetQuotaHint(out hQuotaTone); } catch { hQuotaHint = null; }
+                        }
+                    }
+                }
+                catch { gotHelper = false; }
+
+                // 路径 2：助手离线，自动回退内核 API + Windows WinInet 注册表
+                string fbExit = null, fbMode = null, fbDns = null;
+                ProxySnapshot fbSnap = null;
+                SubscriptionStatus fbSub = null;
+                bool fbKernelUp = false, fbTun = false, fbSys = false;
+                if (!gotHelper)
+                {
+                    fbDns = DnsOverride.ReadState();
+                    int mixedPort = MihomoApi.ReadMixedPort();
+                    fbSys = WinSysProxy.IsOurs(mixedPort);
+                    if (svcRunning || state == ServiceState.Missing || state == ServiceState.Unknown)
+                    {
+                        List<string> hops = new List<string>();
+                        try
+                        {
+                            fbExit = MihomoApi.ResolveExit(out fbMode, hops);
+                            fbKernelUp = true;
+                            fbTun = !MihomoApi.TunOff;
+                        }
+                        catch { fbKernelUp = false; }
+                        if (fbKernelUp)
+                        {
+                            try { fbSnap = MihomoApi.Snapshot(); } catch { fbSnap = null; }
+                            if (wantSub) { try { fbSub = MihomoApi.Provider(Config.SubscriptionProvider); } catch { fbSub = null; } }
+                        }
+                    }
+                }
+
+                Post(delegate
+                {
+                    Interlocked.Exchange(ref fetching, 0);
+                    hasLiveSnapshot = true;
+                    if (gotHelper)
+                    {
+                        helperOnline = true;
+                        ApplySwitchState(hSwitch);
+                        if (hGroups != null) ApplySnapshot(hGroups);
+                        else if (!hSwitch.Running) proxies = null;
+                        if (quotaChecked)
+                        {
+                            quotaAt = DateTime.UtcNow;
+                            helperQuotaHint = hQuotaHint;
+                            helperQuotaTone = hQuotaTone;
+                        }
+                    }
+                    else
+                    {
+                        helperOnline = false;
+                        dnsState = fbDns;
+                        sysProxyOn = fbSys;
+                        canSysProxy = true;
+                        otherProxy = null;
+                        kernelRunning = fbKernelUp;
+                        if (fbKernelUp)
+                        {
+                            tunOn = fbTun;
+                            mode = string.IsNullOrEmpty(fbMode) ? "rule" : fbMode;
+                            proxyOn = mode != "direct" && (tunOn || sysProxyOn);
+                            exitRaw = fbExit;
+                            exitName = MihomoApi.Friendly(fbExit);
+                            sub = fbSub;
+                            if (fbSnap != null)
+                            {
+                                ApplySnapshot(fbSnap);
+                                exitDelay = exitRaw != null ? fbSnap.Delay(exitRaw) : -1;
+                            }
+                            else exitDelay = -1;
+                        }
+                        else
+                        {
+                            tunOn = false;
+                            proxyOn = false;
+                            mode = null;
+                            exitName = null;
+                            exitRaw = null;
+                            exitDelay = -1;
+                            proxies = null;
+                            if (state == ServiceState.Running)
+                                exitAt = DateTime.UtcNow.AddSeconds(2 - Config.ExitRefreshSec); // 内核刚起时 2 秒重试
+                        }
+                    }
+                    UpdateUi();
+                });
+            });
+        }
+
+        void ApplySwitchState(KitSwitchState sw)
+        {
+            if (sw == null) return;
+            kernelRunning = sw.Running;
+            proxyOn = sw.On;
+            tunOn = sw.Tun;
+            sysProxyOn = sw.SystemProxy;
+            canSysProxy = sw.CanSystem;
+            otherProxy = sw.OtherProxy;
+            mode = string.IsNullOrEmpty(sw.Mode) ? (sw.Running ? "rule" : null) : sw.Mode;
+            if (!string.IsNullOrEmpty(sw.DnsGuard)) dnsState = sw.DnsGuard;
+            else dnsState = DnsOverride.ReadState();
+
+            if (sw.Running && !string.IsNullOrEmpty(sw.ExitNode))
+            {
+                exitRaw = sw.ExitNode;
+                exitName = MihomoApi.Friendly(sw.ExitNode);
+                exitDelay = sw.ExitDelay;
+            }
+            else if (sw.Running && mode == "direct")
+            {
+                exitRaw = "DIRECT";
+                exitName = "直连";
+                exitDelay = -1;
+            }
             else
             {
-                switch (state)
+                exitRaw = null;
+                exitName = null;
+                exitDelay = -1;
+            }
+        }
+
+        void ApplySnapshot(ProxySnapshot snap)
+        {
+            proxies = snap;
+            if (proxies == null) return;
+            List<string> groups = proxies.SelectableGroups();
+            if (groups.Count > 0 && (string.IsNullOrEmpty(activeGroup) || !groups.Contains(activeGroup)))
+                activeGroup = groups[0];
+        }
+
+        // ── 构建视图模型并同步到 UI ──────────────────────────────
+        void UpdateUi()
+        {
+            CockpitModel m = BuildModel();
+            menu.UpdateModel(m);
+
+            bool activeIcon = kernelRunning && proxyOn;
+            Icon want = activeIcon ? iconOn : iconOff;
+            if (want != null && tray.Icon != want) tray.Icon = want;
+
+            string tip = "mihomo · " + (m.Pending ? m.ExitTitle : m.StatusText);
+            if (m.Live && !string.IsNullOrEmpty(exitName)) tip += " · " + exitName;
+            tray.Text = Truncate(tip, 63);
+        }
+
+        CockpitModel BuildModel()
+        {
+            CockpitModel m = new CockpitModel();
+            bool running = kernelRunning || state == ServiceState.Running;
+            bool starting = state == ServiceState.Starting;
+            bool stopping = state == ServiceState.Stopping;
+            bool isDirect = running && string.Equals(mode, "direct", StringComparison.OrdinalIgnoreCase);
+            bool live = running && proxyOn && !isDirect && !busy;
+
+            m.Running = running;
+            m.Live = live;
+            m.ProxyOn = (running && proxyOn) || starting;
+            m.CanToggleProxy = !busy && (helperOnline || state != ServiceState.Missing);
+            m.Mode = running ? (string.IsNullOrEmpty(mode) ? "rule" : mode) : null;
+            m.ModeEnabled = running && !busy && !modeBusy;
+
+            m.TunOn = running && tunOn;
+            m.TunBusy = tunBusy;
+            m.TunEnabled = !busy && !tunBusy && (helperOnline || state != ServiceState.Missing);
+
+            m.SysProxyOn = sysProxyOn;
+            m.SysProxyBusy = sysBusy;
+            m.SysProxyEnabled = !busy && !sysBusy && canSysProxy && (helperOnline || state != ServiceState.Missing);
+
+            m.HasHelperCli = File.Exists(Config.HelperCli);
+            m.DnsState = dnsState;
+            m.DnsEnabled = !busy;
+            m.RestartEnabled = !busy && running;
+            m.ActionsEnabled = !busy;
+
+            // 状态文案与出口标题（杜绝长期卡在「正在读取出口」）
+            if (busy)
+            {
+                m.Pending = true;
+                m.StatusText = "处理中…";
+                m.ExitTitle = busyText ?? "请稍候";
+            }
+            else if (starting)
+            {
+                m.Pending = true;
+                m.StatusText = "启动中…";
+                m.ExitTitle = "正在拉起内核";
+            }
+            else if (stopping)
+            {
+                m.Pending = true;
+                m.StatusText = "停止中…";
+                m.ExitTitle = "正在停止代理";
+            }
+            else if (!running && state == ServiceState.Missing && !helperOnline)
+            {
+                m.Pending = true;
+                m.StatusText = "未安装服务";
+                m.ExitTitle = "先运行 install.cmd";
+            }
+            else if (!running)
+            {
+                m.StatusText = "代理已关 · 直连";
+                m.ExitTitle = "未开启代理";
+            }
+            else if (isDirect)
+            {
+                m.StatusText = "直连模式 · 绕过代理";
+                m.ExitTitle = "全部直连";
+            }
+            else if (!proxyOn)
+            {
+                m.StatusText = "代理已关 · 直连";
+                m.ExitTitle = "点击右侧开启";
+            }
+            else
+            {
+                string delayPart = exitDelay > 0 ? " · " + exitDelay + " ms" : exitDelay == 0 ? " · 超时" : "";
+                m.StatusText = "运行中" + delayPart;
+                string rawTitle = !string.IsNullOrEmpty(exitName) ? exitName : (!hasLiveSnapshot ? "读取出口…" : "已连接");
+                m.ExitTitle = KitArt.SplitRegion(rawTitle, out m.ExitCode);
+                if (m.ExitCode == null && exitRaw != null)
                 {
-                    case ServiceState.Running:  status = MihomoApi.TunOff ? "运行中，全局接管关着" : "运行中"; title = exitName ?? "正在读取出口"; break;
-                    case ServiceState.Stopped:  status = "代理没在运行"; title = "直连"; break;
-                    case ServiceState.Starting: status = "请稍候"; title = "启动中…"; pending = true; break;
-                    case ServiceState.Stopping: status = "请稍候"; title = "停止中…"; pending = true; break;
-                    case ServiceState.Missing:  status = "先运行套件里的 install.cmd"; title = "未找到服务 " + Config.ServiceName; pending = true; break;
-                    default:                    status = "读不到服务状态"; title = "状态未知"; break;
+                    string c;
+                    KitArt.SplitRegion(exitRaw, out c);
+                    m.ExitCode = c;
                 }
             }
 
-            header.Hint = status;
-            header.Text = KitArt.SplitRegion(title, out header.Code);
-            header.Pending = pending;
-            header.Live = running && !busy;
-            header.Stops = RouteStops(header.Live);
-            header.Toggle = state == ServiceState.Missing ? Toggle.None : running || starting ? Toggle.On : Toggle.Off;
-            header.Enabled = !busy;
-            restartRow.Enabled = !busy && running;
-
-            foreach (Row p in modeRow.Parts) { p.Enabled = !busy && running; p.Selected = running && mode == p.Key; }
-            dnsRow.Toggle = dnsState == "on" ? Toggle.On : dnsState == "off" ? Toggle.Off : Toggle.None;
-            dnsRow.Hint = DnsHint(dnsState);
-            dnsRow.Enabled = !busy;
-            importRow.Enabled = !busy;
-            customRow.Enabled = !busy;
-            updatePanelRow.Enabled = !busy;
-            bool usage = sub != null && sub.HasUsage;
-            subRow.Hint = usage ? SubUsage.ShortHint(sub) : null;
-            subRow.Tone = usage ? SubUsage.HintTone(sub, DateTime.Now) : Tone.Dim;
-            subRow.Meter = usage && sub.Total > 0 ? (float)((double)sub.Used / sub.Total) : -1;
-
-            bool canPick = !busy && running && proxies != null;
-            foreach (Row r in groupRows)
+            // 底栏订阅余量简短提示
+            if (!string.IsNullOrEmpty(helperQuotaHint))
             {
-                r.Enabled = canPick;
-                ProxyGroupInfo g = proxies == null ? null : proxies.Group(r.Key);
-                r.Hint = g == null ? null : KitArt.SplitRegion(MihomoApi.Friendly(g.Now), out r.HintCode);
+                m.QuotaHint = helperQuotaHint;
+                m.QuotaTone = helperQuotaTone;
             }
-            nodesLabel.Enabled = canPick && !testing;
-            nodesLabel.Hint = testing ? "测速中…" : "全部测速";
+            else if (sub != null && sub.HasUsage)
+            {
+                m.QuotaHint = CompactQuota(sub);
+                m.QuotaTone = SubUsage.HintTone(sub, DateTime.Now);
+            }
 
-            Icon want = running ? iconOn : iconOff;
-            if (want != null && tray.Icon != want) tray.Icon = want;
+            // 新版提示（单窗内联展开，不弹外部飘窗）
+            if (kitUpdate != null && kitUpdate.Notify)
+            {
+                m.UpdateNotify = true;
+                m.UpdateLatest = kitUpdate.Latest;
+                m.UpdateCurrent = kitUpdate.Current;
+                m.UpdateBusy = kitUpdate.Busy;
+                m.UpdateExpanded = updateExpanded;
+            }
 
-            string tip = "mihomo · " + (busy || !running ? title : status);
-            if (running && !busy && !string.IsNullOrEmpty(exitName)) tip += " · " + exitName;
-            tray.Text = Truncate(tip, 63);
+            m.MoreExpanded = moreExpanded;
+            m.View = viewMode;
+            m.Testing = testing;
 
-            menu.Repaint();
+            // 钻入节点视图数据
+            if (proxies != null)
+            {
+                m.Groups = proxies.SelectableGroups();
+                if (m.Groups.Count > 0)
+                {
+                    if (string.IsNullOrEmpty(activeGroup) || !m.Groups.Contains(activeGroup))
+                        activeGroup = m.Groups[0];
+                    m.ActiveGroup = activeGroup;
+                    ProxyGroupInfo g = proxies.Group(activeGroup);
+                    if (g != null)
+                    {
+                        foreach (string n in g.All)
+                        {
+                            NodeItem item = new NodeItem();
+                            item.RawName = n;
+                            item.DisplayName = KitArt.SplitRegion(MihomoApi.Friendly(n), out item.Code);
+                            item.Selected = string.Equals(n, g.Now, StringComparison.Ordinal);
+                            ProxyGroupInfo inner = proxies.Group(n);
+                            if (inner != null)
+                            {
+                                item.IsGroup = true;
+                                item.SubNow = KitArt.SplitRegion(MihomoApi.Friendly(inner.Now), out item.SubCode);
+                                item.Delay = -1;
+                            }
+                            else
+                            {
+                                item.Delay = proxies.Delay(n);
+                            }
+                            m.Nodes.Add(item);
+                        }
+                    }
+                }
+            }
+            return m;
         }
 
-        // 线路条的站名：本机 → 分组 → … → 出口（最后一站写延迟，出口名已经是大标题了）
-        string[] RouteStops(bool live)
+        static string CompactQuota(SubscriptionStatus s)
         {
-            List<string> stops = new List<string> { "本机" };
-            if (!live) { stops.Add("不经过代理"); return stops.ToArray(); }
-            for (int i = 0; i < chain.Count - 1; i++) stops.Add(KitText.Plain(MihomoApi.Friendly(chain[i])));
-            while (stops.Count > 3) stops.RemoveAt(2); // 放不下：留第一个和最后一个分组
-            if (chain.Count > 3) stops.Add(KitText.Plain(MihomoApi.Friendly(chain[chain.Count - 2])));
-            int d = proxies != null && exitRaw != null ? proxies.Delay(exitRaw) : -1;
-            stops.Add(d > 0 ? d + " ms" : d == 0 ? "超时" : "出口");
-            return stops.ToArray();
+            if (s == null || !s.HasUsage) return null;
+            if (s.Total <= 0) return "已用 " + ShortBytes(s.Used);
+            if (s.Used >= s.Total) return "已用完";
+            return "剩 " + ShortBytes(s.Total - s.Used);
         }
 
-        static string DnsHint(string s)
+        internal static string ShortBytes(double b)
         {
-            switch (s)
-            {
-                case "on":
-                case "off":     return null; // 开关本身就说明了
-                case "custom":  return "自定义";
-                case "missing": return "缺少 dns 段";
-                default:        return "读不到配置";
-            }
+            if (b < 0) b = 0;
+            if (b >= 1e12) return (b / 1e12).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "T";
+            if (b >= 1e9) return (b / 1e9).ToString(b >= 100e9 ? "0" : "0.0", System.Globalization.CultureInfo.InvariantCulture) + "G";
+            if (b >= 1e6) return (b / 1e6).ToString("0", System.Globalization.CultureInfo.InvariantCulture) + "M";
+            return "0G";
         }
 
         static string ModeName(string m)
@@ -455,257 +724,340 @@ namespace MihomoTray
 
         static string Truncate(string s, int max)
         {
-            if (s.Length <= max) return s;
+            if (s == null || s.Length <= max) return s ?? "";
             int cut = max - 1;
-            if (char.IsHighSurrogate(s[cut - 1])) cut--; // 不把 emoji 劈成半个
+            if (char.IsHighSurrogate(s[cut - 1])) cut--;
             return s.Substring(0, cut) + "…";
         }
 
-        // ── 出口节点与分组 ──────────────────────────────────────────
-        void RefreshExit()
-        {
-            if (Interlocked.CompareExchange(ref fetching, 1, 0) != 0) return;
-            exitAt = DateTime.UtcNow;
-            bool wantSub = subMode;
-            List<string> hops = new List<string>();
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                string name = null;
-                string liveMode = null;
-                ProxySnapshot snap = null;
-                SubscriptionStatus subSnap = null;
-                bool ok = true;
-                try { name = MihomoApi.ResolveExit(out liveMode, hops); }
-                catch { ok = false; }
-                if (ok) { try { snap = MihomoApi.Snapshot(); } catch { snap = null; } }
-                if (ok && wantSub) { try { subSnap = MihomoApi.Provider(Config.SubscriptionProvider); } catch { subSnap = null; } }
-                Post(delegate
-                {
-                    Interlocked.Exchange(ref fetching, 0);
-                    if (!ok) { exitAt = DateTime.UtcNow.AddSeconds(3 - Config.ExitRefreshSec); return; } // 3 秒后重试
-                    if (state != ServiceState.Running) return;
-                    exitName = MihomoApi.Friendly(name);
-                    exitRaw = name;
-                    chain = hops;
-                    mode = liveMode;
-                    sub = subSnap;
-                    if (snap != null) ApplySnapshot(snap);
-                    UpdateUi();
-                    menu.RefreshChild();
-                });
-            });
-        }
-
-        // 分组行跟着内核里的分组走（GLOBAL 的 all 就是配置里的顺序），只列可以手选的 select 组
-        void ApplySnapshot(ProxySnapshot snap)
-        {
-            proxies = snap;
-            List<string> names = snap == null ? new List<string>() : snap.SelectableGroups();
-            string key = string.Join("\n", names.ToArray());
-            if (key == groupKey) return;
-            groupKey = key;
-            groupRows = new List<Row>();
-            foreach (string n in names)
-            {
-                string g = n;
-                Row r = Row.Cmd(null, g, null, null);
-                r.Key = g;
-                r.Submenu = delegate { return NodeRows(g); };
-                groupRows.Add(r);
-            }
-            RebuildIfIdle();
-        }
-
-        // 某个分组的节点列表：当前节点打勾，右侧是最近一次测速的延迟
-        List<Row> NodeRows(string group)
-        {
-            List<Row> list = new List<Row>();
-            ProxyGroupInfo g = proxies == null ? null : proxies.Group(group);
-            if (g == null) { list.Add(Row.Label("读不到「" + group + "」，稍后再试")); return list; }
-            Row head = Row.Label(group);
-            head.Glyph = "bolt";
-            head.Hint = testing ? "测速中…" : "测速";
-            head.Enabled = !testing;
-            head.KeepOpen = true;
-            head.Click = delegate { TestGroup(group); };
-            list.Add(head);
-            foreach (string n in g.All)
-            {
-                string node = n;
-                bool current = node == g.Now;
-                int delay = proxies.Delay(node);
-                Row r = Row.Cmd(current ? "check" : "", null, null, delegate { SelectNode(group, node); });
-                r.Text = KitArt.SplitRegion(MihomoApi.Friendly(node), out r.Code);
-                r.Selected = current;
-                ProxyGroupInfo inner = proxies.Group(node);
-                if (inner != null) r.Hint = KitArt.SplitRegion(MihomoApi.Friendly(inner.Now), out r.HintCode);
-                else { r.Value = DelayText(delay); r.Tone = DelayTone(delay); }
-                list.Add(r);
-            }
-            return list;
-        }
-
-        static string DelayText(int ms)
-        {
-            if (ms > 0) return ms + " ms";
-            if (ms == 0) return "超时";
-            return null;
-        }
-
-        static Tone DelayTone(int ms)
-        {
-            if (ms < 0) return Tone.Dim;
-            if (ms == 0) return Tone.Bad;
-            if (ms < 300) return Tone.Good;
-            if (ms < 800) return Tone.Warn;
-            return Tone.Bad;
-        }
-
-        void SelectNode(string group, string node)
-        {
-            if (state != ServiceState.Running) return;
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                string err = null;
-                try { MihomoApi.Select(group, node); }
-                catch (Exception ex) { err = ex.Message; }
-                Post(delegate
-                {
-                    if (err != null) Balloon("没有切换成功", err, ToolTipIcon.Warning);
-                    exitAt = DateTime.MinValue; // 马上刷新出口和分组
-                    Poll();
-                });
-            });
-        }
-
-        // ── 订阅：流量 / 到期 / 立即更新 / 成员页 ──────────────────────
-        List<Row> SubRows()
-        {
-            List<Row> list = new List<Row>();
-            bool running = state == ServiceState.Running;
-            string title = SubscriptionMeta.Title();
-            if (title != null) list.Add(Row.Label(title));
-            if (sub != null && sub.HasUsage)
-            {
-                list.Add(Row.Cmd("gauge", SubUsage.UsedLine(sub), SubUsage.LeftHint(sub), null));
-                string exp = SubUsage.ExpireLine(sub, DateTime.Now);
-                if (exp != null)
-                {
-                    Row er = Row.Cmd("calendar", exp, SubUsage.DaysHint(sub, DateTime.Now), null);
-                    er.Tone = SubUsage.ExpireTone(sub, DateTime.Now);
-                    list.Add(er);
-                }
-            }
-            else
-            {
-                list.Add(Row.Cmd("info", running ? "订阅没有提供流量信息" : "代理没在运行，读不到流量", null, null));
-            }
-            if (sub != null && sub.UpdatedAt > DateTime.MinValue)
-                list.Add(Row.Cmd("clock", "上次更新", sub.UpdatedAt.ToString("MM-dd HH:mm"), null));
-            int iv = SubscriptionMeta.IntervalSec();
-            if (iv > 0) list.Add(Row.Cmd("update", "自动更新", "每 " + SubUsage.IntervalText(iv), null));
-            list.Add(Row.Separator());
-            Row upd = Row.Cmd("restart", refreshingSub ? "更新中…" : "立即更新订阅", "重新拉节点和流量", RefreshSubscription);
-            upd.Enabled = running && !busy && !refreshingSub;
-            upd.KeepOpen = true;
-            list.Add(upd);
-            string web = SubscriptionMeta.WebPage();
-            if (web != null)
-            {
-                Uri wu = new Uri(web);
-                list.Add(Row.Cmd("external", "打开成员页", wu.Host, delegate { Launch(web, null, null); }));
-            }
-            return list;
-        }
-
-        // PUT /providers/proxies/nodes：内核马上重新拉订阅（节点、流量、到期都会更新）
-        void RefreshSubscription()
-        {
-            if (refreshingSub || busy || state != ServiceState.Running) return;
-            refreshingSub = true;
-            menu.RefreshChild();
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                string err = null;
-                SubscriptionStatus st = null;
-                try { MihomoApi.UpdateProvider(Config.SubscriptionProvider); }
-                catch (Exception ex) { err = ex.Message; }
-                try { st = MihomoApi.Provider(Config.SubscriptionProvider); } catch { st = null; }
-                Post(delegate
-                {
-                    refreshingSub = false;
-                    if (st != null) sub = st;
-                    if (err != null) Balloon("订阅没有更新成功", err, ToolTipIcon.Warning);
-                    else Balloon("订阅已更新", st != null && st.HasUsage ? SubUsage.UsedLine(st) : "节点已重新拉取", ToolTipIcon.Info);
-                    exitAt = DateTime.MinValue;
-                    UpdateUi();
-                    menu.RefreshChild();
-                    Poll();
-                });
-            });
-        }
-
-        void TestGroup(string group) { RunDelayTest(new List<string> { group }); }
-
-        void TestAll()
-        {
-            if (proxies == null) return;
-            RunDelayTest(proxies.SelectableGroups());
-        }
-
-        // 测速：调内核 /group/{name}/delay（并发测组里所有节点），测完刷新延迟
-        void RunDelayTest(List<string> groups)
-        {
-            if (testing || state != ServiceState.Running || groups.Count == 0) return;
-            testing = true;
-            UpdateUi();
-            menu.RefreshChild();
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                foreach (string g in groups)
-                {
-                    try { MihomoApi.TestGroupDelay(g); }
-                    catch { }
-                }
-                Post(delegate
-                {
-                    testing = false;
-                    exitAt = DateTime.MinValue;
-                    UpdateUi();
-                    Poll();
-                });
-            });
-        }
-
-        // ── 托盘交互 ──────────────────────────────────────────
+        // ── 托盘鼠标交互 ─────────────────────────────────────────
         void OnTrayMouseUp(object sender, MouseEventArgs e)
         {
             if (e.Button != MouseButtons.Right) return;
-            dnsState = DnsOverride.ReadState(); // 读的是本地小文件，很快
-            bool hadSub = subMode;
+            dnsState = DnsOverride.ReadState();
             subMode = SubscriptionMeta.HasSubscription();
-            if (subMode && !hadSub) exitAt = DateTime.MinValue; // 刚导入订阅：马上读一次流量
-            Poll(); // 打开前同步一次，所见即所得
-            RebuildRows();
+            viewMode = CockpitView.Main;
+            moreExpanded = false;
+            updateExpanded = false;
+
+            // 每次弹出同步 data\settings.json 里的 V5 配色与明暗
+            TrayTheme theme = TrayTheme.LoadCurrent();
+            ServiceState s = ServiceOps.Query();
+            if (s != state) state = s;
             UpdateUi();
-            menu.ShowAt(Cursor.Position);
-            if (state == ServiceState.Running && (DateTime.UtcNow - exitAt).TotalSeconds > 3) RefreshExit();
+            menu.ShowAt(Cursor.Position, theme);
+            RefreshState(true);
         }
 
         void OnTrayDoubleClick(object sender, MouseEventArgs e)
         {
             if (e.Button != MouseButtons.Left) return;
-            if (File.Exists(Config.HelperCli)) OpenHome(); else OpenPanel();
+            OpenHomeOrPanel();
         }
 
-        // ── 菜单动作 ──────────────────────────────────────────
-        void DoStart()   { RunService("启动中…", ServiceOps.Start, false); }
-        void DoStop()    { RunService("停止中…", ServiceOps.Stop, false); }
-        void ToggleService()
+        // ── 导航与视图切换（全部在单窗原地完成） ──────────────────
+        void ToggleMore()
         {
+            moreExpanded = !moreExpanded;
+            UpdateUi();
+        }
+
+        void ToggleUpdateExpanded()
+        {
+            updateExpanded = !updateExpanded;
+            UpdateUi();
+        }
+
+        void OpenNodesView()
+        {
+            viewMode = CockpitView.Nodes;
+            moreExpanded = false;
+            UpdateUi();
+            if (proxies == null) RefreshState(false);
+        }
+
+        void BackToMainView()
+        {
+            viewMode = CockpitView.Main;
+            UpdateUi();
+        }
+
+        void PickGroup(string group)
+        {
+            if (string.IsNullOrEmpty(group) || group == activeGroup) return;
+            activeGroup = group;
+            menu.ResetNodeScroll();
+            UpdateUi();
+        }
+
+        // ── 主开关 / 模式 / 独立 TUN / 独立系统代理 ──────────────
+        void ToggleProxy()
+        {
+            if (busy) return;
+            bool wantOn = !(kernelRunning && proxyOn);
+            if (helperOnline)
+            {
+                busy = true;
+                busyText = wantOn ? "正在开启代理…" : "正在关闭代理…";
+                UpdateUi();
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    KitSwitchState next = null;
+                    string err = null;
+                    try
+                    {
+                        Dictionary<string, object> payload = new Dictionary<string, object>();
+                        payload["on"] = wantOn;
+                        next = KitHelper.PostSwitch(payload);
+                    }
+                    catch (Exception ex) { err = ex.Message; }
+                    Post(delegate
+                    {
+                        busy = false;
+                        busyText = null;
+                        if (next != null) ApplySwitchState(next);
+                        else if (err != null) Balloon("代理切换未完成", err, ToolTipIcon.Warning);
+                        exitAt = DateTime.MinValue;
+                        UpdateUi();
+                        RefreshState(false);
+                    });
+                });
+                return;
+            }
             if (state == ServiceState.Running || state == ServiceState.Starting) DoStop();
             else DoStart();
         }
+
+        void ToggleTun()
+        {
+            if (busy || tunBusy) return;
+            bool want = !(kernelRunning && tunOn);
+            tunBusy = true;
+            UpdateUi();
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                KitSwitchState next = null;
+                string err = null;
+                bool usedHelper = false;
+                if (helperOnline)
+                {
+                    try
+                    {
+                        Dictionary<string, object> payload = new Dictionary<string, object>();
+                        payload["tun"] = want;
+                        next = KitHelper.PostSwitch(payload);
+                        usedHelper = next != null;
+                    }
+                    catch (Exception ex) { err = ex.Message; }
+                }
+                if (!usedHelper && err == null)
+                {
+                    try
+                    {
+                        if (want && ServiceOps.Query() != ServiceState.Running)
+                        {
+                            string startErr = ServiceOps.Start();
+                            if (startErr != null) throw new InvalidOperationException(startErr);
+                        }
+                        MihomoApi.PatchConfigs("{\"tun\":{\"enable\":" + (want ? "true" : "false") + "}}");
+                        WinSysProxy.FlushDns();
+                    }
+                    catch (Exception ex) { err = ex.Message; }
+                }
+
+                Post(delegate
+                {
+                    tunBusy = false;
+                    if (next != null) ApplySwitchState(next);
+                    else if (err != null) Balloon("TUN 切换未完成", err, ToolTipIcon.Warning);
+                    else
+                    {
+                        tunOn = want;
+                        if (want) kernelRunning = true;
+                        proxyOn = kernelRunning && mode != "direct" && (tunOn || sysProxyOn);
+                    }
+                    exitAt = DateTime.MinValue;
+                    UpdateUi();
+                    RefreshState(false);
+                });
+            });
+        }
+
+        void ToggleSystemProxy()
+        {
+            if (busy || sysBusy) return;
+            bool want = !sysProxyOn;
+            sysBusy = true;
+            UpdateUi();
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                KitSwitchState next = null;
+                string err = null;
+                bool usedHelper = false;
+                if (helperOnline)
+                {
+                    try
+                    {
+                        Dictionary<string, object> payload = new Dictionary<string, object>();
+                        payload["system_proxy"] = want;
+                        next = KitHelper.PostSwitch(payload);
+                        usedHelper = next != null;
+                    }
+                    catch (Exception ex) { err = ex.Message; }
+                }
+                if (!usedHelper && err == null)
+                {
+                    try
+                    {
+                        if (want && ServiceOps.Query() != ServiceState.Running)
+                        {
+                            string startErr = ServiceOps.Start();
+                            if (startErr != null) throw new InvalidOperationException(startErr);
+                        }
+                        int port = MihomoApi.ReadMixedPort();
+                        WinSysProxy.Set(want ? ("127.0.0.1:" + port) : "");
+                    }
+                    catch (Exception ex) { err = ex.Message; }
+                }
+
+                Post(delegate
+                {
+                    sysBusy = false;
+                    if (next != null) ApplySwitchState(next);
+                    else if (err != null) Balloon("系统代理切换未完成", err, ToolTipIcon.Warning);
+                    else
+                    {
+                        sysProxyOn = want;
+                        if (want) kernelRunning = true;
+                        proxyOn = kernelRunning && mode != "direct" && (tunOn || sysProxyOn);
+                    }
+                    exitAt = DateTime.MinValue;
+                    UpdateUi();
+                    RefreshState(false);
+                });
+            });
+        }
+
+        void SetMode(string m)
+        {
+            if (busy || modeBusy || !(kernelRunning || state == ServiceState.Running) || m == mode) return;
+            if (m != "rule" && m != "global" && m != "direct") return;
+            modeBusy = true;
+            UpdateUi();
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                KitSwitchState next = null;
+                string err = null;
+                bool usedHelper = false;
+                if (helperOnline)
+                {
+                    try
+                    {
+                        Dictionary<string, object> payload = new Dictionary<string, object>();
+                        payload["mode"] = m;
+                        next = KitHelper.PostSwitch(payload);
+                        usedHelper = next != null;
+                    }
+                    catch (Exception ex) { err = ex.Message; }
+                }
+                if (!usedHelper && err == null)
+                {
+                    try
+                    {
+                        if (File.Exists(Config.ProxyModeScript))
+                        {
+                            ProcessStartInfo psi = new ProcessStartInfo("powershell.exe",
+                                "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File " + ProcessArgs.Quote(Config.ProxyModeScript) +
+                                " -Mode " + m + " -NoPause");
+                            psi.UseShellExecute = false;
+                            psi.CreateNoWindow = true;
+                            psi.WorkingDirectory = Config.RootDir;
+                            using (Process p = Process.Start(psi))
+                            {
+                                if (!p.WaitForExit(20000)) { try { p.Kill(); } catch { } err = "切换超时"; }
+                                else if (p.ExitCode != 0) err = "内核没有接受切换，详见 logs\\scripts 里的 proxy-mode 记录";
+                            }
+                        }
+                        else
+                        {
+                            MihomoApi.PatchConfigs("{\"mode\":\"" + m + "\"}");
+                        }
+                    }
+                    catch (Exception ex) { err = ex.Message; }
+                }
+
+                Post(delegate
+                {
+                    modeBusy = false;
+                    if (next != null) ApplySwitchState(next);
+                    else if (err == null) mode = m;
+                    else Balloon("模式没有切换", err, ToolTipIcon.Warning);
+                    exitAt = DateTime.MinValue;
+                    UpdateUi();
+                    RefreshState(false);
+                });
+            });
+        }
+
+        void SelectNode(string group, string node)
+        {
+            if (!(kernelRunning || state == ServiceState.Running)) return;
+            // 乐观回切主视图，手感干脆
+            if (proxies != null)
+            {
+                ProxyGroupInfo g = proxies.Group(group);
+                if (g != null) g.Now = node;
+            }
+            viewMode = CockpitView.Main;
+            UpdateUi();
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string err = null;
+                try
+                {
+                    if (helperOnline) KitHelper.SelectGroup(group, node);
+                    else MihomoApi.Select(group, node);
+                }
+                catch (Exception ex) { err = ex.Message; }
+                Post(delegate
+                {
+                    if (err != null) Balloon("没有切换成功", err, ToolTipIcon.Warning);
+                    exitAt = DateTime.MinValue;
+                    RefreshState(false);
+                });
+            });
+        }
+
+        void TestGroup(string group)
+        {
+            if (testing || !(kernelRunning || state == ServiceState.Running) || string.IsNullOrEmpty(group)) return;
+            testing = true;
+            UpdateUi();
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    if (helperOnline) KitHelper.TestGroup(group);
+                    else MihomoApi.TestGroupDelay(group);
+                }
+                catch { }
+                Post(delegate
+                {
+                    testing = false;
+                    exitAt = DateTime.MinValue;
+                    UpdateUi();
+                    RefreshState(false);
+                });
+            });
+        }
+
+        // ── 服务启停与次级工具 ───────────────────────────────────
+        void DoStart()   { RunService("启动中…", ServiceOps.Start, false); }
+        void DoStop()    { RunService("停止中…", ServiceOps.Stop, false); }
         void DoRestart() { RunService("重启中…", ServiceOps.Restart, true); }
 
         void RunService(string text, Func<string> op, bool isRestart)
@@ -737,75 +1089,87 @@ namespace MihomoTray
                         stable = state;
                     }
                     if (err != null) Balloon("操作未完成", err, ToolTipIcon.Warning);
-                    if (state != ServiceState.Running) { exitName = null; ApplySnapshot(null); }
+                    if (state != ServiceState.Running) { kernelRunning = false; exitName = null; proxies = null; }
                     exitAt = DateTime.MinValue;
                     UpdateUi();
-                    RebuildIfIdle();
-                    Poll();
+                    RefreshState(false);
                 });
             });
         }
 
-        // 代理模式热切换：后台隐藏运行 proxy-mode.ps1（调 API 立即生效并写回 config.yaml），不需要管理员
-        void SetMode(string m)
-        {
-            if (busy || state != ServiceState.Running || m == mode) return;
-            if (m != "rule" && m != "global" && m != "direct") return;
-            if (!File.Exists(Config.ProxyModeScript))
-            {
-                Balloon("找不到脚本", Config.ProxyModeScript, ToolTipIcon.Warning);
-                return;
-            }
-            busy = true;
-            busyText = "切换模式…";
-            UpdateUi();
-
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                string err = null;
-                try
-                {
-                    ProcessStartInfo psi = new ProcessStartInfo("powershell.exe",
-                        "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File " + ProcessArgs.Quote(Config.ProxyModeScript) +
-                        " -Mode " + m + " -NoPause");
-                    psi.UseShellExecute = false;
-                    psi.CreateNoWindow = true;
-                    psi.WorkingDirectory = Config.RootDir;
-                    using (Process p = Process.Start(psi))
-                    {
-                        if (!p.WaitForExit(20000)) { try { p.Kill(); } catch { } err = "切换超时"; }
-                        else if (p.ExitCode != 0) err = "内核没有接受切换，详见 logs\\scripts 里的 proxy-mode 记录";
-                    }
-                }
-                catch (Exception ex) { err = ex.Message; }
-
-                Post(delegate
-                {
-                    busy = false;
-                    busyText = null;
-                    if (err == null) { mode = m; Balloon("已切换为" + ModeName(m), "立即生效，重启后保持", ToolTipIcon.Info); }
-                    else Balloon("模式没有切换", err, ToolTipIcon.Warning);
-                    exitAt = DateTime.MinValue; // 出口可能跟着变
-                    UpdateUi();
-                    Poll();
-                });
-            });
-        }
-
-        // DNS 覆写要改配置并重启内核（需要管理员）：开一个窗口运行 dns-override.ps1，过程和结果都在窗口里
         void ToggleDns()
         {
             if (busy) return;
+            if (helperOnline && (dnsState == "on" || dnsState == "off"))
+            {
+                bool want = dnsState != "on";
+                busy = true;
+                busyText = want ? "开启 DNS 覆写…" : "关闭 DNS 覆写…";
+                UpdateUi();
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    KitSwitchState next = null;
+                    string err = null;
+                    try
+                    {
+                        Dictionary<string, object> payload = new Dictionary<string, object>();
+                        payload["dns_guard"] = want;
+                        next = KitHelper.PostSwitch(payload);
+                    }
+                    catch (Exception ex) { err = ex.Message; }
+                    Post(delegate
+                    {
+                        busy = false;
+                        busyText = null;
+                        if (next != null) ApplySwitchState(next);
+                        else if (err != null) Balloon("DNS 覆写未切换", err, ToolTipIcon.Warning);
+                        exitAt = DateTime.MinValue;
+                        UpdateUi();
+                        RefreshState(false);
+                    });
+                });
+                return;
+            }
             string target = dnsState == "on" ? "off" : dnsState == "off" ? "on" : "toggle";
             RunScriptWindow(Config.DnsOverrideScript, "-State " + target);
         }
 
-        // 导入：窗口里先弹粘贴框（自动带上剪贴板里的链接），过程和结果都在窗口里
-        void OpenImport() { RunScriptWindow(Config.ImportScript, null); }
+        void OpenHomeOrPanel()
+        {
+            if (File.Exists(Config.HelperCli)) OpenHome();
+            else OpenPanel();
+        }
 
+        void OpenHome()
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(Config.HelperCli, "open");
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.WorkingDirectory = Config.RootDir;
+                using (Process.Start(psi)) { }
+            }
+            catch (Exception ex) { Balloon("打不开渡光面板", ex.Message, ToolTipIcon.Warning); }
+        }
+
+        void OpenPanel()
+        {
+            string url = null;
+            if (helperOnline) { try { url = KitHelper.GetPanelUrl(); } catch { url = null; } }
+            if (string.IsNullOrEmpty(url)) { try { url = PanelLink.ReadUrl(); } catch { } }
+            string safeUrl;
+            if (!PanelLink.TryGetSafeHttpUrl(url, out safeUrl))
+            {
+                Balloon("找不到有效的面板地址", "请检查桌面「" + Config.PanelShortcutName + "」或 config\\config.yaml", ToolTipIcon.Warning);
+                return;
+            }
+            Launch(safeUrl, null, null);
+        }
+
+        void OpenImport() { RunScriptWindow(Config.ImportScript, null); }
         void UpdatePanel() { RunScriptWindow(Config.UpdatePanelScript, null); }
 
-        // 自建节点：只要窗口，不要黑色控制台（脚本自己就是一个 WinForms 窗口，保存后热加载，不需要管理员）
         void OpenCustomNodes()
         {
             if (busy) return;
@@ -822,7 +1186,7 @@ namespace MihomoTray
                 psi.CreateNoWindow = true;
                 psi.WorkingDirectory = Config.RootDir;
                 using (Process.Start(psi)) { }
-                exitAt = DateTime.UtcNow.AddSeconds(5 - Config.ExitRefreshSec); // 窗口里保存后，几秒内刷新节点列表
+                exitAt = DateTime.UtcNow.AddSeconds(5 - Config.ExitRefreshSec);
             }
             catch (Exception ex) { Balloon("打不开自建节点窗口", ex.Message, ToolTipIcon.Warning); }
         }
@@ -840,19 +1204,6 @@ namespace MihomoTray
                 Config.RootDir);
         }
 
-        void OpenPanel()
-        {
-            string url = null;
-            try { url = PanelLink.ReadUrl(); } catch { }
-            string safeUrl;
-            if (!PanelLink.TryGetSafeHttpUrl(url, out safeUrl))
-            {
-                Balloon("找不到有效的面板地址", "请检查桌面「" + Config.PanelShortcutName + "」或 config\\config.yaml", ToolTipIcon.Warning);
-                return;
-            }
-            Launch(safeUrl, null, null);
-        }
-
         void OpenReport()
         {
             if (!File.Exists(Config.StatusScript))
@@ -860,7 +1211,6 @@ namespace MihomoTray
                 Balloon("找不到状态脚本", Config.StatusScript, ToolTipIcon.Warning);
                 return;
             }
-            // 新控制台窗口展示报告；-NoExit 保留窗口供阅读（脚本自身的暂停由 -NoPause 关闭）
             Launch("powershell.exe",
                 "-NoProfile -ExecutionPolicy Bypass -NoExit -File " + ProcessArgs.Quote(Config.StatusScript) + " -NoPause",
                 Config.RootDir);
@@ -882,10 +1232,7 @@ namespace MihomoTray
             }
         }
 
-        void ExitApp()
-        {
-            ExitThread(); // → ExitThreadCore → Cleanup；只退托盘，不碰内核
-        }
+        void ExitApp() { ExitThread(); }
 
         // ── 杂项 ──────────────────────────────────────────
         void Balloon(string title, string text, ToolTipIcon icon)
@@ -909,15 +1256,12 @@ namespace MihomoTray
             Icon oldOn = iconOn, oldOff = iconOff;
             iconOn = IconLoader.Load(Config.IconOn, size);
             iconOff = IconLoader.Load(Config.IconOff, size);
-            tray.Icon = state == ServiceState.Running ? iconOn : iconOff;
+            tray.Icon = (kernelRunning && proxyOn) ? iconOn : iconOff;
             if (oldOn != null) oldOn.Dispose();
             if (oldOff != null) oldOff.Dispose();
         }
 
-        void OnDisplayChanged(object sender, EventArgs e)
-        {
-            Post(LoadIcons); // 缩放改变后按新尺寸重载托盘图标
-        }
+        void OnDisplayChanged(object sender, EventArgs e) { Post(LoadIcons); }
 
         protected override void ExitThreadCore()
         {
@@ -934,7 +1278,7 @@ namespace MihomoTray
                 timer.Stop();
                 SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
                 menu.CloseMenu();
-                tray.Visible = false; // 先隐藏，避免退出后图标残留
+                tray.Visible = false;
                 tray.Dispose();
             }
             catch { }
@@ -1011,7 +1355,6 @@ namespace MihomoTray
 
         static TimeSpan Wait { get { return TimeSpan.FromSeconds(Config.ServiceTimeoutSec); } }
 
-        // 返回 null = 成功（或已交给 UAC 提权进程），否则为错误说明
         public static string Start()
         {
             try
@@ -1043,7 +1386,7 @@ namespace MihomoTray
                 {
                     sc.Refresh();
                     if (sc.Status == ServiceControllerStatus.Stopped) return null;
-                    if (sc.Status != ServiceControllerStatus.StopPending) sc.Stop(); // 只停内核，不改启动类型
+                    if (sc.Status != ServiceControllerStatus.StopPending) sc.Stop();
                     sc.WaitForStatus(ServiceControllerStatus.Stopped, Wait);
                     return null;
                 }
@@ -1082,11 +1425,10 @@ namespace MihomoTray
             }
         }
 
-        // start 语义：恢复 Automatic。已是 Automatic 就不碰（不需要 DC 权限）
         static void EnsureAutoStart()
         {
             int start = ReadStartType();
-            if (start == 2 || start < 0) return; // 2 = SERVICE_AUTO_START；读不到则不动
+            if (start == 2 || start < 0) return;
             if (!Native.SetServiceAutoStart(N))
                 throw new UnauthorizedAccessException("无权修改服务启动类型");
         }
@@ -1138,7 +1480,6 @@ namespace MihomoTray
             }
         }
 
-        // 回退：弹 UAC，用固定枚举 + UTF-16LE Base64 -EncodedCommand 执行；被拒/取消不抛出
         static string Elevated(ServiceAction action)
         {
             try
@@ -1170,6 +1511,74 @@ namespace MihomoTray
             {
                 return "提权失败：" + ex.Message;
             }
+        }
+    }
+
+    // ═══════════════════════════ Windows 系统代理回退 ═══════════════════════════
+    static class WinSysProxy
+    {
+        const string InetKey = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+        const string ProxyBypass = "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;<local>";
+
+        public static string ReadServer()
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(InetKey))
+                {
+                    if (k == null) return "";
+                    object en = k.GetValue("ProxyEnable");
+                    if (!(en is int) || (int)en == 0) return "";
+                    object srv = k.GetValue("ProxyServer");
+                    return srv == null ? "" : srv.ToString().Trim();
+                }
+            }
+            catch { return ""; }
+        }
+
+        public static bool IsOurs(int mixedPort)
+        {
+            string cur = ReadServer();
+            if (string.IsNullOrEmpty(cur)) return false;
+            string addr = "127.0.0.1:" + mixedPort;
+            return string.Equals(cur, addr, StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(cur, "http://" + addr, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static void Set(string addr)
+        {
+            using (RegistryKey k = Registry.CurrentUser.OpenSubKey(InetKey, true))
+            {
+                if (k == null) throw new InvalidOperationException("打不开系统代理注册表项");
+                if (!string.IsNullOrEmpty(addr))
+                {
+                    k.SetValue("ProxyServer", addr, RegistryValueKind.String);
+                    k.SetValue("ProxyOverride", ProxyBypass, RegistryValueKind.String);
+                    k.SetValue("ProxyEnable", 1, RegistryValueKind.DWord);
+                }
+                else
+                {
+                    k.SetValue("ProxyEnable", 0, RegistryValueKind.DWord);
+                }
+            }
+            try
+            {
+                Native.InternetSetOptionW(IntPtr.Zero, 39 /* INTERNET_OPTION_SETTINGS_CHANGED */, IntPtr.Zero, 0);
+                Native.InternetSetOptionW(IntPtr.Zero, 37 /* INTERNET_OPTION_REFRESH */, IntPtr.Zero, 0);
+            }
+            catch { }
+        }
+
+        public static void FlushDns()
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo("ipconfig.exe", "/flushdns");
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                using (Process p = Process.Start(psi)) { if (p != null) p.WaitForExit(3000); }
+            }
+            catch { }
         }
     }
 
@@ -1291,7 +1700,7 @@ namespace MihomoTray
             return null;
         }
 
-        static string ParseYamlScalar(string raw)
+        internal static string ParseYamlScalar(string raw)
         {
             if (string.IsNullOrEmpty(raw)) return "";
             string s = raw.TrimStart();
@@ -1423,7 +1832,6 @@ namespace MihomoTray
             return TryGetSafeHttpUrl(url, out canonical) ? canonical : null;
         }
 
-        // 每次现读，不缓存、不硬编码（URL 含密钥）；桌面快捷方式不存在时回退读 config\config.yaml
         public static string ReadUrl()
         {
             string url = null;
@@ -1439,7 +1847,6 @@ namespace MihomoTray
             Uri u;
             if (!TryGetSafeHttpUri(shortcutUrl, out u)) return cfgEp;
 
-            // 兼容 metacubexd / zashboard / yacd：…#/setup?hostname=…&port=…&secret=…
             string host = Param(shortcutUrl, "hostname"), port = Param(shortcutUrl, "port"), secret = Param(shortcutUrl, "secret");
             if (string.IsNullOrEmpty(host)) host = u.Host;
             if (string.IsNullOrEmpty(port)) port = u.Port.ToString();
@@ -1454,7 +1861,6 @@ namespace MihomoTray
             }
             else if (string.Equals(shortcutBase, cfgEp.Base, StringComparison.OrdinalIgnoreCase))
             {
-                // 仅当快捷方式指向与 config.yaml 相同的控制器地址时才复用本地 secret，防止跨主机泄露
                 ep.Secret = cfgEp.Secret;
             }
             return ep;
@@ -1476,13 +1882,31 @@ namespace MihomoTray
 
     static class MihomoApi
     {
-        // 首页里把代理关了，或改成了「系统代理」：内核还在跑，但不再接管全部流量，得让人看得出来
         public static volatile bool TunOff;
 
         static string matchGroup;
         static DateTime matchAt = DateTime.MinValue;
 
-        // 解析当前“默认出口”：MATCH 规则指向的组 → 沿 now 一路展开到具体节点
+        public static int ReadMixedPort()
+        {
+            try
+            {
+                if (File.Exists(Config.ConfigFile))
+                {
+                    string text = File.ReadAllText(Config.ConfigFile, Encoding.UTF8);
+                    Match m = Regex.Match(text, @"(?m)^mixed-port\s*:\s*([^\r\n]*)$");
+                    if (m.Success)
+                    {
+                        int p;
+                        if (int.TryParse(PanelLink.ParseYamlScalar(m.Groups[1].Value), out p) && p >= 1 && p <= 65535)
+                            return p;
+                    }
+                }
+            }
+            catch { }
+            return 7897;
+        }
+
         public static string ResolveExit(out string mode, List<string> hops)
         {
             ApiEndpoint ep = PanelLink.ReadApi();
@@ -1507,6 +1931,11 @@ namespace MihomoTray
                 hops.Add(name);
             }
             return name;
+        }
+
+        public static void PatchConfigs(string json)
+        {
+            Send(PanelLink.ReadApi(), "PATCH", "/configs", json, 12000);
         }
 
         public static string Friendly(string name)
@@ -1537,7 +1966,6 @@ namespace MihomoTray
             return found;
         }
 
-        // 切换分组里的节点：PUT /proxies/{group} {"name": node}
         public static void Select(string group, string node)
         {
             ApiEndpoint ep = PanelLink.ReadApi();
@@ -1547,7 +1975,6 @@ namespace MihomoTray
             Send(ep, "PUT", "/proxies/" + Uri.EscapeDataString(group), js.Serialize(body), 5000);
         }
 
-        // 并发测一个组里所有节点的延迟（内核会把结果记进各节点的 history）
         public static void TestGroupDelay(string group)
         {
             ApiEndpoint ep = PanelLink.ReadApi();
@@ -1565,13 +1992,17 @@ namespace MihomoTray
             return SubscriptionStatus.Parse(Get(PanelLink.ReadApi(), "/providers/proxies/" + Uri.EscapeDataString(name)));
         }
 
-        // 订阅服务器慢时拉取要一会儿，给足 30 秒
         public static void UpdateProvider(string name)
         {
             Send(PanelLink.ReadApi(), "PUT", "/providers/proxies/" + Uri.EscapeDataString(name), null, 30000);
         }
 
         internal static void Send(ApiEndpoint ep, string method, string path, string json, int timeoutMs)
+        {
+            SendAndRead(ep, method, path, json, timeoutMs);
+        }
+
+        internal static Dictionary<string, object> SendAndRead(ApiEndpoint ep, string method, string path, string json, int timeoutMs)
         {
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(ep.Base + path);
             req.Method = method;
@@ -1589,7 +2020,15 @@ namespace MihomoTray
             }
             try
             {
-                using (WebResponse resp = req.GetResponse()) { }
+                using (WebResponse resp = req.GetResponse())
+                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                {
+                    string body = sr.ReadToEnd();
+                    if (string.IsNullOrEmpty(body) || body.Trim().Length == 0) return null;
+                    JavaScriptSerializer js = new JavaScriptSerializer();
+                    js.MaxJsonLength = int.MaxValue;
+                    return js.DeserializeObject(body) as Dictionary<string, object>;
+                }
             }
             catch (WebException ex)
             {
@@ -1598,16 +2037,44 @@ namespace MihomoTray
                 string msg = "";
                 try { using (StreamReader sr = new StreamReader(r.GetResponseStream(), Encoding.UTF8)) msg = sr.ReadToEnd(); } catch { }
                 r.Close();
-                throw new InvalidOperationException("内核返回 " + (int)r.StatusCode + (msg.Length > 0 ? "：" + msg.Trim() : ""));
+                string clean = ExtractErrorMessage(msg);
+                throw new InvalidOperationException(clean.Length > 0 ? clean : "接口返回 " + (int)r.StatusCode);
             }
+        }
+
+        static string ExtractErrorMessage(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            try
+            {
+                Dictionary<string, object> d = new JavaScriptSerializer().DeserializeObject(raw) as Dictionary<string, object>;
+                if (d != null)
+                {
+                    object eo;
+                    if (d.TryGetValue("error", out eo) && eo is Dictionary<string, object>)
+                    {
+                        string m = Str((Dictionary<string, object>)eo, "message");
+                        if (m.Length > 0) return m;
+                    }
+                    string m2 = Str(d, "message");
+                    if (m2.Length > 0) return m2;
+                }
+            }
+            catch { }
+            return raw.Trim();
         }
 
         internal static Dictionary<string, object> Get(ApiEndpoint ep, string path)
         {
+            return GetWithTimeout(ep, path, 2500);
+        }
+
+        internal static Dictionary<string, object> GetWithTimeout(ApiEndpoint ep, string path, int timeoutMs)
+        {
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(ep.Base + path);
-            req.Proxy = null; // 本机 API 绝不走系统代理
-            req.Timeout = 2500;
-            req.ReadWriteTimeout = 2500;
+            req.Proxy = null;
+            req.Timeout = timeoutMs;
+            req.ReadWriteTimeout = timeoutMs;
             req.KeepAlive = false;
             if (!string.IsNullOrEmpty(ep.Secret)) req.Headers[HttpRequestHeader.Authorization] = "Bearer " + ep.Secret;
             using (WebResponse resp = req.GetResponse())
@@ -1624,6 +2091,31 @@ namespace MihomoTray
             object v;
             return d != null && d.TryGetValue(key, out v) && v != null ? v.ToString() : "";
         }
+
+        internal static bool Bool(Dictionary<string, object> d, string key)
+        {
+            object v;
+            if (d == null || !d.TryGetValue(key, out v) || v == null) return false;
+            if (v is bool) return (bool)v;
+            bool b;
+            return bool.TryParse(v.ToString(), out b) && b;
+        }
+
+        internal static int Int(Dictionary<string, object> d, string key, int def)
+        {
+            object v;
+            if (d == null || !d.TryGetValue(key, out v) || v == null) return def;
+            try { return Convert.ToInt32(v, System.Globalization.CultureInfo.InvariantCulture); }
+            catch { return def; }
+        }
+
+        internal static double Double(Dictionary<string, object> d, string key, double def)
+        {
+            object v;
+            if (d == null || !d.TryGetValue(key, out v) || v == null) return def;
+            try { return Convert.ToDouble(v, System.Globalization.CultureInfo.InvariantCulture); }
+            catch { return def; }
+        }
     }
 
     // ═══════════════════════════ 本机助手（bin\kit.exe）的接口 ═══════════════════════════
@@ -1638,10 +2130,44 @@ namespace MihomoTray
             KitUpdate u = new KitUpdate();
             u.Current = MihomoApi.Str(d, "current");
             u.Latest = MihomoApi.Str(d, "latest");
-            u.Notify = MihomoApi.Str(d, "notify") == "True" && u.Latest.Length > 0;
+            u.Notify = MihomoApi.Bool(d, "notify") && u.Latest.Length > 0;
             string state = MihomoApi.Str(d, "state");
             u.Busy = state == "downloading" || state == "applying";
             return u;
+        }
+    }
+
+    sealed class KitSwitchState
+    {
+        public bool Running, On, Tun, SystemProxy, CanSystem;
+        public string Way, Mode, DnsGuard, OtherProxy;
+        public string ExitGroup, ExitChoice, ExitNode, ExitRegion;
+        public int ExitDelay = -1;
+
+        public static KitSwitchState Parse(Dictionary<string, object> d)
+        {
+            if (d == null) return null;
+            KitSwitchState s = new KitSwitchState();
+            s.Running = MihomoApi.Bool(d, "running");
+            s.On = MihomoApi.Bool(d, "on");
+            s.Tun = MihomoApi.Bool(d, "tun");
+            s.SystemProxy = MihomoApi.Bool(d, "system_proxy");
+            s.CanSystem = MihomoApi.Bool(d, "can_system_proxy");
+            s.Way = MihomoApi.Str(d, "way");
+            s.Mode = MihomoApi.Str(d, "mode").ToLowerInvariant();
+            s.DnsGuard = MihomoApi.Str(d, "dns_guard");
+            s.OtherProxy = MihomoApi.Str(d, "other_proxy");
+            object eo;
+            Dictionary<string, object> ex = d.TryGetValue("exit", out eo) ? eo as Dictionary<string, object> : null;
+            if (ex != null)
+            {
+                s.ExitGroup = MihomoApi.Str(ex, "group");
+                s.ExitChoice = MihomoApi.Str(ex, "choice");
+                s.ExitNode = MihomoApi.Str(ex, "node");
+                s.ExitRegion = MihomoApi.Str(ex, "region");
+                s.ExitDelay = MihomoApi.Int(ex, "delay", -1);
+            }
+            return s;
         }
     }
 
@@ -1649,17 +2175,74 @@ namespace MihomoTray
     {
         static ApiEndpoint Endpoint()
         {
+            if (!File.Exists(Config.HelperEndpointFile) || !File.Exists(Config.HelperTokenFile))
+                throw new InvalidOperationException("助手没在运行");
             JavaScriptSerializer js = new JavaScriptSerializer();
-            Dictionary<string, object> d = js.DeserializeObject(File.ReadAllText(Config.HelperEndpointFile)) as Dictionary<string, object>;
+            Dictionary<string, object> d = js.DeserializeObject(File.ReadAllText(Config.HelperEndpointFile, Encoding.UTF8)) as Dictionary<string, object>;
             int port;
-            if (!int.TryParse(MihomoApi.Str(d, "port"), out port) || port < 1 || port > 65535) throw new InvalidOperationException("助手没在运行");
+            if (!int.TryParse(MihomoApi.Str(d, "port"), out port) || port < 1 || port > 65535)
+                throw new InvalidOperationException("助手没在运行");
             ApiEndpoint ep = new ApiEndpoint();
             ep.Base = "http://127.0.0.1:" + port;
-            ep.Secret = File.ReadAllText(Config.HelperTokenFile).Trim();
+            ep.Secret = File.ReadAllText(Config.HelperTokenFile, Encoding.UTF8).Trim();
             return ep;
         }
 
-        public static KitUpdate GetUpdate() { return KitUpdate.Parse(MihomoApi.Get(Endpoint(), "/api/update")); }
+        public static KitUpdate GetUpdate() { return KitUpdate.Parse(MihomoApi.GetWithTimeout(Endpoint(), "/api/update", 1500)); }
+
+        public static KitSwitchState GetSwitch() { return KitSwitchState.Parse(MihomoApi.GetWithTimeout(Endpoint(), "/api/switch", 1400)); }
+
+        public static KitSwitchState PostSwitch(Dictionary<string, object> payload)
+        {
+            string json = new JavaScriptSerializer().Serialize(payload);
+            return KitSwitchState.Parse(MihomoApi.SendAndRead(Endpoint(), "POST", "/api/switch", json, 22000));
+        }
+
+        public static ProxySnapshot GetGroups()
+        {
+            return ProxySnapshot.ParseHelperGroups(MihomoApi.GetWithTimeout(Endpoint(), "/api/groups", 1800));
+        }
+
+        public static void SelectGroup(string group, string name)
+        {
+            Dictionary<string, object> d = new Dictionary<string, object>();
+            d["group"] = group;
+            d["name"] = name;
+            MihomoApi.Send(Endpoint(), "POST", "/api/groups/select", new JavaScriptSerializer().Serialize(d), 8000);
+        }
+
+        public static void TestGroup(string group)
+        {
+            Dictionary<string, object> d = new Dictionary<string, object>();
+            d["group"] = group;
+            MihomoApi.Send(Endpoint(), "POST", "/api/test", new JavaScriptSerializer().Serialize(d), 25000);
+        }
+
+        public static string GetPanelUrl()
+        {
+            Dictionary<string, object> d = MihomoApi.GetWithTimeout(Endpoint(), "/api/panel", 1200);
+            return MihomoApi.Str(d, "url");
+        }
+
+        public static string GetQuotaHint(out Tone tone)
+        {
+            tone = Tone.Dim;
+            Dictionary<string, object> d = MihomoApi.GetWithTimeout(Endpoint(), "/api/quota", 1200);
+            object so;
+            object[] subs = (d != null && d.TryGetValue("subscriptions", out so)) ? so as object[] : null;
+            if (subs == null || subs.Length == 0) return null;
+            Dictionary<string, object> first = subs[0] as Dictionary<string, object>;
+            if (first == null) return null;
+            string level = MihomoApi.Str(first, "level");
+            if (level == "unknown") return null;
+            if (level == "low") tone = Tone.Warn;
+            else if (level == "empty" || level == "expired") tone = Tone.Bad;
+            double total = MihomoApi.Double(first, "total", 0);
+            double left = MihomoApi.Double(first, "left", 0);
+            double used = MihomoApi.Double(first, "used", 0);
+            if (total > 0) return left <= 0 ? "已用完" : "剩 " + TrayApp.ShortBytes(left);
+            return used > 0 ? "已用 " + TrayApp.ShortBytes(used) : null;
+        }
 
         public static void Post(string path, string json) { MihomoApi.Send(Endpoint(), "POST", path, json, 10000); }
 
@@ -1669,9 +2252,28 @@ namespace MihomoTray
             d["version"] = version;
             return new JavaScriptSerializer().Serialize(d);
         }
+
+        // 每次弹出前读取 data\settings.json 中的 palette / theme（失败回退默认 mist-atlas + auto）
+        public static void ReadAppearance(out string palette, out string theme)
+        {
+            palette = Config.DefaultPalette;
+            theme = Config.Theme;
+            try
+            {
+                if (!File.Exists(Config.HelperSettingsFile)) return;
+                string raw = File.ReadAllText(Config.HelperSettingsFile, Encoding.UTF8);
+                Dictionary<string, object> d = new JavaScriptSerializer().DeserializeObject(raw) as Dictionary<string, object>;
+                if (d == null) return;
+                string p = MihomoApi.Str(d, "palette").Trim();
+                string t = MihomoApi.Str(d, "theme").Trim();
+                if (p.Length > 0) palette = p;
+                if (t.Length > 0) theme = t;
+            }
+            catch { }
+        }
     }
 
-    // ═══════════════════════════ 分组与节点快照（GET /proxies） ═══════════════════════════
+    // ═══════════════════════════ 分组与节点快照（GET /proxies & /api/groups） ═══════════════════════════
     sealed class ProxyGroupInfo
     {
         public string Name;
@@ -1717,13 +2319,49 @@ namespace MihomoTray
             return s;
         }
 
+        // 解析助手 GET /api/groups 返回的统一结构
+        public static ProxySnapshot ParseHelperGroups(Dictionary<string, object> root)
+        {
+            ProxySnapshot s = new ProxySnapshot();
+            object go;
+            object[] list = (root != null && root.TryGetValue("groups", out go)) ? go as object[] : null;
+            if (list == null) return null;
+            foreach (object item in list)
+            {
+                Dictionary<string, object> gd = item as Dictionary<string, object>;
+                if (gd == null) continue;
+                string name = Str(gd, "name");
+                if (name.Length == 0) continue;
+                ProxyGroupInfo g = new ProxyGroupInfo();
+                g.Name = name;
+                g.Type = string.Equals(Str(gd, "type"), "select", StringComparison.OrdinalIgnoreCase) ? "Selector" : "URLTest";
+                g.Now = Str(gd, "now");
+                object mo;
+                object[] members = gd.TryGetValue("members", out mo) ? mo as object[] : null;
+                if (members != null)
+                {
+                    foreach (object mObj in members)
+                    {
+                        Dictionary<string, object> md = mObj as Dictionary<string, object>;
+                        if (md == null) continue;
+                        string mn = Str(md, "name");
+                        if (mn.Length == 0) continue;
+                        g.All.Add(mn);
+                        s.delays[mn] = MihomoApi.Int(md, "delay", -1);
+                    }
+                }
+                s.groups[name] = g;
+                s.order.Add(name);
+            }
+            return s;
+        }
+
         public ProxyGroupInfo Group(string name)
         {
             ProxyGroupInfo g;
             return name != null && groups.TryGetValue(name, out g) ? g : null;
         }
 
-        // 托盘里列出的分组：可以手选的 select 组，按配置顺序，不含 GLOBAL
         public List<string> SelectableGroups()
         {
             List<string> list = new List<string>();
@@ -1735,7 +2373,6 @@ namespace MihomoTray
             return list;
         }
 
-        // 最近一次测速：>0 毫秒，0 = 超时 / 失败，-1 = 还没测过
         public int Delay(string name)
         {
             int d;
@@ -1761,13 +2398,11 @@ namespace MihomoTray
     }
 
     // ═══════════════════════════ 订阅：流量 / 到期 / 成员页 ═══════════════════════════
-    // 流量和到期是内核每次更新订阅时从响应头 subscription-userinfo 读的（GET /providers/proxies/nodes 的 subscriptionInfo）。
-    // 成员页地址、订阅名称、更新间隔由导入脚本存在 config\private\subscription-meta.json（common.ps1 的 Save-SubscriptionMeta）。
     sealed class SubscriptionStatus
     {
         public bool HasUsage;
-        public long Upload, Download, Total, Expire; // Expire：Unix 秒，0 = 不过期
-        public DateTime UpdatedAt = DateTime.MinValue; // 本地时间
+        public long Upload, Download, Total, Expire;
+        public DateTime UpdatedAt = DateTime.MinValue;
 
         public long Used { get { return Upload + Download; } }
 
@@ -1792,7 +2427,6 @@ namespace MihomoTray
             return s;
         }
 
-        // 字段名大小写都认（内核输出 Upload / Download / Total / Expire）
         static object Field(Dictionary<string, object> d, string key)
         {
             object v;
@@ -1815,7 +2449,6 @@ namespace MihomoTray
     {
         static readonly System.Globalization.CultureInfo Inv = System.Globalization.CultureInfo.InvariantCulture;
 
-        // 和面板一致：1 GB = 10^9 字节
         public static string Bytes(double b)
         {
             if (b < 0) b = 0;
@@ -1839,7 +2472,6 @@ namespace MihomoTray
             return "剩 " + Bytes(s.Total - s.Used);
         }
 
-        // 主菜单「订阅」右侧：有总量显示剩余，否则显示已用
         public static string ShortHint(SubscriptionStatus s)
         {
             string left = LeftHint(s);
@@ -1884,7 +2516,6 @@ namespace MihomoTray
             return Tone.Dim;
         }
 
-        // 主菜单提示的颜色：用完或过期红，剩不到 10% 或 3 天内到期黄
         public static Tone HintTone(SubscriptionStatus s, DateTime now)
         {
             if (s.Total > 0 && s.Used >= s.Total) return Tone.Bad;
@@ -1904,7 +2535,6 @@ namespace MihomoTray
 
     static class SubscriptionMeta
     {
-        // subscription.txt 里有一行 http(s) 链接 = 订阅模式（和 common.ps1 的 Test-SubscriptionMode 同口径，只看有没有）
         public static bool HasSubscription()
         {
             try
@@ -1938,11 +2568,7 @@ namespace MihomoTray
             return d != null && d.TryGetValue(key, out v) && v != null ? v.ToString() : "";
         }
 
-        // 成员页：只认 https、通过 PanelLink 的安全检查
-        public static string WebPage()
-        {
-            return SafeWebPage(Str(Read(), "web_page_url"));
-        }
+        public static string WebPage() { return SafeWebPage(Str(Read(), "web_page_url")); }
 
         public static string SafeWebPage(string url)
         {
@@ -1967,8 +2593,6 @@ namespace MihomoTray
     }
 
     // ═══════════════════════════ DNS 覆写状态 ═══════════════════════════
-    // 与 scripts\common.ps1 的 Get-DnsOverrideInfoFromText 同一判断：dns: 段去掉注释和空行后
-    // 与 config\dns\on.yaml / off.yaml 比较，再看 tun.strict-route 是否配套（on = true，off = false）。
     static class DnsOverride
     {
         public static string ReadState()
@@ -1995,14 +2619,9 @@ namespace MihomoTray
             return "custom";
         }
 
-        static string[] Lines(string t)
-        {
-            return (t ?? "").Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
-        }
-
+        static string[] Lines(string t) { return (t ?? "").Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'); }
         static bool Indented(string l) { return l.Length > 0 && (l[0] == ' ' || l[0] == '\t'); }
 
-        // 顶层 dns: 段：到下一个顶格的行为止
         static string Block(string text)
         {
             string[] lines = Lines(text);
@@ -2021,7 +2640,6 @@ namespace MihomoTray
             return sb.ToString();
         }
 
-        // 去掉注释（引号里的 # 不算）、行尾空白和空行
         static string Signature(string block)
         {
             StringBuilder sb = new StringBuilder();
@@ -2048,7 +2666,6 @@ namespace MihomoTray
             return l;
         }
 
-        // tun 段里的 strict-route；没写按内核默认 false
         static bool StrictRoute(string text)
         {
             bool inTun = false;
@@ -2064,7 +2681,7 @@ namespace MihomoTray
         }
     }
 
-    // ═══════════════════════════ 外观 ═══════════════════════════
+    // ═══════════════════════════ 外观（kit-art 保留区） ═══════════════════════════
     // >>> kit-art >>>
     // 「线路图」外观的公用部分：配色、图标、线路条、地区小标。
     // 托盘（tray\MihomoTray.cs）和脚本窗口（scripts\kit-ui.ps1）各带一份，两份必须一字不差（tests\Run-Tests.ps1 会比对）。
@@ -2354,94 +2971,654 @@ namespace MihomoTray
     }
     // <<< kit-art <<<
 
-    enum RowKind { Header, Item, Separator, Label, Segments, Tiles }
-    enum Tone { Dim, Good, Warn, Bad }
-    enum Toggle { None, Off, On }
-
-    sealed class Row
+    // ═══════════════════════════ V5「渡光 · Ferrylight」8 套无绿配色系统 ═══════════════════════════
+    sealed class TrayTheme
     {
-        public RowKind Kind;
-        public string Glyph;     // KitArt.Path 里的图标名；空 = 不画
-        public string Text;
-        public string Code;      // 文字前的地区小标（HK / US…）
-        public string Hint;      // 右侧弱化说明
-        public string HintCode;  // 说明前的地区小标
-        public string Value;     // 最右侧的数值（延迟），颜色跟 Tone
-        public Tone Tone;        // Value 的颜色；没有 Value 时是 Hint 的颜色
-        public bool Enabled = true;
-        public bool Selected;    // 分段里选中的那一段；节点列表里当前的节点
-        public bool KeepOpen;    // 点了不收菜单（开关、分段、测速：结果就在菜单里看）
-        public Toggle Toggle;    // 右侧画开关
-        public float Meter = -1; // 0..1：文字下面画一条用量
-        public Action Click;
-        public Func<List<Row>> Submenu; // 有子菜单时点击（或悬停）展开，右侧画 ›
-        public string Key;       // 调用方自用（分组行 = 分组名）
-        public List<Row> Parts;  // Segments / Tiles 里并排的几格
-        // 仅 Header：小字状态、线路条、是否接通、是否正在处理
-        public string[] Stops;
-        public bool Live, Pending;
+        public string Id;
+        public string DisplayName;
+        public bool IsDark;
 
-        public static Row Cmd(string glyph, string text, string hint, Action click)
+        public Color Bg, On, OnV, Primary, OnPrimary, Pc, OnPc;
+        public Color Sc0, Sc1, Sc2, Sc3, Sc4;
+        public Color S1, S2, S3, S4, FoldA, FoldB, FoldC;
+        public Color Rim, Line;
+        public Color Good, Warn, Bad, BadContainer;
+        public Color XUs, XJp, XSg, XTw, XHk, XAuto, XDirect, XReject;
+
+        static Color Hex(int rgb)
         {
-            Row r = new Row();
-            r.Kind = RowKind.Item; r.Glyph = glyph; r.Text = text; r.Hint = hint; r.Click = click;
-            return r;
+            return Color.FromArgb(255, (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
         }
 
-        public static Row Separator() { Row r = new Row(); r.Kind = RowKind.Separator; return r; }
-        public static Row Header() { Row r = new Row(); r.Kind = RowKind.Header; r.Text = ""; r.KeepOpen = true; return r; }
-        public static Row Label(string text) { Row r = new Row(); r.Kind = RowKind.Label; r.Text = text; return r; }
-        public static Row Group(RowKind kind, params Row[] parts)
+        public static string NormalizeId(string raw)
         {
-            Row r = new Row();
-            r.Kind = kind; r.Parts = new List<Row>(parts);
-            return r;
+            string s = (raw ?? "").Trim().ToLowerInvariant();
+            if (s == "celadon-bamboo") return "wisteria-sakura";
+            if (s == "tundra-sand") return "amber-sand";
+            switch (s)
+            {
+                case "mist-atlas":
+                case "terracotta-pine":
+                case "wisteria-sakura":
+                case "sunset-lotus":
+                case "ginkgo-osmanthus":
+                case "amber-sand":
+                case "mother-of-pearl":
+                case "transit-classic":
+                    return s;
+                default:
+                    return Config.DefaultPalette;
+            }
+        }
+
+        public static TrayTheme LoadCurrent()
+        {
+            string pal, thm;
+            KitHelper.ReadAppearance(out pal, out thm);
+            bool dark = ResolveDark(thm);
+            return Create(pal, dark);
+        }
+
+        static bool ResolveDark(string theme)
+        {
+            string m = (theme ?? "").Trim().ToLowerInvariant();
+            if (m == "light") return false;
+            if (m == "dark") return true;
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
+                {
+                    object v = k == null ? null : k.GetValue("SystemUsesLightTheme");
+                    if (v is int) return (int)v == 0;
+                }
+            }
+            catch { }
+            return true; // 任务栏默认深色
+        }
+
+        public static TrayTheme Create(string paletteId, bool dark)
+        {
+            string id = NormalizeId(paletteId);
+            TrayTheme t = new TrayTheme();
+            t.Id = id;
+            t.IsDark = dark;
+            if (dark)
+            {
+                t.Warn = Hex(0xFFD089);
+                t.Bad = Hex(0xFFB4AB);
+                t.BadContainer = Hex(0x7D1015);
+            }
+            else
+            {
+                t.Warn = Hex(0x74400A);
+                t.Bad = Hex(0x991929);
+                t.BadContainer = Hex(0xFFDAD6);
+            }
+
+            switch (id)
+            {
+                case "terracotta-pine":
+                    t.DisplayName = "赤陶松烟";
+                    if (!dark)
+                    {
+                        SetCore(t, 0xFFF8F5, 0x221A16, 0x53433D, 0x8C402A, 0xFFFFFF, 0xFFDBCF, 0x6B2F1C);
+                        SetSurfaces(t, 0xFFFFFF, 0xF9F2EF, 0xF3ECE9, 0xE9E2DF, 0xDED7D4, 0xC9A59B, 0xCAC3BF);
+                        SetStage(t, 0xF0C4AE, 0xF3DCC8, 0xFFE8C4, 0xFFF8F5, 0xE09F80, 0xE6BA71, 0xECB08C);
+                        SetExits(t, 0xB14A6C, 0xC16925, 0x9A5188, 0xB17450, 0x7A63A6, 0xB64F2C, 0x896647, 0x85787D);
+                    }
+                    else
+                    {
+                        SetCore(t, 0x1C130F, 0xF0E0D9, 0xD8C2BA, 0xFFB59D, 0x1C130F, 0x6F3522, 0xFFDBCF);
+                        SetSurfaces(t, 0x160F0C, 0x221914, 0x281E1A, 0x312823, 0x3C322D, 0x845D50, 0x4F443F);
+                        SetStage(t, 0x6B3A2A, 0x46291F, 0x463121, 0x1C130F, 0x97543C, 0x896033, 0x9C6040);
+                        SetExits(t, 0xEF9CB3, 0xF1B26C, 0xE69FDB, 0xD69C84, 0xBCA6E9, 0xE68468, 0xDAC0A2, 0xCCADB7);
+                    }
+                    break;
+
+                case "wisteria-sakura":
+                    t.DisplayName = "紫藤樱雾";
+                    if (!dark)
+                    {
+                        SetCore(t, 0xFFF8FC, 0x261823, 0x53334C, 0x823E68, 0xFFFFFF, 0xFBD9EE, 0x602047);
+                        SetSurfaces(t, 0xFFFFFF, 0xF9F2F6, 0xF3EBF0, 0xE9E2E6, 0xDED6DB, 0xC4A4B8, 0xCBC2C8);
+                        SetStage(t, 0xF7C6DE, 0xF5DFEE, 0xE7D6F6, 0xFFF8FC, 0xE996B7, 0xB69BD9, 0xE8AACB);
+                        SetExits(t, 0xB04A6F, 0xBF692A, 0x99518B, 0xB07354, 0x7A62A8, 0xB54F30, 0x89654B, 0x857780);
+                    }
+                    else
+                    {
+                        SetCore(t, 0x1D1220, 0xF9E6F4, 0xE9C8DD, 0xF5B8DF, 0x1D1220, 0x68264E, 0xFFDEEF);
+                        SetSurfaces(t, 0x170E19, 0x231826, 0x291E2C, 0x332735, 0x3E3240, 0x7F5E76, 0x524553);
+                        SetStage(t, 0x612847, 0x48203F, 0x39254B, 0x1D1220, 0x973960, 0x674486, 0xA15B84);
+                        SetExits(t, 0xEE9CB7, 0xF0B271, 0xE5A0DF, 0xD69C89, 0xBCA6ED, 0xE6856D, 0xDAC0A6, 0xCCADBC);
+                    }
+                    break;
+
+                case "sunset-lotus":
+                    t.DisplayName = "晚照藕荷";
+                    if (!dark)
+                    {
+                        SetCore(t, 0xFFF8F4, 0x2B161D, 0x552D3E, 0x8D3944, 0xFFFFFF, 0xFFDBD7, 0x682233);
+                        SetSurfaces(t, 0xFFFFFF, 0xF9F2EE, 0xF3EBE8, 0xEAE1DE, 0xDFD6D4, 0xC9A2A7, 0xCCC2C0);
+                        SetStage(t, 0xFFC698, 0xF8DBCD, 0xE8CDE1, 0xFFF8F4, 0xF49E66, 0xCF90BC, 0xF3B384);
+                        SetExits(t, 0xB04A6C, 0xC06828, 0x9A5088, 0xB07251, 0x7B61A4, 0xB54E2E, 0x896449, 0x86767D);
+                    }
+                    else
+                    {
+                        SetCore(t, 0x21141C, 0xFFE6E1, 0xEBC5CD, 0xFFB4AB, 0x21141C, 0x722E42, 0xFFE1DE);
+                        SetSurfaces(t, 0x1A1016, 0x271A21, 0x2D2027, 0x372930, 0x42343A, 0x865D5C, 0x56464B);
+                        SetStage(t, 0x783832, 0x53243A, 0x382442, 0x21141C, 0xB44C2E, 0x804771, 0xA35A37);
+                        SetExits(t, 0xEF9CB3, 0xF1B26E, 0xE6A0DB, 0xD79C86, 0xBEA6E9, 0xE7856B, 0xDBC0A3, 0xCDADB8);
+                    }
+                    break;
+
+                case "ginkgo-osmanthus":
+                    t.DisplayName = "银杏桂月";
+                    if (!dark)
+                    {
+                        SetCore(t, 0xFFFBF3, 0x24190F, 0x4D3B24, 0x704700, 0xFFFFFF, 0xFFE5AE, 0x583300);
+                        SetSurfaces(t, 0xFFFFFF, 0xF9F5ED, 0xF3EEE6, 0xE9E4DC, 0xDED9D1, 0xBCA987, 0xCAC5BC);
+                        SetStage(t, 0xFFE09A, 0xF6E3C6, 0xFBEED9, 0xFFFBF3, 0xF1BD56, 0xECAF76, 0xF7C969);
+                        SetExits(t, 0xAD4B66, 0xBC6922, 0x975181, 0xAD734A, 0x78629D, 0xB24F28, 0x876542, 0x837676);
+                    }
+                    else
+                    {
+                        SetCore(t, 0x1F160D, 0xF9EADA, 0xEAD2B4, 0xFFCE76, 0x1F160D, 0x57370F, 0xFFE7B8);
+                        SetSurfaces(t, 0x18110A, 0x251C13, 0x2B2218, 0x352B22, 0x40362C, 0x856A3D, 0x53493E);
+                        SetStage(t, 0x684A17, 0x462D13, 0x3F231A, 0x1F160D, 0x9B6618, 0x90552F, 0xA87622);
+                        SetExits(t, 0xF09FAE, 0xF1B56A, 0xE7A2D5, 0xD89F82, 0xBFA9E3, 0xE78867, 0xDCC29E, 0xCEAFB3);
+                    }
+                    break;
+
+                case "amber-sand":
+                    t.DisplayName = "晨沙暖岩";
+                    if (!dark)
+                    {
+                        SetCore(t, 0xFFF9F2, 0x2D1D14, 0x4B352A, 0x784422, 0xFFFFFF, 0xF6DABE, 0x56280E);
+                        SetSurfaces(t, 0xFFFFFF, 0xF9F3EC, 0xF3EDE6, 0xEAE3DC, 0xE0D8D1, 0xC0A797, 0xCDC4BD);
+                        SetStage(t, 0xE9C8A5, 0xF4DFC3, 0xFCE2D7, 0xFFF9F2, 0xCB9762, 0xE7977B, 0xD69F72);
+                        SetExits(t, 0xAD4A68, 0xBC6825, 0x975183, 0xAD724D, 0x79629E, 0xB24F2B, 0x876445, 0x847578);
+                    }
+                    else
+                    {
+                        SetCore(t, 0x201713, 0xF9E8D8, 0xE3C6B5, 0xF6BF88, 0x201713, 0x613514, 0xFCE2C7);
+                        SetSurfaces(t, 0x19120F, 0x261D18, 0x2C231E, 0x362C27, 0x413631, 0x816348, 0x544942);
+                        SetStage(t, 0x543322, 0x38261B, 0x512B25, 0x201713, 0x855633, 0x974735, 0x9A6039);
+                        SetExits(t, 0xEF9EAF, 0xF1B36C, 0xE6A1D6, 0xD89E84, 0xBFA8E3, 0xE78869, 0xDBC19F, 0xCEAEB4);
+                    }
+                    break;
+
+                case "mother-of-pearl":
+                    t.DisplayName = "螺钿微霞";
+                    if (!dark)
+                    {
+                        SetCore(t, 0xFFFAF6, 0x2D1721, 0x543340, 0x843550, 0xFFFFFF, 0xFFDAE4, 0x662138);
+                        SetSurfaces(t, 0xFFFFFF, 0xF9F4F0, 0xF3EDEA, 0xEAE3E1, 0xE0D8D6, 0xC5A0AD, 0xCDC4C3);
+                        SetStage(t, 0xFFEACA, 0xF8E9DC, 0xFACFDE, 0xFFFAF6, 0xF8DCA3, 0xE785A9, 0xE7A0C4);
+                        SetExits(t, 0xAE486C, 0xBD662A, 0x984F87, 0xAE6F52, 0x7A5FA2, 0xB34D30, 0x88624A, 0x85737C);
+                    }
+                    else
+                    {
+                        SetCore(t, 0x201320, 0xFCE4EC, 0xE9C6DA, 0xFFAFC6, 0x201320, 0x682044, 0xFFDEEB);
+                        SetSurfaces(t, 0x190F19, 0x261926, 0x2C1F2B, 0x362834, 0x41323F, 0x855A6A, 0x554551);
+                        SetStage(t, 0x50334B, 0x3E1D33, 0x622337, 0x201320, 0x896553, 0x9D3255, 0x884866);
+                        SetExits(t, 0xF09CB6, 0xF2B274, 0xE7A0DC, 0xD99C8B, 0xC0A6E9, 0xE88670, 0xDDBFA6, 0xCFACBB);
+                    }
+                    break;
+
+                case "transit-classic":
+                    t.DisplayName = "炭黑线路";
+                    if (!dark)
+                    {
+                        SetCore(t, 0xFAF7F4, 0x181515, 0x403733, 0x322C2A, 0xFFFFFF, 0xFFDCC6, 0x582508);
+                        SetSurfaces(t, 0xFFFFFF, 0xF4F1EE, 0xEDEAE8, 0xE3E0DE, 0xD8D5D3, 0x9F9C9B, 0xC4C1BE);
+                        SetStage(t, 0xDED8D5, 0xEBE5DF, 0xF5E2D3, 0xFAF7F4, 0xB7AAA2, 0xF49B61, 0xC9BDB3);
+                        SetExits(t, 0xA24767, 0xB16426, 0x8D4D81, 0xA26D4D, 0x705E9C, 0xA84B2C, 0x7E6045, 0x7A7177);
+                    }
+                    else
+                    {
+                        SetCore(t, 0x181514, 0xFBF5F2, 0xE7D9D1, 0xFFAD78, 0x181514, 0x692F13, 0xFFE0CD);
+                        SetSurfaces(t, 0x131110, 0x1E1B1A, 0x252220, 0x2F2B2A, 0x3A3735, 0x825A41, 0x4E4B49);
+                        SetStage(t, 0x403635, 0x292423, 0x4A2E20, 0x181514, 0x655653, 0xA04B21, 0x675049);
+                        SetExits(t, 0xF09CAC, 0xF2B16B, 0xE7A0D2, 0xDA9C82, 0xC1A6DF, 0xE88767, 0xDDBE9D, 0xD0ACB1);
+                    }
+                    break;
+
+                default: // mist-atlas
+                    t.DisplayName = "雾紫晴图";
+                    if (!dark)
+                    {
+                        SetCore(t, 0xFDF7FF, 0x1D1B20, 0x49454E, 0x65558F, 0xFFFFFF, 0xE9DDFF, 0x4D3D75);
+                        SetSurfaces(t, 0xFFFFFF, 0xF8F2FA, 0xF2ECF4, 0xECE6EE, 0xE6E0E9, 0xB7AFCA, 0xC7C2C9);
+                        SetStage(t, 0xD6C2EF, 0xEBDCF4, 0xF8E5E8, 0xFDF7FF, 0xB79BE0, 0xF3BFD0, 0xC3A6EA);
+                        SetExits(t, 0xAF4B71, 0xC06B2A, 0x99528E, 0xAF7555, 0x7864AC, 0xB55030, 0x87674C, 0x847983);
+                    }
+                    else
+                    {
+                        SetCore(t, 0x141218, 0xE6E0E9, 0xCAC4D0, 0xCFBDFE, 0x36275D, 0x4D3D75, 0xE9DDFF);
+                        SetSurfaces(t, 0x0F0D13, 0x1D1B20, 0x211F24, 0x2B292F, 0x36343A, 0x696081, 0x46434A);
+                        SetStage(t, 0x503B65, 0x342640, 0x402B3B, 0x141218, 0x82609F, 0x7A4560, 0x8765AD);
+                        SetExits(t, 0xED9CB7, 0xEFB270, 0xE39FE0, 0xD49C89, 0xB9A6EF, 0xE4846C, 0xD8C1A6, 0xC9ADBC);
+                    }
+                    break;
+            }
+            t.Good = t.Primary; // V5 零丑绿：正向状态统一走主题主色
+            return t;
+        }
+
+        static void SetCore(TrayTheme t, int bg, int on, int onv, int primary, int onPrimary, int pc, int onPc)
+        {
+            t.Bg = Hex(bg); t.On = Hex(on); t.OnV = Hex(onv);
+            t.Primary = Hex(primary); t.OnPrimary = Hex(onPrimary);
+            t.Pc = Hex(pc); t.OnPc = Hex(onPc);
+        }
+
+        static void SetSurfaces(TrayTheme t, int sc0, int sc1, int sc2, int sc3, int sc4, int rim, int line)
+        {
+            t.Sc0 = Hex(sc0); t.Sc1 = Hex(sc1); t.Sc2 = Hex(sc2); t.Sc3 = Hex(sc3); t.Sc4 = Hex(sc4);
+            t.Rim = Hex(rim); t.Line = Hex(line);
+        }
+
+        static void SetStage(TrayTheme t, int s1, int s2, int s3, int s4, int fa, int fb, int fc)
+        {
+            t.S1 = Hex(s1); t.S2 = Hex(s2); t.S3 = Hex(s3); t.S4 = Hex(s4);
+            t.FoldA = Hex(fa); t.FoldB = Hex(fb); t.FoldC = Hex(fc);
+        }
+
+        static void SetExits(TrayTheme t, int us, int jp, int sg, int tw, int hk, int auto, int direct, int reject)
+        {
+            t.XUs = Hex(us); t.XJp = Hex(jp); t.XSg = Hex(sg); t.XTw = Hex(tw);
+            t.XHk = Hex(hk); t.XAuto = Hex(auto); t.XDirect = Hex(direct); t.XReject = Hex(reject);
+        }
+
+        public Color ExitAccent(string code)
+        {
+            switch ((code ?? "").ToUpperInvariant())
+            {
+                case "US": return XUs;
+                case "JP": return XJp;
+                case "SG": return XSg;
+                case "TW": return XTw;
+                case "HK": return XHk;
+                default:   return Primary;
+            }
+        }
+
+        public Color ToneColor(Tone tone)
+        {
+            switch (tone)
+            {
+                case Tone.Good: return Good;
+                case Tone.Warn: return Warn;
+                case Tone.Bad:  return Bad;
+                default:        return OnV;
+            }
+        }
+
+        public Color DisabledText() { return KitArt.Mix(OnV, Bg, 0.48f); }
+        public Color RaisedPlate() { return IsDark ? Sc4 : Sc0; }
+        public Color SubtleBorder() { return KitArt.Mix(Line, Bg, IsDark ? 0.72f : 0.65f); }
+    }
+
+    // ═══════════════════════════ V5 拓展矢量图标与画法（在 kit-art 块外） ═══════════════════════════
+    static class TrayArt
+    {
+        public static void Glyph(Graphics g, string name, RectangleF box, Color c)
+        {
+            string extra = ExtraPath(name);
+            if (extra.Length == 0)
+            {
+                KitArt.Glyph(g, name, box, c);
+                return;
+            }
+            DrawPath(g, extra, box, c);
+        }
+
+        static string ExtraPath(string name)
+        {
+            switch (name)
+            {
+                case "back":     return "M 12.2 5.4 L 7.6 10 L 12.2 14.6";
+                case "up":       return "M 5.8 12.2 L 10 8 L 14.2 12.2";
+                case "tun":      return "O 10 10 6.8 M 3.4 10 L 16.6 10 M 10 3.2 C 12.2 5.2 12.2 14.8 10 16.8 M 10 3.2 C 7.8 5.2 7.8 14.8 10 16.8";
+                case "sysproxy": return "M 3.6 5.2 L 16.4 5.2 C 17 5.2 17.4 5.6 17.4 6.2 L 17.4 13 C 17.4 13.6 17 14 16.4 14 L 3.6 14 C 3 14 2.6 13.6 2.6 13 L 2.6 6.2 C 2.6 5.6 3 5.2 3.6 5.2 Z M 7.2 16.8 L 12.8 16.8 M 10 14 L 10 16.8";
+                case "nodes":    return "O 5.5 6.2 2.1 O 14.5 6.2 2.1 O 10 14.5 2.1 M 7.1 7.6 L 9 12.6 M 12.9 7.6 L 11 12.6";
+                default:         return "";
+            }
+        }
+
+        static void DrawPath(Graphics g, string d, RectangleF box, Color c)
+        {
+            float side = Math.Min(box.Width, box.Height), k = side / 20f;
+            float ox = box.Left + (box.Width - side) / 2f, oy = box.Top + (box.Height - side) / 2f;
+            string[] t = d.Split(' ');
+            SmoothingMode old = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath path = new GraphicsPath())
+            using (SolidBrush dot = new SolidBrush(c))
+            using (Pen pen = new Pen(c, Math.Max(1.25f, 1.55f * k)))
+            {
+                pen.StartCap = pen.EndCap = LineCap.Round;
+                pen.LineJoin = LineJoin.Round;
+                PointF cur = PointF.Empty;
+                for (int i = 0; i < t.Length; )
+                {
+                    string op = t[i++];
+                    if (op == "Z") { path.CloseFigure(); continue; }
+                    int n = op == "C" ? 6 : op == "O" || op == "D" ? 3 : 2;
+                    float[] v = new float[n];
+                    for (int j = 0; j < n; j++) v[j] = float.Parse(t[i++], System.Globalization.CultureInfo.InvariantCulture) * k;
+                    if (op == "O" || op == "D")
+                    {
+                        RectangleF e = new RectangleF(ox + v[0] - v[2], oy + v[1] - v[2], v[2] * 2, v[2] * 2);
+                        if (op == "D") g.FillEllipse(dot, e); else g.DrawEllipse(pen, e);
+                        continue;
+                    }
+                    PointF p = new PointF(ox + v[n - 2], oy + v[n - 1]);
+                    if (op == "M") path.StartFigure();
+                    else if (op == "L") path.AddLine(cur, p);
+                    else path.AddBezier(cur, new PointF(ox + v[0], oy + v[1]), new PointF(ox + v[2], oy + v[3]), p);
+                    cur = p;
+                }
+                g.DrawPath(pen, path);
+            }
+            g.SmoothingMode = old;
+        }
+
+        public static void StrokeRound(Graphics g, RectangleF r, float radius, Color c, float width)
+        {
+            if (r.Width <= 0 || r.Height <= 0 || c.A == 0) return;
+            SmoothingMode old = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath path = KitArt.Round(RectangleF.Inflate(r, -width / 2f, -width / 2f), Math.Max(0.5f, radius - width / 2f)))
+            using (Pen p = new Pen(c, width))
+                g.DrawPath(p, path);
+            g.SmoothingMode = old;
+        }
+
+        // GDI+ 抗锯齿网格对齐文字绘制：彻底杜绝浅色底上 ClearType DIB 黑边发虚，深浅双态及渐变底均锐利清晰
+        public static void DrawText(Graphics g, string text, Font font, Rectangle rect, Color color, StringAlignment align)
+        {
+            if (string.IsNullOrEmpty(text) || rect.Width <= 0 || rect.Height <= 0) return;
+            System.Drawing.Text.TextRenderingHint oldHint = g.TextRenderingHint;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            using (SolidBrush br = new SolidBrush(color))
+            using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
+            {
+                sf.FormatFlags |= StringFormatFlags.NoWrap;
+                sf.Alignment = align;
+                sf.LineAlignment = StringAlignment.Center;
+                sf.Trimming = StringTrimming.EllipsisCharacter;
+                sf.HotkeyPrefix = System.Drawing.Text.HotkeyPrefix.None;
+                g.DrawString(text, font, br, new RectangleF(rect.X, rect.Y, rect.Width, rect.Height), sf);
+            }
+            g.TextRenderingHint = oldHint;
+        }
+
+        public static int MeasureText(string text, Font font)
+        {
+            if (string.IsNullOrEmpty(text) || font == null) return 0;
+            using (Bitmap tmp = new Bitmap(1, 1, PixelFormat.Format32bppArgb))
+            using (Graphics g = Graphics.FromImage(tmp))
+            using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
+            {
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                sf.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces;
+                sf.HotkeyPrefix = System.Drawing.Text.HotkeyPrefix.None;
+                SizeF sz = g.MeasureString(text, font, 4096, sf);
+                return (int)Math.Ceiling(sz.Width);
+            }
+        }
+
+        public static void Chip(Graphics g, string code, Rectangle r, Font font, Color fill, Color text)
+        {
+            KitArt.FillRound(g, r, r.Height * 0.28f, fill);
+            DrawText(g, code, font, r, text, StringAlignment.Center);
+        }
+
+        // 绘制 V5 渡光头部卡双弧柔光褶背景
+        public static void PaintAuroraHeader(Graphics g, Rectangle rc, float radius, TrayTheme t, bool live, float scale)
+        {
+            SmoothingMode old = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath clip = KitArt.Round(rc, radius))
+            {
+                Region prev = g.Clip;
+                g.SetClip(clip, CombineMode.Intersect);
+                try
+                {
+                    if (live)
+                    {
+                        using (LinearGradientBrush lg = new LinearGradientBrush(
+                            new PointF(rc.Left, rc.Top),
+                            new PointF(rc.Right, rc.Bottom),
+                            t.S1, t.S3))
+                        {
+                            ColorBlend cb = new ColorBlend(3);
+                            cb.Positions = new float[] { 0f, 0.52f, 1f };
+                            cb.Colors = new Color[] { t.S1, t.S2, t.S3 };
+                            lg.InterpolationColors = cb;
+                            g.FillRectangle(lg, rc);
+                        }
+
+                        // 第一道柔光褶弧（左上至中右）
+                        using (GraphicsPath fold1 = new GraphicsPath())
+                        {
+                            float w = rc.Width, h = rc.Height;
+                            fold1.AddBezier(
+                                new PointF(rc.Left - w * 0.08f, rc.Top + h * 0.92f),
+                                new PointF(rc.Left + w * 0.24f, rc.Top + h * 0.05f),
+                                new PointF(rc.Left + w * 0.60f, rc.Top + h * 0.65f),
+                                new PointF(rc.Right + w * 0.06f, rc.Top - h * 0.15f));
+                            fold1.AddLine(rc.Right + w * 0.06f, rc.Bottom + h * 0.2f, rc.Left - w * 0.08f, rc.Bottom + h * 0.2f);
+                            fold1.CloseFigure();
+                            using (SolidBrush b1 = new SolidBrush(Color.FromArgb(t.IsDark ? 48 : 66, t.FoldA)))
+                                g.FillPath(b1, fold1);
+                        }
+
+                        // 第二道柔光褶弧（右侧柔和反弧）
+                        using (GraphicsPath fold2 = new GraphicsPath())
+                        {
+                            float w = rc.Width, h = rc.Height;
+                            fold2.AddBezier(
+                                new PointF(rc.Left + w * 0.18f, rc.Bottom + h * 0.10f),
+                                new PointF(rc.Left + w * 0.52f, rc.Top + h * 0.18f),
+                                new PointF(rc.Left + w * 0.80f, rc.Top + h * 0.80f),
+                                new PointF(rc.Right + w * 0.12f, rc.Top + h * 0.14f));
+                            fold2.AddLine(rc.Right + w * 0.12f, rc.Bottom + h * 0.2f, rc.Left + w * 0.18f, rc.Bottom + h * 0.2f);
+                            fold2.CloseFigure();
+                            using (SolidBrush b2 = new SolidBrush(Color.FromArgb(t.IsDark ? 42 : 58, t.FoldB)))
+                                g.FillPath(b2, fold2);
+                        }
+
+                        // 顶部细腻液态玻璃高光边带
+                        using (LinearGradientBrush hi = new LinearGradientBrush(
+                            new PointF(rc.Left, rc.Top),
+                            new PointF(rc.Left, rc.Top + Math.Max(4f, 16f * scale)),
+                            Color.FromArgb(t.IsDark ? 36 : 120, Color.White),
+                            Color.FromArgb(0, Color.White)))
+                            g.FillRectangle(hi, rc.Left, rc.Top, rc.Width, Math.Max(4f, 16f * scale));
+                    }
+                    else
+                    {
+                        using (SolidBrush offBg = new SolidBrush(t.Sc2))
+                            g.FillRectangle(offBg, rc);
+                        // 极淡的柔光暗示，保持静谧关闭态
+                        using (GraphicsPath faint = new GraphicsPath())
+                        {
+                            float w = rc.Width, h = rc.Height;
+                            faint.AddBezier(
+                                new PointF(rc.Left, rc.Bottom),
+                                new PointF(rc.Left + w * 0.35f, rc.Top + h * 0.45f),
+                                new PointF(rc.Left + w * 0.72f, rc.Top + h * 0.85f),
+                                new PointF(rc.Right, rc.Top + h * 0.25f));
+                            faint.AddLine(rc.Right, rc.Bottom, rc.Left, rc.Bottom);
+                            faint.CloseFigure();
+                            using (SolidBrush bf = new SolidBrush(Color.FromArgb(t.IsDark ? 18 : 24, t.FoldA)))
+                                g.FillPath(bf, faint);
+                        }
+                    }
+                }
+                finally { g.Clip = prev; }
+            }
+
+            Color border = live ? Color.FromArgb(t.IsDark ? 150 : 165, t.Rim) : t.SubtleBorder();
+            StrokeRound(g, rc, radius, border, Math.Max(1f, 1f * scale));
+            g.SmoothingMode = old;
         }
     }
 
-    // ═══════════════════════════ 自绘弹出菜单 ═══════════════════════════
-    // 不用 ContextMenuStrip：.NET Framework 的 ToolStrip 在高 DPI 下各项度量的缩放规则不透明、难以精确控制。
-    // 这里所有尺寸 = 96dpi 基准值 × (目标显示器 DPI / 96)，像素级可控。
-    // 子菜单是另一个 PopupMenu（节点列表可能很长：超出屏幕高度时滚轮滚动）。
+    // ═══════════════════════════ 单窗操控舱数据模型 ═══════════════════════════
+    enum Tone { Dim, Good, Warn, Bad }
+    enum CockpitView { Main, Nodes }
+
+    sealed class NodeItem
+    {
+        public string RawName;
+        public string DisplayName;
+        public string Code;
+        public bool Selected;
+        public bool IsGroup;
+        public string SubNow;
+        public string SubCode;
+        public int Delay = -1;
+    }
+
+    sealed class CockpitModel
+    {
+        public CockpitView View = CockpitView.Main;
+        public bool Running, Live, ProxyOn, Pending;
+        public bool CanToggleProxy = true;
+        public string StatusText = "";
+        public string ExitTitle = "";
+        public string ExitCode;
+
+        public string Mode = "rule";
+        public bool ModeEnabled = true;
+
+        public bool TunOn, TunBusy;
+        public bool TunEnabled = true;
+
+        public bool SysProxyOn, SysProxyBusy;
+        public bool SysProxyEnabled = true;
+
+        public bool HasHelperCli = true;
+
+        public string QuotaHint;
+        public Tone QuotaTone = Tone.Dim;
+
+        public bool UpdateNotify, UpdateBusy, UpdateExpanded;
+        public string UpdateLatest, UpdateCurrent;
+
+        public bool MoreExpanded;
+        public string DnsState;
+        public bool DnsEnabled = true;
+        public bool RestartEnabled = true;
+        public bool ActionsEnabled = true;
+
+        public bool Testing;
+        public List<string> Groups = new List<string>();
+        public string ActiveGroup;
+        public List<NodeItem> Nodes = new List<NodeItem>();
+    }
+
+    sealed class HitZone
+    {
+        public string Id;
+        public Rectangle Rect;
+        public bool Enabled = true;
+        public bool KeepOpen = true;
+        public bool InNodeScroll; // 属于节点滚动视口
+        public Action Click;
+    }
+
+    // ═══════════════════════════ V5「渡光」单窗自绘操控舱 ═══════════════════════════
+    // 零二级飘窗！「更多」原地内联增高/收起，「切换节点」原地单窗钻入，鼠标永不离开主窗。
     sealed class PopupMenu : Form
     {
         const int WM_DPICHANGED = 0x02E0;
 
-        // 96dpi 基准尺寸
-        const float RootW = 316f, ChildMinW = 216f, ChildMaxW = 380f, Pad = 6f;
-        const float HeaderH = 108f, RowH = 32f, MeterRowH = 44f, SegH = 46f, TileH = 66f, SepH = 9f, LabelH = 30f;
-        const float Inset = 10f, GlyphW = 18f, TextX = 38f, ChevronW = 16f, Gap = 14f, ChipW = 24f, Radius = 6f;
-        const float TextPt = 9f, SmallPt = 8f, TitlePt = 13.5f, ChipPt = 6.75f;
+        // 96dpi 基准尺寸：宽 272px，主视图高 263px（严控 240–275px）
+        const float BaseW = 272f;
+        const float PadX = 9f, PadTop = 9f, PadBot = 8f, GapY = 7f;
+        const float HeaderH = 66f;
+        const float UpdateBarH = 28f, UpdateActH = 26f;
+        const float ModeH = 34f;
+        const float TileH = 50f;
+        const float PanelBtnH = 34f;
+        const float FooterH = 30f;
+        const float MoreRowH = 26f, MoreTallRowH = 28f, MoreSepH = 7f, MorePad = 4f;
 
-        const TextFormatFlags TF = TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix |
-                                   TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
+        // 钻入节点视图（96dpi）
+        const float NodesTopH = 32f, GroupPillH = 24f, NodeRowH = 32f, NodeRowGap = 2f, NodesMaxViewportH = 238f;
 
-        // 中文为主，直接用 YaHei UI（其西文字形即 Segoe UI），避免字体链接造成的基线跳动
+        const float TitlePt = 10.5f, TextPt = 8.75f, TileTitlePt = 8.5f, SmallPt = 7.75f, ChipPt = 6.75f;
+
         static readonly string TextFontName = FontProbe.First("Microsoft YaHei UI", "Segoe UI") ?? "Segoe UI";
 
-        readonly PopupMenu parent;
-        PopupMenu child;
-        int childOf = -1, childPart = -1;   // 当前子菜单属于哪一行、哪一格
-        Func<List<Row>> childSource;
-        readonly System.Windows.Forms.Timer hoverTimer = new System.Windows.Forms.Timer();
+        // 回调动作
+        public Action OnToggleProxy, OnToggleTun, OnToggleSysProxy, OnOpenHome, OnOpenPanel;
+        public Action OnToggleMore, OnOpenNodes, OnBackToMain, OnToggleDns, OnRestart;
+        public Action OnOpenImport, OnOpenCustomNodes, OnUpdatePanel, OnOpenReport, OnExitApp;
+        public Action OnToggleUpdate, OnUpdateApply, OnUpdateSnooze, OnUpdateSkip, OnMenuClosed;
+        public Action<string> OnSetMode, OnPickGroup, OnTestGroup;
+        public Action<string, string> OnSelectNode;
 
-        List<Row> rows = new List<Row>();
-        Rectangle[] rects = new Rectangle[0];
-        Palette pal = Palette.Dark();
+        CockpitModel model = new CockpitModel();
+        TrayTheme theme = TrayTheme.Create(Config.DefaultPalette, true);
         float scale = 1f;
         int dpiNow = 96;
-        Font textFont, boldFont, smallFont, smallBold, titleFont, chipFont;
-        int hot = -1, hotPart = -1;
-        int scrollY, contentH;
+        Font titleFont, textFont, boldFont, tileBoldFont, smallFont, smallBold, chipFont;
+
+        // 布局缓存（96dpi -> 当前 DPI）
+        readonly List<HitZone> zones = new List<HitZone>();
+        Rectangle headerRc, headerExitRc, headerSwitchRc;
+        Rectangle updateBarRc, updateBoxRc;
+        Rectangle modeTrackRc;
+        Rectangle[] modeSegRcs = new Rectangle[3];
+        Rectangle tunTileRc, sysTileRc;
+        Rectangle homeBtnRc, panelBtnRc;
+        Rectangle footerSepRc, footerNodesRc, footerMoreRc;
+        Rectangle moreBoxRc;
+        readonly List<MoreItemLayout> moreItems = new List<MoreItemLayout>();
+
+        // 节点钻入视图布局
+        Rectangle nodesBackRc, nodesTitleRc, nodesTestRc, nodesSepRc, nodesViewportRc;
+        readonly List<GroupPillLayout> groupPills = new List<GroupPillLayout>();
+        readonly List<NodeRowLayout> nodeRows = new List<NodeRowLayout>();
+        int nodeScrollY, nodeContentH;
+        int totalH;
+
+        int hotIndex = -1;
         Point anchor;
+        bool anchorBottomUp = true; // 贴底任务栏时底部锚定，展开向上生长不越界
+        int lockedBottomY;
+        int lockedTopY;
         bool pressed, dwmRounded;
         DateTime hiddenAt = DateTime.MinValue;
 
-        public PopupMenu() : this(null) { }
-
-        PopupMenu(PopupMenu parentMenu)
+        sealed class MoreItemLayout
         {
-            parent = parentMenu;
+            public string Id, Glyph, Text, Hint;
+            public Rectangle Rect;
+            public bool IsSeparator, Enabled = true, IsDanger;
+            public int ToggleState; // 0=none, 1=off, 2=on
+        }
+
+        sealed class GroupPillLayout
+        {
+            public string Name;
+            public Rectangle Rect;
+            public bool Active;
+        }
+
+        sealed class NodeRowLayout
+        {
+            public NodeItem Item;
+            public Rectangle Rect; // 相对视口内容的坐标（绘制时减 nodeScrollY）
+        }
+
+        public PopupMenu()
+        {
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
@@ -2451,13 +3628,6 @@ namespace MihomoTray
             Text = "mihomo";
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            hoverTimer.Interval = 280;
-            hoverTimer.Tick += delegate
-            {
-                hoverTimer.Stop();
-                Row r = Target(hot, hotPart);
-                if (Visible && r != null && r.Submenu != null && !IsChildOpen(hot, hotPart)) OpenChild(hot, hotPart);
-            };
             Relayout(96);
         }
 
@@ -2466,164 +3636,112 @@ namespace MihomoTray
             get
             {
                 CreateParams cp = base.CreateParams;
-                cp.ExStyle |= 0x00000080 /* WS_EX_TOOLWINDOW：不进 Alt+Tab */ | 0x00000008 /* WS_EX_TOPMOST */;
+                cp.ExStyle |= 0x00000080 /* WS_EX_TOOLWINDOW */ | 0x00000008 /* WS_EX_TOPMOST */;
                 cp.ClassStyle |= 0x00020000; /* CS_DROPSHADOW */
                 return cp;
             }
         }
 
-        public bool HasOpenChild { get { return child != null && child.Visible; } }
-
-        // 菜单开着时换内容：按原来的锚点重新摆放（启停之后分组行会出现 / 消失）
-        public void SetRows(List<Row> list)
+        public void UpdateModel(CockpitModel m)
         {
-            rows = list;
-            hot = hotPart = -1;
-            if (Visible) { CloseChild(); Bounds = Place(); Invalidate(); }
-            else Relayout(dpiNow);
+            model = m ?? new CockpitModel();
+            if (Visible)
+            {
+                Size sz = Relayout(dpiNow);
+                Bounds = PlaceAdaptive(sz, false);
+                Invalidate();
+            }
+            else
+            {
+                Relayout(dpiNow);
+            }
         }
 
-        public void Repaint()
-        {
-            if (!Actionable(hot, hotPart)) hot = hotPart = -1;
-            if (Visible) Invalidate();
-        }
+        public void ResetNodeScroll() { nodeScrollY = 0; }
 
-        // 子菜单开着时按最新数据重建（例如测速结束、切换节点后）
-        public void RefreshChild()
-        {
-            if (child == null || !child.Visible || childSource == null) return;
-            child.rows = childSource();
-            child.Relayout(child.dpiNow);
-            child.ScrollTo(child.scrollY);
-            child.Invalidate();
-        }
-
-        // ── 弹出 / 收起 ──────────────────────────────
-        public void ShowAt(Point at)
+        public void ShowAt(Point at, TrayTheme nextTheme)
         {
             if (Visible) { CloseMenu(); return; }
-            if ((DateTime.UtcNow - hiddenAt).TotalMilliseconds < 250) return; // 菜单开着时再点图标 = 关闭，不立即重开
+            if ((DateTime.UtcNow - hiddenAt).TotalMilliseconds < 240) return;
 
-            pal = Palette.ForWindows(Config.Theme, "SystemUsesLightTheme");
+            theme = nextTheme ?? TrayTheme.LoadCurrent();
             dpiNow = Dpi.At(at);
             anchor = at;
-            ShowBounds(Place());
-        }
-
-        // 方向自适应：优先在光标右上方展开，越界则翻转，并夹在工作区（避开任务栏）内
-        Rectangle Place()
-        {
-            Size size = Relayout(dpiNow);
-            Rectangle wa = Screen.FromPoint(anchor).WorkingArea;
-            size = FitHeight(size, wa);
-            int x = anchor.X;
-            if (x + size.Width > wa.Right) x = anchor.X - size.Width;
-            x = Math.Max(wa.Left, Math.Min(x, wa.Right - size.Width));
-            int y = anchor.Y - size.Height;
-            if (y < wa.Top) y = anchor.Y;
-            y = Math.Max(wa.Top, Math.Min(y, wa.Bottom - size.Height));
-            return new Rectangle(x, y, size.Width, size.Height);
-        }
-
-        // 子菜单：贴着父菜单那一行的右边（放不下就左边），顶部和那一行对齐
-        void ShowBeside(Rectangle rowScreen, Rectangle menuScreen, Palette p, int dpi)
-        {
-            pal = p;
-            dpiNow = dpi;
-            Size size = Relayout(dpi);
-            Rectangle wa = Screen.FromPoint(rowScreen.Location).WorkingArea;
-            size = FitHeight(size, wa);
-            int x = menuScreen.Right + S(3);
-            if (x + size.Width > wa.Right) x = menuScreen.Left - size.Width - S(3);
-            x = Math.Max(wa.Left, Math.Min(x, wa.Right - size.Width));
-            int y = rowScreen.Top - S(Pad);
-            y = Math.Max(wa.Top, Math.Min(y, wa.Bottom - size.Height));
-            ShowBounds(new Rectangle(x, y, size.Width, size.Height));
-        }
-
-        Size FitHeight(Size size, Rectangle wa)
-        {
-            scrollY = 0;
-            int maxH = wa.Height - S(16);
-            if (size.Height > maxH) size.Height = maxH;
-            return size;
-        }
-
-        void ShowBounds(Rectangle b)
-        {
-            hot = hotPart = -1;
+            nodeScrollY = 0;
+            hotIndex = -1;
             pressed = false;
-            Bounds = b;
+
+            Size sz = Relayout(dpiNow);
+            Bounds = PlaceAdaptive(sz, true);
             ApplyDwm();
             Show();
             Activate();
-            Native.SetForegroundWindow(Handle); // 拿到前台，才能在点击别处时收到 Deactivate
+            Native.SetForegroundWindow(Handle);
+        }
+
+        // 自适应定位：初弹决定向上还是向下生长；原地展开/钻入保持任务栏侧锚点不跳动、绝不越出工作区
+        Rectangle PlaceAdaptive(Size size, bool initial)
+        {
+            Rectangle wa = Screen.FromPoint(anchor).WorkingArea;
+            int maxH = wa.Height - S(16);
+            int h = Math.Min(size.Height, maxH);
+            int w = size.Width;
+
+            int x = anchor.X;
+            if (x + w > wa.Right) x = anchor.X - w;
+            x = Math.Max(wa.Left, Math.Min(x, wa.Right - w));
+
+            int y;
+            if (initial)
+            {
+                // 光标位于屏幕下半区（任务栏在底部）：向上展开并锁定底边
+                anchorBottomUp = anchor.Y >= wa.Top + wa.Height / 2;
+                if (anchorBottomUp)
+                {
+                    int bottom = Math.Min(wa.Bottom - S(6), anchor.Y);
+                    lockedBottomY = bottom;
+                    y = bottom - h;
+                }
+                else
+                {
+                    int top = Math.Max(wa.Top + S(6), anchor.Y);
+                    lockedTopY = top;
+                    y = top;
+                }
+            }
+            else
+            {
+                y = anchorBottomUp ? (lockedBottomY - h) : lockedTopY;
+            }
+            y = Math.Max(wa.Top + S(4), Math.Min(y, wa.Bottom - h - S(4)));
+            return new Rectangle(x, y, w, h);
         }
 
         public void CloseMenu()
         {
-            CloseChild();
-            hoverTimer.Stop();
             if (!Visible) return;
             Hide();
             hiddenAt = DateTime.UtcNow;
-            hot = hotPart = -1;
+            hotIndex = -1;
             pressed = false;
-        }
-
-        bool IsChildOpen(int i, int part) { return childOf >= 0 && childOf == i && childPart == part; }
-
-        void OpenChild(int i, int part)
-        {
-            Row owner = Target(i, part);
-            if (owner == null || owner.Submenu == null || !Actionable(i, part)) return;
-            CloseChild();
-            if (child == null) child = new PopupMenu(this);
-            childSource = owner.Submenu;
-            childOf = i;
-            childPart = part;
-            child.rows = owner.Submenu();
-            Rectangle r = part >= 0 ? PartRect(i, part) : rects[i];
-            r.Offset(0, -scrollY);
-            child.ShowBeside(RectangleToScreen(r), Bounds, pal, dpiNow);
-            Invalidate();
-        }
-
-        void CloseChild()
-        {
-            if (child != null && child.Visible) child.CloseMenu();
-            childOf = childPart = -1;
-            childSource = null;
+            if (OnMenuClosed != null) OnMenuClosed();
         }
 
         protected override void OnDeactivate(EventArgs e)
         {
             base.OnDeactivate(e);
-            if (child != null && child.Visible) return; // 焦点进了自己的子菜单
             CloseMenu();
-            if (parent != null)
-            {
-                // 子菜单失焦：焦点回到父菜单就只关自己，点到别处就一起关
-                PopupMenu p = parent;
-                p.BeginInvoke((Action)delegate
-                {
-                    Form active = Form.ActiveForm;
-                    bool inChain = active == p || (p.child != null && p.child.Visible && active == p.child);
-                    if (!inChain) p.CloseMenu(); else p.Invalidate();
-                });
-            }
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; CloseMenu(); return; } // Alt+F4 只收起
+            if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; CloseMenu(); return; }
             base.OnFormClosing(e);
         }
 
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == WM_DPICHANGED) { m.Result = IntPtr.Zero; return; } // 尺寸由 ShowAt 按目标屏 DPI 自算
+            if (m.Msg == WM_DPICHANGED) { m.Result = IntPtr.Zero; return; }
             base.WndProc(ref m);
         }
 
@@ -2631,22 +3749,90 @@ namespace MihomoTray
         {
             try
             {
-                int pref = 2; // DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND（Win11）
+                int pref = 2; // DWMWCP_ROUND
                 dwmRounded = Native.DwmSetWindowAttribute(Handle, 33, ref pref, 4) == 0;
-                int border = pal.Border.R | (pal.Border.G << 8) | (pal.Border.B << 16); // DWMWA_BORDER_COLOR
+                Color bc = theme.SubtleBorder();
+                int border = bc.R | (bc.G << 8) | (bc.B << 16);
                 Native.DwmSetWindowAttribute(Handle, 34, ref border, 4);
             }
             catch { dwmRounded = false; }
         }
 
-        // ── 布局 ──────────────────────────────
+        // ── 离线 GDI+ 真实渲染导出（--render-preview 共用完全同一套布局与绘制逻辑） ──
+        public Bitmap RenderPreviewBitmap(CockpitModel previewModel, TrayTheme previewTheme, int dpi, bool withFrame)
+        {
+            model = previewModel;
+            theme = previewTheme;
+            nodeScrollY = 0;
+            hotIndex = -1;
+            Size sz = Relayout(dpi);
+            int w = sz.Width, h = sz.Height;
+
+            // 先在不透明 32bppRgb 位图上执行与 OnPaint 完全一致的 GDI+ + TextRenderer 绘制，杜绝透明底 ClearType Alpha 失真
+            Bitmap content = new Bitmap(w, h, PixelFormat.Format32bppRgb);
+            using (Graphics g = Graphics.FromImage(content))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                PaintSurface(g, w, h, true);
+            }
+
+            if (!withFrame) return content;
+
+            int pad = Math.Max(8, S(12));
+            float corner = S(12);
+            Bitmap framed = new Bitmap(w + pad * 2, h + pad * 2, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(framed))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.Clear(Color.Transparent);
+
+                // 柔和拟真阴影
+                for (int layer = 4; layer >= 1; layer--)
+                {
+                    int spread = layer * Math.Max(1, S(2));
+                    int alpha = theme.IsDark ? (26 - layer * 4) : (16 - layer * 3);
+                    RectangleF sr = new RectangleF(pad - spread * 0.45f, pad + S(3) - spread * 0.25f, w + spread * 0.9f, h + spread * 0.9f);
+                    using (GraphicsPath sp = KitArt.Round(sr, corner + spread * 0.4f))
+                    using (SolidBrush sb = new SolidBrush(Color.FromArgb(Math.Max(4, alpha), 18, 12, 26)))
+                        g.FillPath(sb, sp);
+                }
+
+                Rectangle dest = new Rectangle(pad, pad, w, h);
+                using (GraphicsPath clip = KitArt.Round(dest, corner))
+                {
+                    g.SetClip(clip);
+                    g.DrawImage(content, dest);
+                    g.ResetClip();
+                }
+                TrayArt.StrokeRound(g, dest, corner, Color.FromArgb(theme.IsDark ? 190 : 210, theme.Rim), Math.Max(1f, 1f * scale));
+            }
+            content.Dispose();
+            return framed;
+        }
+
+        // ── 布局计算（单点真相：绘制与点击命中 100% 同坐标） ───────
         int S(float v) { return (int)Math.Round(v * scale); }
 
         Font MakeFont(float pt, FontStyle style) { return new Font(TextFontName, pt * dpiNow / 72f, style, GraphicsUnit.Pixel); }
 
         void DisposeFonts()
         {
-            foreach (Font f in new Font[] { textFont, boldFont, smallFont, smallBold, titleFont, chipFont }) if (f != null) f.Dispose();
+            foreach (Font f in new Font[] { titleFont, textFont, boldFont, tileBoldFont, smallFont, smallBold, chipFont })
+                if (f != null) f.Dispose();
+        }
+
+        int Measure(string s, Font f)
+        {
+            return TrayArt.MeasureText(s, f);
+        }
+
+        void AddZone(string id, Rectangle rc, bool enabled, bool keepOpen, bool inScroll, Action click)
+        {
+            HitZone z = new HitZone();
+            z.Id = id; z.Rect = rc; z.Enabled = enabled; z.KeepOpen = keepOpen; z.InNodeScroll = inScroll; z.Click = click;
+            zones.Add(z);
         }
 
         Size Relayout(int dpi)
@@ -2654,479 +3840,1071 @@ namespace MihomoTray
             scale = dpi / 96f;
             dpiNow = dpi;
             DisposeFonts();
+            titleFont = MakeFont(TitlePt, FontStyle.Bold);
             textFont = MakeFont(TextPt, FontStyle.Regular);
             boldFont = MakeFont(TextPt, FontStyle.Bold);
+            tileBoldFont = MakeFont(TileTitlePt, FontStyle.Bold);
             smallFont = MakeFont(SmallPt, FontStyle.Regular);
             smallBold = MakeFont(SmallPt, FontStyle.Bold);
-            titleFont = MakeFont(TitlePt, FontStyle.Bold);
             chipFont = MakeFont(ChipPt, FontStyle.Bold);
 
-            int width = S(RootW);
-            if (parent != null)
+            zones.Clear();
+            moreItems.Clear();
+            groupPills.Clear();
+            nodeRows.Clear();
+
+            int width = S(BaseW);
+            if (model.View == CockpitView.Nodes)
+                return RelayoutNodes(width);
+            return RelayoutMain(width);
+        }
+
+        Size RelayoutMain(int width)
+        {
+            int px = S(PadX), cw = width - px * 2, y = S(PadTop);
+            int gap = S(GapY);
+
+            // ① 渡光头部卡（~66px）
+            headerRc = new Rectangle(px, y, cw, S(HeaderH));
+            int swW = S(40), swH = S(22);
+            headerSwitchRc = new Rectangle(headerRc.Right - S(11) - swW, headerRc.Top + (headerRc.Height - swH) / 2, swW, swH);
+            headerExitRc = Rectangle.FromLTRB(headerRc.Left, headerRc.Top, headerSwitchRc.Left - S(6), headerRc.Bottom);
+            AddZone("header-exit", headerExitRc, model.Running, true, false, OnOpenNodes);
+            AddZone("header-switch", Rectangle.Inflate(headerSwitchRc, S(6), S(8)), model.CanToggleProxy, true, false, OnToggleProxy);
+            y = headerRc.Bottom + gap;
+
+            // 可选：单窗内联新版提示条
+            if (model.UpdateNotify)
             {
-                int inner = S(ChildMinW);
-                foreach (Row r in rows) if (r.Kind != RowKind.Separator) inner = Math.Max(inner, RowWidth(r));
-                width = Math.Min(inner, S(ChildMaxW)) + S(Pad) * 2;
+                updateBarRc = new Rectangle(px, y, cw, S(UpdateBarH));
+                AddZone("update-toggle", updateBarRc, true, true, false, OnToggleUpdate);
+                y = updateBarRc.Bottom + S(4);
+                if (model.UpdateExpanded)
+                {
+                    int upPad = S(5), colGap = S(5), btnW = (cw - upPad * 2 - colGap) / 2, btnH = S(UpdateActH);
+                    updateBoxRc = new Rectangle(px, y, cw, upPad * 2 + btnH * 2 + S(4));
+                    Rectangle r1 = new Rectangle(px + upPad, y + upPad, btnW, btnH);
+                    Rectangle r2 = new Rectangle(r1.Right + colGap, y + upPad, cw - upPad * 2 - colGap - btnW, btnH);
+                    Rectangle r3 = new Rectangle(px + upPad, r1.Bottom + S(4), btnW, btnH);
+                    Rectangle r4 = new Rectangle(r3.Right + colGap, r1.Bottom + S(4), cw - upPad * 2 - colGap - btnW, btnH);
+                    AddZone("update-apply", r1, !model.UpdateBusy, false, false, OnUpdateApply);
+                    AddZone("update-notes", r2, true, false, false, OnOpenHome);
+                    AddZone("update-snooze", r3, !model.UpdateBusy, true, false, OnUpdateSnooze);
+                    AddZone("update-skip", r4, !model.UpdateBusy, true, false, OnUpdateSkip);
+                    y = updateBoxRc.Bottom + gap;
+                }
+                else
+                {
+                    updateBoxRc = Rectangle.Empty;
+                    y += S(2);
+                }
+            }
+            else
+            {
+                updateBarRc = Rectangle.Empty;
+                updateBoxRc = Rectangle.Empty;
             }
 
-            int pad = S(Pad), y = rows.Count > 0 && rows[0].Kind == RowKind.Header ? 0 : pad;
-            rects = new Rectangle[rows.Count];
-            for (int i = 0; i < rows.Count; i++)
+            // ② 代理模式分段条（规则 / 全局 / 直连，~34px）
+            modeTrackRc = new Rectangle(px, y, cw, S(ModeH));
+            int segPad = S(3);
+            int innerW = modeTrackRc.Width - segPad * 2;
+            string[] modeKeys = new string[] { "rule", "global", "direct" };
+            for (int i = 0; i < 3; i++)
             {
-                RowKind k = rows[i].Kind;
-                int h = S(k == RowKind.Separator ? SepH : k == RowKind.Label ? LabelH : k == RowKind.Header ? HeaderH :
-                          k == RowKind.Segments ? SegH : k == RowKind.Tiles ? TileH : rows[i].Meter >= 0 ? MeterRowH : RowH);
-                rects[i] = k == RowKind.Header ? new Rectangle(0, y, width, h) : new Rectangle(pad, y, width - pad * 2, h);
-                y += h;
-                if (k == RowKind.Header) y += S(4);
+                int l = modeTrackRc.Left + segPad + innerW * i / 3;
+                int r = modeTrackRc.Left + segPad + innerW * (i + 1) / 3;
+                modeSegRcs[i] = Rectangle.FromLTRB(l, modeTrackRc.Top + segPad, r, modeTrackRc.Bottom - segPad);
+                string mk = modeKeys[i];
+                AddZone("mode-" + mk, modeSegRcs[i], model.ModeEnabled, true, false, delegate { if (OnSetMode != null) OnSetMode(mk); });
             }
-            contentH = y + pad;
-            return new Size(width, contentH);
-        }
+            y = modeTrackRc.Bottom + gap;
 
-        int RowWidth(Row r)
-        {
-            int w = S(r.Glyph != null ? TextX : Inset + 2) + Measure(r.Text, boldFont) + S(Inset);
-            if (r.Code != null) w += S(ChipW + 6);
-            if (!string.IsNullOrEmpty(r.Hint)) w += S(Gap) + Measure(r.Hint, textFont) + (r.HintCode != null ? S(ChipW + 6) : 0);
-            if (!string.IsNullOrEmpty(r.Value)) w += S(Gap) + Measure(r.Value, textFont);
-            if (r.Submenu != null) w += S(ChevronW);
-            return w;
-        }
+            // ③ 双接管独立开关磁贴（左 TUN 模式 / 右 系统代理，~50px）
+            int colG = S(8);
+            int halfW = (cw - colG) / 2;
+            tunTileRc = new Rectangle(px, y, halfW, S(TileH));
+            sysTileRc = new Rectangle(tunTileRc.Right + colG, y, cw - colG - halfW, S(TileH));
+            AddZone("tile-tun", tunTileRc, model.TunEnabled, true, false, OnToggleTun);
+            AddZone("tile-sys", sysTileRc, model.SysProxyEnabled, true, false, OnToggleSysProxy);
+            y = tunTileRc.Bottom + gap;
 
-        int Measure(string s, Font f)
-        {
-            if (string.IsNullOrEmpty(s)) return 0;
-            return TextRenderer.MeasureText(s, f, new Size(int.MaxValue, int.MaxValue),
-                TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Width;
-        }
+            // ④ 双面板直达按钮（左 渡光面板 / 右 进阶面板 zashboard，~34px）
+            homeBtnRc = new Rectangle(px, y, halfW, S(PanelBtnH));
+            panelBtnRc = new Rectangle(homeBtnRc.Right + colG, y, cw - colG - halfW, S(PanelBtnH));
+            AddZone("btn-home", homeBtnRc, true, false, false, OnOpenHome);
+            AddZone("btn-panel", panelBtnRc, true, false, false, OnOpenPanel);
+            y = panelBtnRc.Bottom + S(6);
 
-        // 分段 / 方格里第 p 格的位置（未减滚动）
-        Rectangle PartRect(int i, int p)
-        {
-            Rectangle rc = rects[i];
-            int n = rows[i].Parts.Count;
-            if (rows[i].Kind == RowKind.Segments)
+            // 底栏分隔线 + ⑤ 紧凑底栏（左 切节点 › / 右 更多 ▾，~30px）
+            footerSepRc = new Rectangle(px + S(4), y, cw - S(8), Math.Max(1, S(1)));
+            y += S(5);
+            int moreW = S(72);
+            footerNodesRc = new Rectangle(px, y, cw - moreW - S(6), S(FooterH));
+            footerMoreRc = new Rectangle(px + cw - moreW, y, moreW, S(FooterH));
+            AddZone("footer-nodes", footerNodesRc, true, true, false, OnOpenNodes);
+            AddZone("footer-more", footerMoreRc, true, true, false, OnToggleMore);
+            y = footerNodesRc.Bottom;
+
+            // 原地内联展开「更多」工具抽屉（零外部浮窗！）
+            if (model.MoreExpanded)
             {
-                Rectangle track = SegTrack(rc);
-                int a = track.Left + track.Width * p / n, b = track.Left + track.Width * (p + 1) / n;
-                return Rectangle.FromLTRB(a, track.Top, b, track.Bottom);
+                y += S(5);
+                int mp = S(MorePad);
+                int boxTop = y;
+                int my = boxTop + mp;
+                int mw = cw - mp * 2;
+                int mx = px + mp;
+
+                int dnsTgl = model.DnsState == "on" ? 2 : model.DnsState == "off" ? 1 : 0;
+                string dnsHint = model.DnsState == "custom" ? "自定义" : model.DnsState == "missing" ? "缺少配置" : null;
+                AddMoreItem("more-dns", "shield", "DNS 覆写", dnsHint, new Rectangle(mx, my, mw, S(MoreTallRowH)), model.DnsEnabled, dnsTgl, false, true, OnToggleDns);
+                my += S(MoreTallRowH);
+                AddMoreItem("more-restart", "restart", "重启代理", null, new Rectangle(mx, my, mw, S(MoreRowH)), model.RestartEnabled, 0, false, true, OnRestart);
+                my += S(MoreRowH);
+                AddMoreItem("more-import", "import", "导入订阅", null, new Rectangle(mx, my, mw, S(MoreRowH)), model.ActionsEnabled, 0, false, false, OnOpenImport);
+                my += S(MoreRowH);
+                AddMoreItem("more-custom", "server", "自建节点", null, new Rectangle(mx, my, mw, S(MoreRowH)), model.ActionsEnabled, 0, false, false, OnOpenCustomNodes);
+                my += S(MoreRowH);
+                AddMoreItem("more-update-panel", "update", "更新面板", "zashboard", new Rectangle(mx, my, mw, S(MoreRowH)), model.ActionsEnabled, 0, false, false, OnUpdatePanel);
+                my += S(MoreRowH);
+                AddMoreItem("more-report", "report", "详细状态报告", null, new Rectangle(mx, my, mw, S(MoreRowH)), true, 0, false, false, OnOpenReport);
+                my += S(MoreRowH);
+
+                MoreItemLayout sep = new MoreItemLayout();
+                sep.IsSeparator = true;
+                sep.Rect = new Rectangle(mx, my, mw, S(MoreSepH));
+                moreItems.Add(sep);
+                my += S(MoreSepH);
+
+                AddMoreItem("more-quit", "quit", "退出托盘", "内核不受影响", new Rectangle(mx, my, mw, S(MoreTallRowH)), true, 0, true, false, OnExitApp);
+                my += S(MoreTallRowH) + mp;
+
+                moreBoxRc = new Rectangle(px, boxTop, cw, my - boxTop);
+                y = moreBoxRc.Bottom;
             }
-            int l = rc.Left + rc.Width * p / n, r = rc.Left + rc.Width * (p + 1) / n;
-            return Rectangle.FromLTRB(l, rc.Top + S(2), r, rc.Bottom);
-        }
-
-        Rectangle SegTrack(Rectangle rc) { return Rectangle.FromLTRB(rc.Left + S(4), rc.Top + S(8), rc.Right - S(4), rc.Bottom - S(6)); }
-
-        Rectangle HeaderSwitch(Rectangle rc) { return new Rectangle(rc.Right - S(16) - S(42), rc.Top + S(23), S(42), S(23)); }
-
-        // 「节点 …… 测速」这种小标题行，右侧能点的那一截
-        Rectangle LabelAction(int i)
-        {
-            Rectangle rc = rects[i];
-            int w = Measure(rows[i].Hint, smallFont) + S(14 + 5 + 16);
-            return new Rectangle(rc.Right - w, rc.Top + S(4), w, rc.Height - S(6));
-        }
-
-        Color ToneColor(Tone t, Color dim)
-        {
-            switch (t)
+            else
             {
-                case Tone.Good: return pal.Good;
-                case Tone.Warn: return pal.Pending;
-                case Tone.Bad:  return pal.Bad;
-                default:        return dim;
+                moreBoxRc = Rectangle.Empty;
             }
+
+            totalH = y + S(PadBot);
+            return new Size(width, totalH);
         }
 
-        // ── 绘制 ──────────────────────────────
+        void AddMoreItem(string id, string glyph, string text, string hint, Rectangle rc, bool enabled, int toggleState, bool isDanger, bool keepOpen, Action click)
+        {
+            MoreItemLayout it = new MoreItemLayout();
+            it.Id = id; it.Glyph = glyph; it.Text = text; it.Hint = hint;
+            it.Rect = rc; it.Enabled = enabled; it.ToggleState = toggleState; it.IsDanger = isDanger;
+            moreItems.Add(it);
+            AddZone(id, rc, enabled, keepOpen, false, click);
+        }
+
+        Size RelayoutNodes(int width)
+        {
+            int px = S(PadX), cw = width - px * 2, y = S(8);
+
+            // 顶部栏：‹ 返回 | 切换节点 | 测速
+            int topH = S(NodesTopH);
+            int backW = S(58), testW = S(model.Testing ? 64 : 56);
+            nodesBackRc = new Rectangle(px, y + S(2), backW, topH - S(4));
+            nodesTestRc = new Rectangle(px + cw - testW, y + S(2), testW, topH - S(4));
+            nodesTitleRc = Rectangle.FromLTRB(nodesBackRc.Right + S(4), y, nodesTestRc.Left - S(4), y + topH);
+            AddZone("nodes-back", nodesBackRc, true, true, false, OnBackToMain);
+            AddZone("nodes-test", nodesTestRc, model.Running && !model.Testing && !string.IsNullOrEmpty(model.ActiveGroup), true, false,
+                delegate { if (OnTestGroup != null) OnTestGroup(model.ActiveGroup); });
+            y += topH + S(6);
+
+            // 策略组胶囊（自动流式换行，紧凑内距让 4 组默认单行对齐）
+            if (model.Groups != null && model.Groups.Count > 0)
+            {
+                int gx = px, gy = y, pillH = S(GroupPillH), pillGapX = S(4), pillGapY = S(4);
+                foreach (string gname in model.Groups)
+                {
+                    string g = gname;
+                    int pw = Math.Min(cw, Measure(g, smallBold) + S(12));
+                    if (gx > px && gx + pw > px + cw)
+                    {
+                        gx = px;
+                        gy += pillH + pillGapY;
+                    }
+                    GroupPillLayout gp = new GroupPillLayout();
+                    gp.Name = g;
+                    gp.Rect = new Rectangle(gx, gy, pw, pillH);
+                    gp.Active = string.Equals(g, model.ActiveGroup, StringComparison.Ordinal);
+                    groupPills.Add(gp);
+                    AddZone("group-" + g, gp.Rect, true, true, false, delegate { if (OnPickGroup != null) OnPickGroup(g); });
+                    gx += pw + pillGapX;
+                }
+                y = gy + pillH + S(6);
+            }
+
+            nodesSepRc = new Rectangle(px + S(4), y, cw - S(8), Math.Max(1, S(1)));
+            y += S(6);
+
+            // 节点列表滚轮视口
+            int rowH = S(NodeRowH), rowGap = S(NodeRowGap);
+            int listW = cw;
+            int ny = 0;
+            if (model.Nodes != null && model.Nodes.Count > 0)
+            {
+                for (int i = 0; i < model.Nodes.Count; i++)
+                {
+                    NodeItem item = model.Nodes[i];
+                    NodeRowLayout nr = new NodeRowLayout();
+                    nr.Item = item;
+                    nr.Rect = new Rectangle(px, y + ny, listW, rowH);
+                    nodeRows.Add(nr);
+                    string grp = model.ActiveGroup, raw = item.RawName;
+                    AddZone("node-" + i, nr.Rect, model.Running, true, true, delegate { if (OnSelectNode != null) OnSelectNode(grp, raw); });
+                    ny += rowH + rowGap;
+                }
+                if (ny > rowGap) ny -= rowGap;
+            }
+            else
+            {
+                ny = S(76);
+            }
+            nodeContentH = ny;
+            int maxVp = S(NodesMaxViewportH);
+            int vpH = Math.Min(Math.Max(S(76), nodeContentH), maxVp);
+            nodesViewportRc = new Rectangle(px, y, cw, vpH);
+            int maxScroll = Math.Max(0, nodeContentH - vpH);
+            if (nodeScrollY > maxScroll) nodeScrollY = maxScroll;
+            if (nodeScrollY < 0) nodeScrollY = 0;
+
+            totalH = nodesViewportRc.Bottom + S(PadBot);
+            return new Size(width, totalH);
+        }
+
+        // ── 绘制 ─────────────────────────────────────────────────
         protected override void OnPaint(PaintEventArgs e)
         {
-            Graphics g = e.Graphics;
-            g.Clear(pal.Back);
+            PaintSurface(e.Graphics, Width, Height, false);
+        }
 
-            for (int i = 0; i < rows.Count && i < rects.Length; i++)
+        void PaintSurface(Graphics g, int w, int h, bool previewMode)
+        {
+            g.Clear(theme.Bg);
+            if (model.View == CockpitView.Nodes)
+                PaintNodesView(g, w, h);
+            else
+                PaintMainView(g, w, h);
+
+            if (!dwmRounded && !previewMode)
             {
-                Rectangle rc = rects[i];
-                rc.Offset(0, -scrollY);
-                if (rc.Bottom < 0 || rc.Top > Height) continue;
-                switch (rows[i].Kind)
+                using (Pen p = new Pen(theme.SubtleBorder()))
+                    g.DrawRectangle(p, 0, 0, w - 1, h - 1);
+            }
+        }
+
+        bool IsHot(string id) { return hotIndex >= 0 && hotIndex < zones.Count && zones[hotIndex].Id == id; }
+
+        void PaintMainView(Graphics g, int w, int h)
+        {
+            PaintHeaderCard(g);
+            if (model.UpdateNotify) PaintUpdateInline(g);
+            PaintModeBar(g);
+            PaintDualTiles(g);
+            PaintPanelButtons(g);
+            PaintFooter(g);
+            if (model.MoreExpanded) PaintMoreDrawer(g);
+        }
+
+        void PaintHeaderCard(Graphics g)
+        {
+            float r = S(14);
+            TrayArt.PaintAuroraHeader(g, headerRc, r, theme, model.Live, scale);
+
+            // 左侧可点击出口区悬停高光
+            if (IsHot("header-exit") && model.Running)
+            {
+                Rectangle hoverRc = Rectangle.Inflate(headerExitRc, -S(3), -S(3));
+                KitArt.FillRound(g, hoverRc, S(11), Color.FromArgb(theme.IsDark ? 24 : 38, theme.IsDark ? Color.White : theme.Primary));
+            }
+
+            // 开关绘制
+            bool swOn = model.ProxyOn;
+            bool swHot = IsHot("header-switch");
+            if (swHot && model.CanToggleProxy)
+                KitArt.FillRound(g, Rectangle.Inflate(headerSwitchRc, S(4), S(4)), S(15), Color.FromArgb(theme.IsDark ? 36 : 45, theme.Primary));
+
+            Color track = swOn
+                ? (model.CanToggleProxy ? theme.Primary : KitArt.Mix(theme.Primary, theme.Sc2, 0.5f))
+                : (theme.IsDark ? theme.Sc3 : theme.Sc4);
+            Color knob = swOn ? theme.OnPrimary : (theme.IsDark ? theme.OnV : theme.Sc0);
+            Color outline = swOn ? Color.Empty : theme.Rim;
+            KitArt.Switch(g, headerSwitchRc, swOn, track, knob, outline);
+
+            // 状态行（呼吸点 + 精简状态）
+            int lx = headerRc.Left + S(12);
+            int rightLimit = headerSwitchRc.Left - S(10);
+            int dotSize = S(7);
+            int dotY = headerRc.Top + S(15);
+            Color dotColor = model.Pending ? theme.Warn : model.Live ? theme.Primary : KitArt.Mix(theme.OnV, theme.Sc2, 0.55f);
+            SmoothingMode old = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            if (model.Live || model.Pending)
+            {
+                using (SolidBrush halo = new SolidBrush(Color.FromArgb(theme.IsDark ? 68 : 56, dotColor)))
+                    g.FillEllipse(halo, lx - S(3), dotY - S(3), dotSize + S(6), dotSize + S(6));
+            }
+            using (SolidBrush db = new SolidBrush(dotColor))
+                g.FillEllipse(db, lx, dotY, dotSize, dotSize);
+            g.SmoothingMode = old;
+
+            Color statusColor = model.Live
+                ? (theme.IsDark ? theme.OnV : KitArt.Mix(theme.On, theme.S2, 0.80f))
+                : theme.OnV;
+            TrayArt.DrawText(g, model.StatusText ?? "", smallFont,
+                Rectangle.FromLTRB(lx + dotSize + S(6), headerRc.Top + S(10), rightLimit, headerRc.Top + S(27)),
+                statusColor, StringAlignment.Near);
+
+            // 出口主行（地区小标 + 当前出口名 + 钻入箭头 ›）
+            int rowTop = headerRc.Top + S(31), rowBot = headerRc.Top + S(56);
+            int chevW = model.Running ? S(13) : 0;
+            int tx = lx;
+            if (!string.IsNullOrEmpty(model.ExitCode))
+            {
+                int cw = S(24), ch = S(16);
+                Rectangle chipRc = new Rectangle(tx, rowTop + (rowBot - rowTop - ch) / 2, cw, ch);
+                Color accent = theme.ExitAccent(model.ExitCode);
+                Color chipBg = theme.IsDark ? KitArt.Mix(accent, theme.Sc1, 0.28f) : KitArt.Mix(accent, theme.Sc0, 0.18f);
+                Color chipInk = theme.IsDark ? theme.On : KitArt.Mix(accent, theme.On, 0.55f);
+                TrayArt.Chip(g, model.ExitCode, chipRc, chipFont, chipBg, chipInk);
+                tx += cw + S(6);
+            }
+            int textMaxW = Math.Max(0, rightLimit - chevW - tx);
+            int measured = Measure(model.ExitTitle, titleFont);
+            int drawW = Math.Min(textMaxW, measured + S(2));
+            TrayArt.DrawText(g, model.ExitTitle ?? "", titleFont,
+                new Rectangle(tx, rowTop, textMaxW, rowBot - rowTop),
+                theme.On, StringAlignment.Near);
+            if (model.Running && chevW > 0)
+            {
+                int cx = Math.Min(rightLimit - chevW, tx + drawW + S(2));
+                KitArt.Glyph(g, "chevron", new RectangleF(cx, rowTop + S(6), S(13), S(13)), statusColor);
+            }
+        }
+
+        void PaintUpdateInline(Graphics g)
+        {
+            bool hot = IsHot("update-toggle");
+            Color bg = hot ? KitArt.Mix(theme.Pc, theme.Sc2, 0.72f) : KitArt.Mix(theme.Pc, theme.Sc1, 0.55f);
+            KitArt.FillRound(g, updateBarRc, S(9), bg);
+            TrayArt.StrokeRound(g, updateBarRc, S(9), Color.FromArgb(140, theme.Rim), Math.Max(1f, 1f * scale));
+
+            TrayArt.Glyph(g, "update", new RectangleF(updateBarRc.Left + S(9), updateBarRc.Top + S(7), S(14), S(14)), theme.OnPc);
+            string label = model.UpdateBusy ? "正在更新至 " + model.UpdateLatest + "…" : "有新版 " + model.UpdateLatest;
+            TrayArt.DrawText(g, label, smallBold,
+                Rectangle.FromLTRB(updateBarRc.Left + S(27), updateBarRc.Top, updateBarRc.Right - S(24), updateBarRc.Bottom),
+                theme.OnPc, StringAlignment.Near);
+            TrayArt.Glyph(g, model.UpdateExpanded ? "up" : "down",
+                new RectangleF(updateBarRc.Right - S(20), updateBarRc.Top + S(8), S(12), S(12)), theme.OnPc);
+
+            if (model.UpdateExpanded && !updateBoxRc.IsEmpty)
+            {
+                KitArt.FillRound(g, updateBoxRc, S(10), theme.Sc1);
+                TrayArt.StrokeRound(g, updateBoxRc, S(10), theme.SubtleBorder(), Math.Max(1f, 1f * scale));
+                PaintMiniActionButton(g, "update-apply", "立即更新", true);
+                PaintMiniActionButton(g, "update-notes", "查看详情", false);
+                PaintMiniActionButton(g, "update-snooze", "三天后提醒", false);
+                PaintMiniActionButton(g, "update-skip", "跳过此版", false);
+            }
+        }
+
+        void PaintMiniActionButton(Graphics g, string zoneId, string text, bool primary)
+        {
+            HitZone z = FindZone(zoneId);
+            if (z == null) return;
+            bool hot = IsHot(zoneId);
+            Color bg = primary
+                ? (hot ? KitArt.Mix(theme.Primary, theme.On, 0.85f) : theme.Primary)
+                : (hot ? theme.Sc3 : theme.Sc2);
+            Color fg = primary ? theme.OnPrimary : (z.Enabled ? theme.On : theme.DisabledText());
+            KitArt.FillRound(g, z.Rect, S(7), bg);
+            TrayArt.DrawText(g, text, primary ? smallBold : smallFont, z.Rect, fg, StringAlignment.Center);
+        }
+
+        void PaintModeBar(Graphics g)
+        {
+            KitArt.FillRound(g, modeTrackRc, S(11), theme.Sc2);
+            TrayArt.StrokeRound(g, modeTrackRc, S(11), theme.SubtleBorder(), Math.Max(1f, 1f * scale));
+
+            string[] keys = new string[] { "rule", "global", "direct" };
+            string[] labels = new string[] { "规则", "全局", "直连" };
+            for (int i = 0; i < 3; i++)
+            {
+                Rectangle pr = modeSegRcs[i];
+                bool selected = model.Running && string.Equals(model.Mode, keys[i], StringComparison.OrdinalIgnoreCase);
+                bool hot = IsHot("mode-" + keys[i]);
+                if (selected)
                 {
-                    case RowKind.Separator:
-                        using (SolidBrush b = new SolidBrush(pal.Separator))
-                            g.FillRectangle(b, rc.Left + S(Inset), rc.Top + rc.Height / 2, rc.Width - S(Inset) * 2, Math.Max(1, S(1)));
-                        break;
-                    case RowKind.Header:   PaintHeader(g, rows[i], rc, i == hot); break;
-                    case RowKind.Label:    PaintLabel(g, i, rc); break;
-                    case RowKind.Segments: PaintSegments(g, i); break;
-                    case RowKind.Tiles:    PaintTiles(g, i); break;
-                    default:               PaintItem(g, i, rc); break;
+                    KitArt.FillRound(g, pr, S(8), theme.RaisedPlate());
+                    TrayArt.StrokeRound(g, pr, S(8), theme.IsDark ? Color.FromArgb(145, theme.Rim) : theme.Line, Math.Max(1f, 1f * scale));
+                }
+                else if (hot && model.ModeEnabled)
+                {
+                    KitArt.FillRound(g, pr, S(8), theme.Sc3);
+                }
+                Color fg = selected ? theme.Primary : (model.ModeEnabled ? theme.OnV : theme.DisabledText());
+                TrayArt.DrawText(g, labels[i], selected ? boldFont : textFont, pr, fg, StringAlignment.Center);
+            }
+        }
+
+        void PaintDualTiles(Graphics g)
+        {
+            PaintToggleTile(g, tunTileRc, "tile-tun", "tun", "TUN 模式",
+                model.TunBusy ? "切换中…" : (model.TunOn ? "已开启" : "已关闭"),
+                model.TunOn, model.TunEnabled);
+            PaintToggleTile(g, sysTileRc, "tile-sys", "sysproxy", "系统代理",
+                model.SysProxyBusy ? "切换中…" : (model.SysProxyOn ? "已开启" : "已关闭"),
+                model.SysProxyOn, model.SysProxyEnabled);
+        }
+
+        void PaintToggleTile(Graphics g, Rectangle rc, string zoneId, string glyph, string title, string sub, bool active, bool enabled)
+        {
+            bool hot = IsHot(zoneId) && enabled;
+            float r = S(12);
+
+            Color fill = active
+                ? (hot ? KitArt.Mix(theme.Pc, theme.Primary, 0.85f) : theme.Pc)
+                : (hot ? theme.Sc3 : theme.Sc1);
+            Color border = active
+                ? Color.FromArgb(theme.IsDark ? 190 : 175, theme.Primary)
+                : theme.SubtleBorder();
+
+            KitArt.FillRound(g, rc, r, fill);
+            TrayArt.StrokeRound(g, rc, r, border, Math.Max(1f, 1f * scale));
+
+            // 左侧圆角图标徽章
+            int badgeSize = S(26);
+            Rectangle badgeRc = new Rectangle(rc.Left + S(9), rc.Top + (rc.Height - badgeSize) / 2, badgeSize, badgeSize);
+            Color badgeBg = active
+                ? (theme.IsDark ? KitArt.Mix(theme.Primary, theme.Pc, 0.25f) : KitArt.Mix(theme.Primary, theme.Sc0, 0.16f))
+                : theme.Sc3;
+            Color iconColor = !enabled ? theme.DisabledText() : (active ? (theme.IsDark ? theme.OnPc : theme.Primary) : theme.OnV);
+            KitArt.FillRound(g, badgeRc, S(8), badgeBg);
+            TrayArt.Glyph(g, glyph, new RectangleF(badgeRc.Left + S(5), badgeRc.Top + S(5), badgeRc.Width - S(10), badgeRc.Height - S(10)), iconColor);
+
+            // 右上角状态小圆点（一眼区分激活与否）
+            int ind = S(6);
+            RectangleF indRc = new RectangleF(rc.Right - S(12), rc.Top + S(9), ind, ind);
+            SmoothingMode old = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            if (active)
+            {
+                using (SolidBrush sb = new SolidBrush(theme.Primary))
+                    g.FillEllipse(sb, indRc);
+            }
+            else
+            {
+                using (Pen p = new Pen(theme.Line, Math.Max(1f, 1.2f * scale)))
+                    g.DrawEllipse(p, indRc);
+            }
+            g.SmoothingMode = old;
+
+            // 右侧两行文字
+            int tx = badgeRc.Right + S(7);
+            int tr = rc.Right - S(8);
+            Color titleColor = !enabled ? theme.DisabledText() : (active ? theme.OnPc : theme.On);
+            Color subColor = !enabled ? theme.DisabledText() : (active ? KitArt.Mix(theme.OnPc, theme.Pc, 0.82f) : theme.OnV);
+            TrayArt.DrawText(g, title, tileBoldFont, new Rectangle(tx, rc.Top + S(8), tr - tx - S(6), S(17)), titleColor, StringAlignment.Near);
+            TrayArt.DrawText(g, sub, smallFont, new Rectangle(tx, rc.Top + S(26), tr - tx, S(16)), subColor, StringAlignment.Near);
+        }
+
+        void PaintPanelButtons(Graphics g)
+        {
+            PaintActionPill(g, homeBtnRc, "btn-home", "gauge", "渡光面板", true);
+            PaintActionPill(g, panelBtnRc, "btn-panel", "panel", "进阶面板", false);
+        }
+
+        void PaintActionPill(Graphics g, Rectangle rc, string zoneId, string glyph, string text, bool emphasize)
+        {
+            bool hot = IsHot(zoneId);
+            Color fill = emphasize
+                ? (hot ? KitArt.Mix(theme.Pc, theme.Sc2, 0.55f) : KitArt.Mix(theme.Pc, theme.Sc1, 0.34f))
+                : (hot ? theme.Sc3 : theme.Sc2);
+            Color border = emphasize ? Color.FromArgb(theme.IsDark ? 120 : 130, theme.Rim) : theme.SubtleBorder();
+            KitArt.FillRound(g, rc, S(10), fill);
+            TrayArt.StrokeRound(g, rc, S(10), border, Math.Max(1f, 1f * scale));
+
+            int ico = S(14), gap = S(6), tw = Measure(text, emphasize ? boldFont : textFont);
+            int total = ico + gap + tw;
+            int sx = rc.Left + Math.Max(S(8), (rc.Width - total) / 2);
+            Color icoCol = emphasize ? theme.Primary : theme.OnV;
+            TrayArt.Glyph(g, glyph, new RectangleF(sx, rc.Top + (rc.Height - ico) / 2f, ico, ico), icoCol);
+            TrayArt.DrawText(g, text, emphasize ? boldFont : textFont,
+                Rectangle.FromLTRB(sx + ico + gap, rc.Top, rc.Right - S(6), rc.Bottom),
+                theme.On, StringAlignment.Near);
+        }
+
+        void PaintFooter(Graphics g)
+        {
+            using (SolidBrush sb = new SolidBrush(theme.SubtleBorder()))
+                g.FillRectangle(sb, footerSepRc);
+
+            // 左侧：切节点 ›（带简洁余量提示）
+            bool nodesHot = IsHot("footer-nodes");
+            if (nodesHot) KitArt.FillRound(g, footerNodesRc, S(8), theme.Sc2);
+            int nx = footerNodesRc.Left + S(6);
+            TrayArt.Glyph(g, "nodes", new RectangleF(nx, footerNodesRc.Top + S(8), S(14), S(14)), theme.Primary);
+            nx += S(19);
+            string baseLabel = "切节点";
+            int baseW = Measure(baseLabel, boldFont);
+            TrayArt.DrawText(g, baseLabel, boldFont, new Rectangle(nx, footerNodesRc.Top, baseW + S(2), footerNodesRc.Height), theme.On, StringAlignment.Near);
+            nx += baseW + S(4);
+
+            if (!string.IsNullOrEmpty(model.QuotaHint))
+            {
+                string qText = "· " + model.QuotaHint;
+                int room = footerNodesRc.Right - S(16) - nx;
+                if (room >= S(36))
+                {
+                    int qw = Math.Min(room, Measure(qText, smallFont) + S(2));
+                    TrayArt.DrawText(g, qText, smallFont, new Rectangle(nx, footerNodesRc.Top, qw, footerNodesRc.Height),
+                        theme.ToneColor(model.QuotaTone), StringAlignment.Near);
+                    nx += qw + S(2);
                 }
             }
+            TrayArt.Glyph(g, "chevron", new RectangleF(Math.Min(footerNodesRc.Right - S(15), nx), footerNodesRc.Top + S(9), S(12), S(12)), theme.OnV);
 
-            if (contentH > Height) DrawScrollBar(g);
+            // 右侧：更多 ▾ / 收起 ▴（原地内联展开，零飘窗）
+            bool moreHot = IsHot("footer-more");
+            if (model.MoreExpanded)
+            {
+                KitArt.FillRound(g, footerMoreRc, S(8), theme.Pc);
+                TrayArt.StrokeRound(g, footerMoreRc, S(8), Color.FromArgb(140, theme.Rim), Math.Max(1f, 1f * scale));
+            }
+            else if (moreHot)
+            {
+                KitArt.FillRound(g, footerMoreRc, S(8), theme.Sc2);
+            }
 
-            if (!dwmRounded) // Win10 等无 DWM 圆角/边框时自己描 1px 边
-                using (Pen p = new Pen(pal.Border))
-                    g.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
+            string mLabel = model.MoreExpanded ? "收起" : "更多";
+            Color mFg = model.MoreExpanded ? theme.OnPc : theme.OnV;
+            int mw = Measure(mLabel, model.MoreExpanded ? smallBold : textFont);
+            int mx = footerMoreRc.Left + Math.Max(S(6), (footerMoreRc.Width - mw - S(14)) / 2);
+            TrayArt.DrawText(g, mLabel, model.MoreExpanded ? smallBold : textFont,
+                new Rectangle(mx, footerMoreRc.Top, mw + S(2), footerMoreRc.Height), mFg, StringAlignment.Near);
+            TrayArt.Glyph(g, model.MoreExpanded ? "up" : "down",
+                new RectangleF(mx + mw + S(3), footerMoreRc.Top + S(9), S(12), S(12)), mFg);
         }
 
-        // 顶部色块：小字状态、出口名、开关，下面是「本机 → 分组 → 出口」的线路条
-        void PaintHeader(Graphics g, Row r, Rectangle rc, bool isHot)
+        void PaintMoreDrawer(Graphics g)
         {
-            Color back = r.Live ? pal.HeadOn : pal.HeadOff;
-            using (SolidBrush b = new SolidBrush(back)) g.FillRectangle(b, rc);
-            Color ink = r.Live ? pal.HeadInk : Color.White;
-            Color soft = KitArt.Mix(ink, back, 0.80f), line = KitArt.Mix(ink, back, r.Live ? 0.92f : 0.55f);
-            int x = rc.Left + S(16), right = rc.Right - S(16);
+            if (moreBoxRc.IsEmpty) return;
+            KitArt.FillRound(g, moreBoxRc, S(11), theme.Sc1);
+            TrayArt.StrokeRound(g, moreBoxRc, S(11), theme.SubtleBorder(), Math.Max(1f, 1f * scale));
 
-            if (r.Toggle != Toggle.None)
+            foreach (MoreItemLayout it in moreItems)
             {
-                Rectangle sw = HeaderSwitch(rc);
-                bool on = r.Toggle == Toggle.On;
-                if (isHot && r.Enabled) KitArt.FillRound(g, Rectangle.Inflate(sw, S(4), S(4)), S(16), KitArt.Mix(ink, back, 0.20f));
-                Color track = on ? (r.Enabled ? ink : soft) : KitArt.Mix(ink, back, 0.16f);
-                KitArt.Switch(g, sw, on, track, on ? back : soft, on ? Color.Empty : KitArt.Mix(ink, back, 0.55f));
-                right = sw.Left - S(12);
-            }
-
-            int sx = x;
-            if (r.Pending)
-            {
-                KitArt.FillRound(g, new RectangleF(x, rc.Top + S(17), S(8), S(8)), S(4), pal.Terminus);
-                sx += S(14);
-            }
-            TextRenderer.DrawText(g, r.Hint ?? "", smallFont, Rectangle.FromLTRB(sx, rc.Top + S(12), right, rc.Top + S(30)), soft, TF | TextFormatFlags.Left);
-            int tx = x;
-            Rectangle tr = Rectangle.FromLTRB(x, rc.Top + S(31), right, rc.Top + S(57));
-            if (r.Code != null)
-            {
-                KitArt.Chip(g, r.Code, new Rectangle(x, tr.Top + (tr.Height - S(18)) / 2 + S(1), S(28), S(18)), smallBold, KitArt.Mix(ink, back, 0.22f), ink);
-                tx += S(36);
-            }
-            TextRenderer.DrawText(g, r.Text, titleFont, Rectangle.FromLTRB(tx, tr.Top, right, tr.Bottom), ink, TF | TextFormatFlags.Left);
-
-            if (r.Stops != null)
-                KitArt.Route(g, Rectangle.FromLTRB(x, rc.Top + S(69), rc.Right - S(16), rc.Bottom - S(4)), r.Stops, smallFont,
-                             line, soft, ink, back, pal.Terminus, r.Live, scale);
-        }
-
-        void PaintLabel(Graphics g, int i, Rectangle rc)
-        {
-            Row r = rows[i];
-            int right = rc.Right - S(Inset);
-            if (r.Click != null)
-            {
-                Rectangle a = LabelAction(i);
-                a.Offset(0, -scrollY);
-                if (i == hot && r.Enabled) KitArt.FillRound(g, a, S(Radius), pal.Hover);
-                Color c = r.Enabled ? pal.Accent : pal.TextDisabled;
-                KitArt.Glyph(g, r.Glyph, new RectangleF(a.Left + S(8), a.Top, S(14), a.Height), c);
-                TextRenderer.DrawText(g, r.Hint, smallFont, Rectangle.FromLTRB(a.Left + S(8 + 14 + 5), a.Top, a.Right, a.Bottom), c, TF | TextFormatFlags.Left);
-                right = a.Left - S(6);
-            }
-            TextRenderer.DrawText(g, r.Text, smallBold, Rectangle.FromLTRB(rc.Left + S(Inset), rc.Top + S(4), right, rc.Bottom - S(2)), pal.TextDim, TF | TextFormatFlags.Left);
-        }
-
-        void PaintSegments(Graphics g, int i)
-        {
-            Rectangle track = SegTrack(rects[i]);
-            track.Offset(0, -scrollY);
-            KitArt.FillRound(g, track, S(8), pal.IsDark ? Color.FromArgb(255, 0x14, 0x15, 0x18) : pal.Hover);
-            for (int p = 0; p < rows[i].Parts.Count; p++)
-            {
-                Row r = rows[i].Parts[p];
-                Rectangle pr = PartRect(i, p);
-                pr.Offset(0, -scrollY);
-                Rectangle plate = Rectangle.Inflate(pr, -S(3), -S(3));
-                bool isHot = i == hot && p == hotPart;
-                if (r.Selected)
+                if (it.IsSeparator)
                 {
-                    if (!pal.IsDark) KitArt.FillRound(g, new Rectangle(plate.Left, plate.Top + 1, plate.Width, plate.Height), S(6), pal.Border);
-                    KitArt.FillRound(g, plate, S(6), pal.IsDark ? Color.FromArgb(255, 0x3A, 0x3D, 0x46) : Color.White);
+                    using (SolidBrush sb = new SolidBrush(theme.SubtleBorder()))
+                        g.FillRectangle(sb, it.Rect.Left + S(8), it.Rect.Top + it.Rect.Height / 2, it.Rect.Width - S(16), Math.Max(1, S(1)));
+                    continue;
                 }
-                else if (isHot && r.Enabled) KitArt.FillRound(g, plate, S(6), pal.IsDark ? pal.Hover : pal.Separator);
-                TextRenderer.DrawText(g, r.Text, r.Selected ? boldFont : textFont, plate,
-                    r.Selected ? pal.Text : r.Enabled ? pal.TextDim : pal.TextDisabled, TF | TextFormatFlags.HorizontalCenter);
-            }
-        }
 
-        void PaintTiles(Graphics g, int i)
-        {
-            for (int p = 0; p < rows[i].Parts.Count; p++)
-            {
-                Row r = rows[i].Parts[p];
-                Rectangle pr = PartRect(i, p);
-                pr.Offset(0, -scrollY);
-                Rectangle plate = Rectangle.Inflate(pr, -S(2), -S(2));
-                if (((i == hot && p == hotPart) || IsChildOpen(i, p)) && r.Enabled) KitArt.FillRound(g, plate, S(8), pal.Hover);
-                KitArt.Glyph(g, r.Glyph, new RectangleF(plate.Left, plate.Top + S(9), plate.Width, S(20)), r.Enabled ? pal.Accent : pal.TextDisabled);
-                TextRenderer.DrawText(g, r.Text, smallFont, Rectangle.FromLTRB(plate.Left, plate.Top + S(33), plate.Right, plate.Bottom - S(6)),
-                    r.Enabled ? pal.Text : pal.TextDisabled, TF | TextFormatFlags.HorizontalCenter);
-            }
-        }
-
-        void PaintItem(Graphics g, int i, Rectangle rc)
-        {
-            Row r = rows[i];
-            Color fg = r.Enabled ? pal.Text : pal.TextDisabled;
-            Color dim = r.Enabled ? pal.TextDim : pal.TextDisabled;
-            if ((i == hot || IsChildOpen(i, -1)) && Actionable(i, -1)) KitArt.FillRound(g, rc, S(Radius), pal.Hover);
-
-            int x = rc.Left + S(Inset), right = rc.Right - S(Inset);
-            Rectangle line = r.Meter >= 0 ? new Rectangle(rc.Left, rc.Top + S(3), rc.Width, rc.Height - S(14)) : rc;
-            if (r.Glyph != null)
-            {
-                if (r.Glyph.Length > 0) KitArt.Glyph(g, r.Glyph, new RectangleF(x, line.Top, S(GlyphW), line.Height), r.Selected ? pal.Accent : dim);
-                x = rc.Left + S(TextX);
-            }
-            int meterL = x;
-
-            if (r.Toggle != Toggle.None)
-            {
-                Rectangle sw = new Rectangle(right - S(32), line.Top + (line.Height - S(18)) / 2, S(32), S(18));
-                bool on = r.Toggle == Toggle.On;
-                Color edge = r.Enabled ? pal.Muted : pal.TextDisabled, fill = r.Enabled ? pal.Fill : KitArt.Mix(pal.Fill, pal.Back, 0.35f);
-                KitArt.Switch(g, sw, on, on ? fill : pal.Back, on ? pal.OnFill : edge, on ? Color.Empty : edge);
-                right = sw.Left - S(Gap);
-            }
-            if (r.Submenu != null)
-            {
-                KitArt.Glyph(g, "chevron", new RectangleF(right - S(ChevronW) + S(3), line.Top, S(ChevronW), line.Height), dim);
-                right -= S(ChevronW);
-            }
-            if (!string.IsNullOrEmpty(r.Value))
-            {
-                int vw = Measure(r.Value, textFont);
-                TextRenderer.DrawText(g, r.Value, textFont, Rectangle.FromLTRB(right - vw - S(2), line.Top, right, line.Bottom), r.Enabled ? ToneColor(r.Tone, dim) : dim, TF | TextFormatFlags.Right);
-                right -= vw + S(string.IsNullOrEmpty(r.Hint) ? Gap : 10);
-            }
-
-            if (r.Code != null)
-            {
-                KitArt.Chip(g, r.Code, new Rectangle(x, line.Top + (line.Height - S(16)) / 2, S(ChipW), S(16)), chipFont, ChipBack(i == hot), dim);
-                x += S(ChipW + 7);
-            }
-            Font tf = r.Selected ? boldFont : textFont;
-            bool hasHint = !string.IsNullOrEmpty(r.Hint);
-            int chipW = hasHint && r.HintCode != null ? S(ChipW + 6) : 0;
-            int hintW = hasHint ? Measure(r.Hint, textFont) + chipW : 0;
-            int room = right - x;
-            int labelW = Math.Min(Measure(r.Text, tf) + S(1), hasHint ? Math.Max(room - hintW - S(Gap), room * 45 / 100) : room);
-            TextRenderer.DrawText(g, r.Text, tf, new Rectangle(x, line.Top, Math.Max(0, labelW), line.Height), r.Selected ? pal.Accent : fg, TF | TextFormatFlags.Left);
-            if (hasHint)
-            {
-                int hl = Math.Max(x + labelW + S(Gap), right - hintW - S(1));
-                if (chipW > 0)
+                bool hot = IsHot(it.Id) && it.Enabled;
+                if (hot)
                 {
-                    KitArt.Chip(g, r.HintCode, new Rectangle(hl, line.Top + (line.Height - S(16)) / 2, S(ChipW), S(16)), chipFont, ChipBack(i == hot), dim);
-                    hl += chipW;
+                    Color hBg = it.IsDanger ? Color.FromArgb(theme.IsDark ? 110 : 140, theme.BadContainer) : theme.Sc3;
+                    KitArt.FillRound(g, it.Rect, S(7), hBg);
                 }
-                Color hc = r.Enabled && string.IsNullOrEmpty(r.Value) ? ToneColor(r.Tone, dim) : dim;
-                TextRenderer.DrawText(g, r.Hint, textFont, Rectangle.FromLTRB(hl, line.Top, right, line.Bottom), hc, TF | TextFormatFlags.Right);
-            }
-            if (r.Meter >= 0)
-            {
-                RectangleF bar = new RectangleF(meterL, rc.Bottom - S(13), rc.Right - S(Inset) - meterL, S(4));
-                KitArt.FillRound(g, bar, bar.Height / 2f, pal.IsDark ? pal.Border : pal.Separator);
-                bar.Width = Math.Max(bar.Height, bar.Width * Math.Min(1f, r.Meter));
-                KitArt.FillRound(g, bar, bar.Height / 2f, r.Tone == Tone.Dim ? pal.Fill : ToneColor(r.Tone, pal.Fill));
-            }
-        }
 
-        Color ChipBack(bool isHot) { return isHot ? pal.Border : pal.IsDark ? pal.Separator : pal.Hover; }
+                Color fg = !it.Enabled ? theme.DisabledText() : (it.IsDanger && hot ? theme.Bad : theme.On);
+                Color dim = !it.Enabled ? theme.DisabledText() : theme.OnV;
+                int x = it.Rect.Left + S(8);
+                int right = it.Rect.Right - S(8);
 
-        void DrawScrollBar(Graphics g)
-        {
-            int track = Height - S(Pad) * 2;
-            int thumb = Math.Max(S(24), track * Height / contentH);
-            int maxScroll = contentH - Height;
-            int top = S(Pad) + (maxScroll <= 0 ? 0 : (track - thumb) * scrollY / maxScroll);
-            KitArt.FillRound(g, new Rectangle(Width - S(5), top, S(3), thumb), S(1.5f), pal.Border);
-        }
+                TrayArt.Glyph(g, it.Glyph, new RectangleF(x, it.Rect.Top + (it.Rect.Height - S(14)) / 2f, S(14), S(14)),
+                    it.IsDanger ? (hot ? theme.Bad : dim) : (it.ToggleState == 2 ? theme.Primary : dim));
+                x += S(21);
 
-        // ── 鼠标 / 键盘 ──────────────────────────────
-        Row Target(int i, int part)
-        {
-            if (i < 0 || i >= rows.Count) return null;
-            Row r = rows[i];
-            if (r.Parts == null) return r;
-            return part >= 0 && part < r.Parts.Count ? r.Parts[part] : null;
-        }
-
-        bool Actionable(int i, int part)
-        {
-            Row r = Target(i, part);
-            if (r == null || !r.Enabled || r.Kind == RowKind.Separator) return false;
-            if (r.Kind == RowKind.Header) return r.Toggle != Toggle.None && r.Click != null;
-            return r.Click != null || r.Submenu != null;
-        }
-
-        int HitTest(Point pt, out int part)
-        {
-            part = -1;
-            pt.Offset(0, scrollY);
-            for (int i = 0; i < rects.Length && i < rows.Count; i++)
-            {
-                if (!rects[i].Contains(pt)) continue;
-                Row r = rows[i];
-                if (r.Parts != null)
+                if (it.ToggleState > 0)
                 {
-                    for (int p = 0; p < r.Parts.Count; p++)
-                        if (PartRect(i, p).Contains(pt)) { part = p; break; }
+                    int swW = S(28), swH = S(16);
+                    Rectangle sw = new Rectangle(right - swW, it.Rect.Top + (it.Rect.Height - swH) / 2, swW, swH);
+                    bool on = it.ToggleState == 2;
+                    KitArt.Switch(g, sw, on,
+                        on ? theme.Primary : (theme.IsDark ? theme.Sc3 : theme.Sc4),
+                        on ? theme.OnPrimary : (theme.IsDark ? theme.OnV : theme.Sc0),
+                        on ? Color.Empty : theme.Line);
+                    right = sw.Left - S(8);
                 }
-                else if (r.Kind == RowKind.Header && !Rectangle.Inflate(HeaderSwitch(rects[i]), S(8), S(8)).Contains(pt)) return -1;
-                else if (r.Kind == RowKind.Label && (r.Click == null || !LabelAction(i).Contains(pt))) return -1;
-                return Actionable(i, part) ? i : -1;
+                else if (!string.IsNullOrEmpty(it.Hint))
+                {
+                    int hw = Measure(it.Hint, smallFont);
+                    TrayArt.DrawText(g, it.Hint, smallFont,
+                        Rectangle.FromLTRB(right - hw - S(2), it.Rect.Top, right, it.Rect.Bottom),
+                        dim, StringAlignment.Far);
+                    right -= hw + S(8);
+                }
+
+                TrayArt.DrawText(g, it.Text, textFont, Rectangle.FromLTRB(x, it.Rect.Top, right, it.Rect.Bottom), fg, StringAlignment.Near);
+            }
+        }
+
+        // ── 单窗内钻入「切换节点」视图绘制 ──────────────────────
+        void PaintNodesView(Graphics g, int w, int h)
+        {
+            // 顶部：‹ 返回 | 切换节点 | 测速
+            bool backHot = IsHot("nodes-back");
+            KitArt.FillRound(g, nodesBackRc, S(8), backHot ? theme.Sc3 : theme.Sc2);
+            TrayArt.Glyph(g, "back", new RectangleF(nodesBackRc.Left + S(6), nodesBackRc.Top + S(7), S(13), S(13)), theme.On);
+            TrayArt.DrawText(g, "返回", smallBold,
+                Rectangle.FromLTRB(nodesBackRc.Left + S(20), nodesBackRc.Top, nodesBackRc.Right - S(4), nodesBackRc.Bottom),
+                theme.On, StringAlignment.Near);
+
+            TrayArt.DrawText(g, "切换节点", boldFont, nodesTitleRc, theme.On, StringAlignment.Center);
+
+            bool testEnabled = model.Running && !model.Testing && !string.IsNullOrEmpty(model.ActiveGroup);
+            bool testHot = IsHot("nodes-test") && testEnabled;
+            KitArt.FillRound(g, nodesTestRc, S(8), testHot ? theme.Pc : theme.Sc2);
+            Color tc = testEnabled ? theme.Primary : theme.DisabledText();
+            TrayArt.Glyph(g, "bolt", new RectangleF(nodesTestRc.Left + S(7), nodesTestRc.Top + S(7), S(13), S(13)), tc);
+            TrayArt.DrawText(g, model.Testing ? "测速中" : "测速", smallBold,
+                Rectangle.FromLTRB(nodesTestRc.Left + S(21), nodesTestRc.Top, nodesTestRc.Right - S(4), nodesTestRc.Bottom),
+                tc, StringAlignment.Near);
+
+            // 策略组胶囊
+            foreach (GroupPillLayout gp in groupPills)
+            {
+                bool hot = IsHot("group-" + gp.Name);
+                Color bg = gp.Active ? theme.Pc : (hot ? theme.Sc3 : theme.Sc2);
+                KitArt.FillRound(g, gp.Rect, S(12), bg);
+                if (gp.Active)
+                    TrayArt.StrokeRound(g, gp.Rect, S(12), Color.FromArgb(theme.IsDark ? 185 : 170, theme.Primary), Math.Max(1f, 1f * scale));
+                Color fg = gp.Active ? theme.OnPc : theme.OnV;
+                TrayArt.DrawText(g, gp.Name, gp.Active ? smallBold : smallFont, gp.Rect, fg, StringAlignment.Center);
+            }
+
+            using (SolidBrush sb = new SolidBrush(theme.SubtleBorder()))
+                g.FillRectangle(sb, nodesSepRc);
+
+            // 滚轮裁剪视口
+            Region prevClip = g.Clip;
+            g.SetClip(nodesViewportRc);
+            try
+            {
+                if (nodeRows.Count == 0)
+                {
+                    string emptyMsg = !model.Running ? "代理未运行，开启后可切换节点" : "正在读取策略组与节点…";
+                    TrayArt.DrawText(g, emptyMsg, smallFont, nodesViewportRc, theme.OnV, StringAlignment.Center);
+                }
+                else
+                {
+                    int sbReserve = nodeContentH > nodesViewportRc.Height ? S(7) : 0;
+                    for (int i = 0; i < nodeRows.Count; i++)
+                    {
+                        NodeRowLayout nr = nodeRows[i];
+                        Rectangle rc = nr.Rect;
+                        rc.Offset(0, -nodeScrollY);
+                        if (rc.Bottom < nodesViewportRc.Top || rc.Top > nodesViewportRc.Bottom) continue;
+                        rc.Width -= sbReserve;
+
+                        NodeItem item = nr.Item;
+                        bool hot = IsHot("node-" + i) && model.Running;
+                        if (item.Selected)
+                        {
+                            KitArt.FillRound(g, rc, S(9), theme.Pc);
+                            TrayArt.StrokeRound(g, rc, S(9), Color.FromArgb(theme.IsDark ? 165 : 155, theme.Primary), Math.Max(1f, 1f * scale));
+                        }
+                        else if (hot)
+                        {
+                            KitArt.FillRound(g, rc, S(9), theme.Sc2);
+                        }
+
+                        int x = rc.Left + S(8);
+                        int right = rc.Right - S(8);
+
+                        // 当前节点对勾或小圆点占位
+                        if (item.Selected)
+                        {
+                            KitArt.Glyph(g, "check", new RectangleF(x, rc.Top + S(9), S(14), S(14)), theme.IsDark ? theme.OnPc : theme.Primary);
+                        }
+                        x += S(18);
+
+                        // 右侧延迟或子分组当前出口
+                        if (item.IsGroup && !string.IsNullOrEmpty(item.SubNow))
+                        {
+                            int hw = Math.Min(S(76), Measure(item.SubNow, smallFont) + S(2));
+                            TrayArt.DrawText(g, item.SubNow, smallFont,
+                                Rectangle.FromLTRB(right - hw, rc.Top, right, rc.Bottom),
+                                item.Selected ? theme.OnPc : theme.OnV, StringAlignment.Far);
+                            right -= hw + S(6);
+                        }
+                        else
+                        {
+                            string dt = DelayText(item.Delay);
+                            if (dt != null)
+                            {
+                                int dw = Measure(dt, smallBold) + S(2);
+                                Color dc = DelayColor(item.Delay, item.Selected);
+                                TrayArt.DrawText(g, dt, smallBold,
+                                    Rectangle.FromLTRB(right - dw, rc.Top, right, rc.Bottom),
+                                    dc, StringAlignment.Far);
+                                right -= dw + S(6);
+                            }
+                        }
+
+                        // 地区小标
+                        if (!string.IsNullOrEmpty(item.Code))
+                        {
+                            int cw = S(22), ch = S(15);
+                            Rectangle chipRc = new Rectangle(x, rc.Top + (rc.Height - ch) / 2, cw, ch);
+                            Color acc = theme.ExitAccent(item.Code);
+                            Color cBg = item.Selected
+                                ? (theme.IsDark ? KitArt.Mix(theme.Primary, theme.Pc, 0.30f) : KitArt.Mix(theme.Primary, theme.Sc0, 0.22f))
+                                : (theme.IsDark ? KitArt.Mix(acc, theme.Sc2, 0.26f) : KitArt.Mix(acc, theme.Sc0, 0.16f));
+                            Color cInk = item.Selected ? theme.OnPc : (theme.IsDark ? theme.On : KitArt.Mix(acc, theme.On, 0.55f));
+                            TrayArt.Chip(g, item.Code, chipRc, chipFont, cBg, cInk);
+                            x += cw + S(6);
+                        }
+
+                        Color fg = item.Selected ? theme.OnPc : theme.On;
+                        TrayArt.DrawText(g, item.DisplayName ?? "", item.Selected ? boldFont : textFont,
+                            Rectangle.FromLTRB(x, rc.Top, Math.Max(x, right), rc.Bottom), fg, StringAlignment.Near);
+                    }
+                }
+            }
+            finally { g.Clip = prevClip; }
+
+            // 自定义细圆角滚动条
+            if (nodeContentH > nodesViewportRc.Height)
+            {
+                int track = nodesViewportRc.Height - S(4);
+                int thumb = Math.Max(S(24), track * nodesViewportRc.Height / nodeContentH);
+                int maxScroll = nodeContentH - nodesViewportRc.Height;
+                int top = nodesViewportRc.Top + S(2) + (maxScroll <= 0 ? 0 : (track - thumb) * nodeScrollY / maxScroll);
+                KitArt.FillRound(g, new Rectangle(nodesViewportRc.Right - S(4), top, S(3), thumb), S(1.5f), theme.Rim);
+            }
+        }
+
+        string DelayText(int ms)
+        {
+            if (ms > 0) return ms + " ms";
+            if (ms == 0) return "超时";
+            return null;
+        }
+
+        Color DelayColor(int ms, bool selected)
+        {
+            if (ms == 0) return theme.Bad;
+            if (ms > 0 && ms < 200) return selected ? theme.OnPc : theme.Good;
+            if (ms >= 200 && ms < 500) return theme.Warn;
+            if (ms >= 500) return theme.Bad;
+            return theme.OnV;
+        }
+
+        HitZone FindZone(string id)
+        {
+            for (int i = 0; i < zones.Count; i++)
+                if (zones[i].Id == id) return zones[i];
+            return null;
+        }
+
+        // ── 鼠标与键盘交互 ───────────────────────────────────────
+        int HitTest(Point pt)
+        {
+            for (int i = zones.Count - 1; i >= 0; i--)
+            {
+                HitZone z = zones[i];
+                if (!z.Enabled || z.Click == null) continue;
+                if (z.InNodeScroll)
+                {
+                    if (!nodesViewportRc.Contains(pt)) continue;
+                    Rectangle r = z.Rect;
+                    r.Offset(0, -nodeScrollY);
+                    if (r.Contains(pt)) return i;
+                }
+                else if (z.Rect.Contains(pt))
+                {
+                    return i;
+                }
             }
             return -1;
         }
 
-        void SetHot(int i, int part)
+        void SetHot(int idx)
         {
-            if (!Actionable(i, part)) i = part = -1;
-            if (i == hot && part == hotPart) return;
-            hot = i;
-            hotPart = part;
-            hoverTimer.Stop();
-            Row r = Target(i, part);
-            if (r != null && r.Submenu != null && !IsChildOpen(i, part)) hoverTimer.Start();                 // 悬停一会儿展开子菜单
-            else if (r != null && r.Submenu == null && childOf >= 0) { CloseChild(); Activate(); } // 移到别的行就收起子菜单
+            if (idx == hotIndex) return;
+            hotIndex = idx;
+            Cursor = idx >= 0 ? Cursors.Hand : Cursors.Default;
             Invalidate();
         }
 
-        void ScrollTo(int y)
+        void ScrollNodesTo(int y)
         {
-            int max = Math.Max(0, contentH - Height);
+            int max = Math.Max(0, nodeContentH - nodesViewportRc.Height);
             int ny = Math.Max(0, Math.Min(y, max));
-            if (ny != scrollY) { scrollY = ny; Invalidate(); }
-        }
-
-        void EnsureVisible(int i)
-        {
-            if (i < 0 || i >= rects.Length || contentH <= Height) return;
-            if (rects[i].Top - scrollY < S(Pad)) ScrollTo(rects[i].Top - S(Pad));
-            else if (rects[i].Bottom - scrollY > Height - S(Pad)) ScrollTo(rects[i].Bottom - Height + S(Pad));
-        }
-
-        void HotFromMouse(Point p)
-        {
-            int part;
-            int i = HitTest(p, out part);
-            SetHot(i, part);
+            if (ny != nodeScrollY) { nodeScrollY = ny; Invalidate(); }
         }
 
         protected override void OnMouseWheel(MouseEventArgs e)
         {
             base.OnMouseWheel(e);
-            if (contentH <= Height) return;
-            ScrollTo(scrollY - e.Delta / 120 * S(RowH) * 3);
-            HotFromMouse(e.Location);
+            if (model.View != CockpitView.Nodes || nodeContentH <= nodesViewportRc.Height) return;
+            ScrollNodesTo(nodeScrollY - e.Delta / 120 * S(NodeRowH) * 2);
+            SetHot(HitTest(e.Location));
         }
 
-        protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); HotFromMouse(e.Location); }
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); if (childOf < 0) SetHot(-1, -1); }
-        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); pressed = true; }
+        protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); SetHot(HitTest(e.Location)); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); SetHot(-1); }
+        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (e.Button == MouseButtons.Left) pressed = true; }
 
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
-            bool wasPressed = pressed;
+            bool was = pressed;
             pressed = false;
-            int part;
-            int i = HitTest(e.Location, out part);
-            if (wasPressed && i >= 0) RunRow(i, part);
+            if (!was || e.Button != MouseButtons.Left) return;
+            int i = HitTest(e.Location);
+            if (i >= 0) ActivateZone(i);
+        }
+
+        void ActivateZone(int i)
+        {
+            if (i < 0 || i >= zones.Count) return;
+            HitZone z = zones[i];
+            if (!z.Enabled || z.Click == null) return;
+            Action act = z.Click;
+            if (!z.KeepOpen) CloseMenu();
+            BeginInvoke(act);
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
-            Row r = Target(hot, hotPart);
-            bool inParts = hot >= 0 && hot < rows.Count && rows[hot].Parts != null;
             switch (keyData)
             {
-                case Keys.Up: MoveHot(-1); return true;
-                case Keys.Down:
-                case Keys.Tab: MoveHot(1); return true;
-                case Keys.Right:
-                    if (inParts && MovePart(1)) return true;
-                    if (r != null && r.Submenu != null) { OpenChild(hot, hotPart); if (child != null) child.MoveHot(1); }
+                case Keys.Escape:
+                    if (model.View == CockpitView.Nodes && OnBackToMain != null) { OnBackToMain(); return true; }
+                    if (model.MoreExpanded && OnToggleMore != null) { OnToggleMore(); return true; }
+                    CloseMenu();
                     return true;
                 case Keys.Left:
-                    if (inParts && MovePart(-1)) return true;
-                    if (parent != null) { CloseMenu(); parent.Activate(); }
+                    if (model.View == CockpitView.Nodes && OnBackToMain != null) { OnBackToMain(); return true; }
+                    MoveHot(-1);
+                    return true;
+                case Keys.Up:
+                    MoveHot(-1);
+                    return true;
+                case Keys.Down:
+                case Keys.Tab:
+                case Keys.Right:
+                    MoveHot(1);
                     return true;
                 case Keys.Enter:
-                case Keys.Space: if (hot >= 0) RunRow(hot, hotPart); return true;
-                case Keys.Escape:
-                    if (parent != null) { CloseMenu(); parent.Activate(); }
-                    else CloseMenu();
+                case Keys.Space:
+                    if (hotIndex >= 0) ActivateZone(hotIndex);
                     return true;
             }
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
-        bool MovePart(int dir)
-        {
-            for (int p = hotPart + dir; p >= 0 && p < rows[hot].Parts.Count; p += dir)
-                if (Actionable(hot, p)) { SetHot(hot, p); return true; }
-            return false;
-        }
-
         void MoveHot(int dir)
         {
-            int n = rows.Count;
-            if (n == 0) return;
-            int i = hot < 0 ? (dir > 0 ? -1 : n) : hot;
-            for (int k = 0; k < n; k++)
+            if (zones.Count == 0) return;
+            int idx = hotIndex < 0 ? (dir > 0 ? -1 : zones.Count) : hotIndex;
+            for (int k = 0; k < zones.Count; k++)
             {
-                i += dir;
-                if (i >= n) i = 0;
-                if (i < 0) i = n - 1;
-                int part = -1;
-                if (rows[i].Parts != null)
+                idx += dir;
+                if (idx >= zones.Count) idx = 0;
+                if (idx < 0) idx = zones.Count - 1;
+                if (zones[idx].Enabled && zones[idx].Click != null)
                 {
-                    // 分段落在选中的那一段，方格落在第一格
-                    part = Math.Max(0, rows[i].Parts.FindIndex(delegate(Row p) { return p.Selected; }));
-                    while (part < rows[i].Parts.Count && !Actionable(i, part)) part++;
+                    SetHot(idx);
+                    if (zones[idx].InNodeScroll)
+                    {
+                        Rectangle r = zones[idx].Rect;
+                        if (r.Top - nodeScrollY < nodesViewportRc.Top) ScrollNodesTo(r.Top - nodesViewportRc.Top);
+                        else if (r.Bottom - nodeScrollY > nodesViewportRc.Bottom) ScrollNodesTo(r.Bottom - nodesViewportRc.Bottom);
+                    }
+                    return;
                 }
-                if (Actionable(i, part)) { SetHot(i, part); EnsureVisible(i); return; }
             }
-        }
-
-        void RunRow(int i, int part)
-        {
-            Row r = Target(i, part);
-            if (r == null) return;
-            if (r.Submenu != null)
-            {
-                if (IsChildOpen(i, part)) { CloseChild(); Activate(); Invalidate(); }
-                else OpenChild(i, part);
-                return;
-            }
-            Action act = r.Click;
-            if (act == null) return;
-            PopupMenu root = this;
-            while (root.parent != null) root = root.parent;
-            if (!r.KeepOpen) root.CloseMenu(); // 先把整串菜单收起，再执行动作
-            root.BeginInvoke(act);
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing)
-            {
-                hoverTimer.Dispose();
-                if (child != null) child.Dispose();
-                DisposeFonts();
-            }
+            if (disposing) DisposeFonts();
             base.Dispose(disposing);
+        }
+    }
+
+    // ═══════════════════════════ 离线高保真 GDI+ 渲染取证（--render-preview） ═══════════════════════════
+    static class PreviewRenderer
+    {
+        public static void RenderAll(string outDir)
+        {
+            Directory.CreateDirectory(outDir);
+            using (PopupMenu menu = new PopupMenu())
+            {
+                // 01: 主视图 · 深色雾紫晴图 · 175% DPI（168）
+                Save(menu.RenderPreviewBitmap(MakeMainModel(true, true, false, false), TrayTheme.Create("mist-atlas", true), 168, true),
+                    Path.Combine(outDir, "01-main-dark-mist.png"));
+
+                // 02: 主视图 · 浅色雾紫晴图 · 175% DPI（展示双独立开关可同时亮起与高对比度）
+                Save(menu.RenderPreviewBitmap(MakeMainModel(true, true, true, false), TrayTheme.Create("mist-atlas", false), 168, true),
+                    Path.Combine(outDir, "02-main-light-mist.png"));
+
+                // 03: 原地展开「更多」抽屉态 · 深色 · 175% DPI
+                Save(menu.RenderPreviewBitmap(MakeMainModel(true, true, false, true), TrayTheme.Create("mist-atlas", true), 168, true),
+                    Path.Combine(outDir, "03-expanded-more-dark.png"));
+
+                // 04: 单窗内钻入「切换节点」视图 · 深色 · 175% DPI
+                Save(menu.RenderPreviewBitmap(MakeNodesModel(), TrayTheme.Create("mist-atlas", true), 168, true),
+                    Path.Combine(outDir, "04-nodes-drill-dark.png"));
+
+                // 05: 代理关闭 / 直连态 · 深色 · 175% DPI
+                Save(menu.RenderPreviewBitmap(MakeOffModel(), TrayTheme.Create("mist-atlas", true), 168, true),
+                    Path.Combine(outDir, "05-off-state-dark.png"));
+
+                // 06: 其余无绿配色对比条（赤陶松烟 / 紫藤樱雾 / 晚照藕荷 / 银杏桂月 / 晨沙暖岩 / 螺钿微霞 / 炭黑线路）
+                RenderPalettesStrip(menu, Path.Combine(outDir, "06-palettes-strip.png"));
+            }
+        }
+
+        static CockpitModel MakeMainModel(bool running, bool tunOn, bool sysOn, bool moreExpanded)
+        {
+            CockpitModel m = new CockpitModel();
+            m.View = CockpitView.Main;
+            m.Running = running;
+            m.Live = running && (tunOn || sysOn);
+            m.ProxyOn = m.Live;
+            m.StatusText = "运行中 · 147 ms";
+            m.ExitCode = "HK";
+            m.ExitTitle = "香港 01 · IEPL";
+            m.Mode = "rule";
+            m.ModeEnabled = running;
+            m.TunOn = tunOn;
+            m.SysProxyOn = sysOn;
+            m.QuotaHint = "剩 62.4G";
+            m.QuotaTone = Tone.Dim;
+            m.MoreExpanded = moreExpanded;
+            m.DnsState = "on";
+            return m;
+        }
+
+        static CockpitModel MakeOffModel()
+        {
+            CockpitModel m = new CockpitModel();
+            m.View = CockpitView.Main;
+            m.Running = false;
+            m.Live = false;
+            m.ProxyOn = false;
+            m.StatusText = "代理已关 · 直连";
+            m.ExitTitle = "未开启代理";
+            m.Mode = "direct";
+            m.ModeEnabled = false;
+            m.TunOn = false;
+            m.SysProxyOn = false;
+            m.QuotaHint = "剩 62.4G";
+            m.DnsState = "off";
+            m.RestartEnabled = false;
+            return m;
+        }
+
+        static CockpitModel MakeNodesModel()
+        {
+            CockpitModel m = new CockpitModel();
+            m.View = CockpitView.Nodes;
+            m.Running = true;
+            m.Live = true;
+            m.ProxyOn = true;
+            m.Groups = new List<string>(new string[] { "默认出口", "香港组", "美国组", "全部节点" });
+            m.ActiveGroup = "香港组";
+            m.Nodes.Add(MakeNode("🇭🇰 香港 01 · IEPL", "HK", "香港 01 · IEPL", true, 48));
+            m.Nodes.Add(MakeNode("🇭🇰 香港 02 · BGP", "HK", "香港 02 · BGP", false, 86));
+            m.Nodes.Add(MakeNode("🇯🇵 日本 01 · 东京", "JP", "日本 01 · 东京", false, 71));
+            m.Nodes.Add(MakeNode("🇸🇬 新加坡 01 · 狮城", "SG", "新加坡 01 · 狮城", false, 112));
+            m.Nodes.Add(MakeNode("🇭🇰 香港 04 · 备用", "HK", "香港 04 · 备用", false, 312));
+            m.Nodes.Add(MakeNode("🇹🇼 台湾 01 · 台北", "TW", "台湾 01 · 台北", false, 0));
+            m.Nodes.Add(MakeNode("🇺🇸 美国 02 · 洛杉矶", "US", "美国 02 · 洛杉矶", false, 164));
+            m.Nodes.Add(MakeNode("🇺🇸 美国 03 · 家宽", "US", "美国 03 · 家宽", false, 486));
+            return m;
+        }
+
+        static NodeItem MakeNode(string raw, string code, string display, bool selected, int delay)
+        {
+            NodeItem n = new NodeItem();
+            n.RawName = raw; n.Code = code; n.DisplayName = display; n.Selected = selected; n.Delay = delay;
+            return n;
+        }
+
+        static void RenderPalettesStrip(PopupMenu menu, string path)
+        {
+            // 其余 7 套无绿配色（4 列 × 2 行，末格附赤陶松烟浅色对照，全面检验深浅双态）
+            string[] ids = new string[]
+            {
+                "terracotta-pine", "wisteria-sakura", "sunset-lotus", "ginkgo-osmanthus",
+                "amber-sand", "mother-of-pearl", "transit-classic", "terracotta-pine"
+            };
+            bool[] darks = new bool[]
+            {
+                true, false, true, false,
+                true, false, true, false
+            };
+            string[] codes = new string[] { "JP", "HK", "US", "SG", "TW", "HK", "US", "JP" };
+            string[] exits = new string[]
+            {
+                "日本 01 · 东京", "香港 01 · IEPL", "美国 02 · 洛杉矶", "新加坡 01 · 狮城",
+                "台湾 01 · 台北", "香港 02 · BGP", "美国 01 · 圣何塞", "日本 02 · 大阪"
+            };
+            int[] delays = new int[] { 71, 48, 164, 112, 92, 86, 188, 94 };
+
+            int dpi = 120; // 125% DPI 紧凑横条
+            List<Bitmap> cards = new List<Bitmap>();
+            List<string> captions = new List<string>();
+            for (int i = 0; i < ids.Length; i++)
+            {
+                TrayTheme t = TrayTheme.Create(ids[i], darks[i]);
+                CockpitModel m = MakeMainModel(true, i != 5, i % 3 == 1 || i == 5, false);
+                m.ExitCode = codes[i];
+                m.ExitTitle = exits[i];
+                m.StatusText = "运行中 · " + delays[i] + " ms";
+                cards.Add(menu.RenderPreviewBitmap(m, t, dpi, true));
+                captions.Add(t.DisplayName + " · " + t.Id + " (" + (darks[i] ? "深色" : "浅色") + ")");
+            }
+
+            int cols = 4, rows = 2;
+            int cellW = cards[0].Width, cellH = cards[0].Height;
+            int gapX = 16, gapY = 20, labelH = 26, pad = 22;
+            int outW = pad * 2 + cols * cellW + (cols - 1) * gapX;
+            int outH = pad * 2 + rows * (cellH + labelH) + (rows - 1) * gapY;
+
+            using (Bitmap bmp = new Bitmap(outW, outH, PixelFormat.Format32bppRgb))
+            using (Graphics g = Graphics.FromImage(bmp))
+            using (Font capFont = new Font(FontProbe.First("Microsoft YaHei UI", "Segoe UI") ?? "Segoe UI", 13f, FontStyle.Bold, GraphicsUnit.Pixel))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.Clear(Color.FromArgb(255, 0x18, 0x16, 0x1D));
+
+                for (int i = 0; i < cards.Count; i++)
+                {
+                    int col = i % cols, row = i / cols;
+                    int x = pad + col * (cellW + gapX);
+                    int y = pad + row * (cellH + labelH + gapY);
+                    TrayArt.DrawText(g, captions[i], capFont, new Rectangle(x + 8, y, cellW - 16, labelH),
+                        Color.FromArgb(255, 0xE6, 0xE0, 0xE9), StringAlignment.Center);
+                    g.DrawImage(cards[i], x, y + labelH);
+                }
+                bmp.Save(path, ImageFormat.Png);
+            }
+            foreach (Bitmap b in cards) b.Dispose();
+        }
+
+        static void Save(Bitmap bmp, string path)
+        {
+            using (bmp) bmp.Save(path, ImageFormat.Png);
         }
     }
 
     // ═══════════════════════════ 工具 ═══════════════════════════
     static class KitText
     {
-        // 去掉开头的国旗，只留名字
         public static string Plain(string name) { string code; return KitArt.SplitRegion(name, out code); }
     }
 
@@ -3136,7 +4914,7 @@ namespace MihomoTray
         {
             foreach (string c in candidates)
             {
-                try { using (new FontFamily(c)) return c; } // 未安装会抛 ArgumentException
+                try { using (new FontFamily(c)) return c; }
                 catch { }
             }
             return null;
@@ -3161,10 +4939,9 @@ namespace MihomoTray
             using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) return Math.Max(96, (int)g.DpiX);
         }
 
-        // 托盘图标像素尺寸 = 主屏 DPI 下的 SM_CXSMICON（175% → 28px）
         public static int TrayIconSize()
         {
-            int dpi = At(new Point(0, 0)); // (0,0) 必在主屏
+            int dpi = At(new Point(0, 0));
             try
             {
                 int s = Native.GetSystemMetricsForDpi(49 /* SM_CXSMICON */, (uint)dpi);
@@ -3178,7 +4955,6 @@ namespace MihomoTray
 
     static class IconLoader
     {
-        // LoadIconWithScaleDown：从 ico 里取更大的一档高质量缩小到目标尺寸，而不是把 16px 放大
         public static Icon Load(string path, int size)
         {
             if (File.Exists(path))
@@ -3214,6 +4990,8 @@ namespace MihomoTray
         [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
         [DllImport("comctl32.dll", CharSet = CharSet.Unicode)]
         public static extern int LoadIconWithScaleDown(IntPtr hinst, string name, int cx, int cy, out IntPtr hicon);
+        [DllImport("wininet.dll", SetLastError = true)]
+        public static extern bool InternetSetOptionW(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength);
 
         [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         static extern IntPtr OpenSCManager(string machine, string database, uint access);
@@ -3225,7 +5003,6 @@ namespace MihomoTray
         [DllImport("advapi32.dll", SetLastError = true)]
         static extern bool CloseServiceHandle(IntPtr h);
 
-        // 需要 SERVICE_CHANGE_CONFIG 权限；没有就返回 false，由调用方回退 UAC
         public static bool SetServiceAutoStart(string name)
         {
             const uint NoChange = 0xFFFFFFFF;

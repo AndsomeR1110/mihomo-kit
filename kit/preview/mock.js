@@ -160,7 +160,7 @@
   });
 
   const sw = st.sw = {
-    on: true, way: 'tun', mode: 'rule', guard: 'off', to: 'HK',
+    on: true, way: 'tun', tun: true, system_proxy: false, mode: 'rule', guard: 'off', to: 'HK',
     custom: { claude: 'US' },
     sites: [['example-school.edu', 'direct'], ['process:Telegram.exe', 'SG']],
     changes: [],
@@ -176,9 +176,11 @@
   const view = () => {
     const chain = sw.to === 'auto' ? ['默认出口', '自动选择', best('auto')] : resolveChain('默认出口');
     const end = chain[chain.length - 1];
+    const tun = 'tun' in sw ? !!sw.tun : (sw.on && sw.way === 'tun');
+    const sys = 'system_proxy' in sw ? !!sw.system_proxy : (sw.on && sw.way === 'system');
     return {
-      running: st.kernel.running, on: sw.on && sw.mode !== 'direct', way: sw.way, tun: sw.on && sw.way === 'tun',
-      system_proxy: sw.on && sw.way === 'system', can_system_proxy: true, mode: sw.mode, dns_guard: sw.guard, choices: choices(),
+      running: st.kernel.running, on: (tun || sys) && sw.mode !== 'direct', way: sw.way, tun,
+      system_proxy: sys, can_system_proxy: true, mode: sw.mode, dns_guard: sw.guard, choices: choices(),
       exit: { group: '默认出口', choice: sw.to, node: end, region: reg(end), delay: delayOf(end), chain },
     };
   };
@@ -331,13 +333,27 @@ rules:
 
   // ---- 路由注册 ----
   R['GET /api/health'] = () => ({ app: 'mihomo-kit', version: st.update.current });
-  R['GET /api/status'] = () => ({ version: st.update.current, kernel: { ...st.kernel, mode: sw.mode, tun: sw.way === 'tun', chain: view().exit.chain, delay: view().exit.delay }, update: st.update });
+  R['GET /api/status'] = () => ({ version: st.update.current, kernel: { ...st.kernel, mode: sw.mode, tun: view().tun, chain: view().exit.chain, delay: view().exit.delay }, update: st.update });
   R['GET /api/update'] = R['POST /api/update/check'] = () => st.update;
   R['POST /api/update/apply'] = () => { const u = st.update; u.state = 'downloading'; u.progress = 0; const t = setInterval(() => { u.progress += 9; if (u.progress >= 100) { clearInterval(t); u.state = 'applying'; setTimeout(() => { Object.assign(u, { state: 'idle', available: false, notify: false, last: { ok: true, from: '1.2.0', to: '1.3.0', at: new Date() } }); }, 2500); } }, 300); return u; };
   R['POST /api/update/skip'] = (q, b) => { st.update.skipped = !!b.version; st.update.notify = !b.version; return st.update; };
   R['POST /api/update/snooze'] = () => { st.update.notify = false; return st.update; };
+  const LEGACY_PALETTES = { 'celadon-bamboo': 'wisteria-sakura', 'tundra-sand': 'amber-sand' };
+  const VALID_PALETTES = new Set(['mist-atlas', 'terracotta-pine', 'wisteria-sakura', 'sunset-lotus', 'ginkgo-osmanthus', 'amber-sand', 'mother-of-pearl', 'transit-classic']);
+  const VALID_THEMES = new Set(['auto', 'light', 'dark']);
   R['GET /api/settings'] = () => st.settings;
-  R['PATCH /api/settings'] = (q, b) => Object.assign(st.settings, b);
+  R['PATCH /api/settings'] = (q, b = {}) => {
+    const next = { ...b };
+    if ('palette' in next) {
+      const p = LEGACY_PALETTES[next.palette] || next.palette;
+      if (!VALID_PALETTES.has(p)) throw mockError('bad_palette', '不支持的配色方案');
+      next.palette = p;
+    }
+    if ('theme' in next && !VALID_THEMES.has(next.theme)) {
+      throw mockError('bad_theme', '外观明暗可以是 auto、light 或 dark');
+    }
+    return Object.assign(st.settings, next);
+  };
   R['GET /api/quota'] = quotaView;
   R['POST /api/quota/refresh'] = () => { subscriptions.forEach((s) => { s.at = new Date().toISOString(); }); return quotaView(); };
   R['GET /api/subscriptions'] = () => ({
@@ -431,7 +447,7 @@ rules:
   const allowLan = () => /^allow-lan:\s*true\s*$/m.test(configText);
   R['GET /api/kernel'] = () => ({
     running: st.kernel.running, version: st.kernel.running ? st.kernel.version : '', allow_lan: allowLan(),
-    mixed_port: st.kernel.mixed_port, mode: sw.mode, tun: st.kernel.running && sw.on && sw.way === 'tun',
+    mixed_port: st.kernel.mixed_port, mode: sw.mode, tun: st.kernel.running && view().tun,
     rule_providers: st.kernel.running ? ruleProviders : [],
   });
   R['PATCH /api/kernel'] = (q, { allow_lan } = {}) => {
@@ -470,11 +486,36 @@ rules:
   });
 
   R['GET /api/switch'] = view;
-  R['POST /api/switch'] = (q, b) => {
-    if ('on' in b) { sw.on = b.on; if (b.on && sw.mode === 'direct') sw.mode = 'rule'; }
-    if (b.way) sw.way = b.way;
+  R['POST /api/switch'] = (q, b = {}) => {
     if (b.mode) sw.mode = b.mode;
     if ('dns_guard' in b) sw.guard = b.dns_guard ? 'on' : 'off';
+    if ('on' in b) {
+      sw.on = !!b.on;
+      if (b.way) sw.way = b.way;
+      if (sw.on) {
+        if (sw.mode === 'direct') sw.mode = 'rule';
+        sw.tun = sw.way === 'tun';
+        sw.system_proxy = sw.way === 'system';
+      } else {
+        sw.tun = false;
+        sw.system_proxy = false;
+      }
+    } else if (b.way) {
+      sw.way = b.way;
+      if (sw.tun || sw.system_proxy) {
+        sw.tun = sw.way === 'tun';
+        sw.system_proxy = sw.way === 'system';
+      }
+    }
+    if (typeof b.tun === 'boolean') {
+      sw.tun = b.tun;
+      if (b.tun) { st.kernel.running = true; sw.way = 'tun'; }
+    }
+    if (typeof b.system_proxy === 'boolean') {
+      sw.system_proxy = b.system_proxy;
+      if (b.system_proxy) st.kernel.running = true;
+    }
+    sw.on = sw.tun || sw.system_proxy;
     return view();
   };
   R['POST /api/exit'] = (q, b) => {

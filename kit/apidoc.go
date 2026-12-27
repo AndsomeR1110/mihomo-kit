@@ -33,7 +33,9 @@ var endpoints = []endpoint{
 		{"on", "boolean", "true 打开代理，false 全部直连", nil, false},
 		{"way", "string", "tun = 全局接管（所有程序，推荐）；system = 只设系统代理", []string{"tun", "system"}, false},
 		{"mode", "string", "rule = 按规则分流（日常）；global = 全走默认出口；direct = 全直连", []string{"rule", "global", "direct"}, false},
-		{"dns_guard", "boolean", "防 DNS 泄露。打开后校园网登录页这类内网网站会打不开", nil, false}}},
+		{"dns_guard", "boolean", "防 DNS 泄露。打开后校园网登录页这类内网网站会打不开", nil, false},
+		{"tun", "boolean", "单独开关 TUN 全局接管，不影响系统代理", nil, false},
+		{"system_proxy", "boolean", "单独开关系统代理，不影响 TUN", nil, false}}},
 	{"POST", "/api/exit", "kit_exit", "换默认出口（换国家）", "没有单独指定的境外网站都从这里出去。订阅里有、配置里还没有的国家会自动补上分组。换完会断开旧连接，程序自己重连。", []param{
 		{"to", "string", toHelp, nil, true}, forceArg}},
 	{"GET", "/api/routes", "kit_routes", "看哪个服务走哪", "每个服务（ChatGPT、Claude、YouTube…）现在按哪条规则、从哪个节点出去，以及单独指定过的网站和程序。", []param{
@@ -99,7 +101,9 @@ var endpoints = []endpoint{
 	{"GET", "/api/settings", "", "助手自己的设置", "", nil},
 	{"PATCH", "/api/settings", "", "改助手自己的设置", "只写要改的项。", []param{
 		{"update_check", "boolean", "自动查新版", nil, false}, {"autostart", "boolean", "随登录启动", nil, false}, {"usage_record", "boolean", "记录用量", nil, false},
-		{"usage_sites", "boolean", "记到主域名", nil, false}, {"usage_days", "integer", "明细留多少天", nil, false}}},
+		{"usage_sites", "boolean", "记到主域名", nil, false}, {"usage_days", "integer", "明细留多少天", nil, false},
+		{"palette", "string", "外观配色 ID（8 套无绿配色）", []string{"mist-atlas", "terracotta-pine", "wisteria-sakura", "sunset-lotus", "ginkgo-osmanthus", "amber-sand", "mother-of-pearl", "transit-classic"}, false},
+		{"theme", "string", "外观明暗", []string{"auto", "light", "dark"}, false}}},
 	{"GET", "/api/panel", "", "进阶面板 zashboard 的免密地址", "地址里带内核密钥，别外传。", nil},
 	{"GET", "/api/agent", "", "接入方法要用的几个路径", "", nil},
 	{"GET", "/api/openapi.json", "", "这份说明的 OpenAPI 版", "", nil},

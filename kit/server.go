@@ -348,12 +348,14 @@ func (a *App) apiShutdown(*http.Request) (any, error) {
 // ---------- 设置 ----------
 
 type settingsView struct {
-	UpdateCheck bool `json:"update_check"`
-	Autostart   bool `json:"autostart"`
-	UsageRecord bool `json:"usage_record"` // 记用量
-	UsageSites  bool `json:"usage_sites"`  // 记到主域名；关掉只记到服务
-	UsageDays   int  `json:"usage_days"`   // 明细留多少天
-	Port        int  `json:"port"`
+	UpdateCheck bool   `json:"update_check"`
+	Autostart   bool   `json:"autostart"`
+	UsageRecord bool   `json:"usage_record"` // 记用量
+	UsageSites  bool   `json:"usage_sites"`  // 记到主域名；关掉只记到服务
+	UsageDays   int    `json:"usage_days"`   // 明细留多少天
+	Port        int    `json:"port"`
+	Palette     string `json:"palette,omitempty"`
+	Theme       string `json:"theme,omitempty"`
 }
 
 func (a *App) settingsView() settingsView {
@@ -362,25 +364,50 @@ func (a *App) settingsView() settingsView {
 	if days == 0 {
 		days = usageDetailDays
 	}
+	pal, ok := normalizePalette(s.Palette)
+	if !ok {
+		pal = ""
+	}
+	thm, ok := normalizeTheme(s.Theme)
+	if !ok {
+		thm = ""
+	}
 	return settingsView{UpdateCheck: !s.UpdateCheckOff, Autostart: autostartOn(a.paths), Port: a.port,
-		UsageRecord: !s.UsageOff, UsageSites: !s.UsageHideSites, UsageDays: days}
+		UsageRecord: !s.UsageOff, UsageSites: !s.UsageHideSites, UsageDays: days, Palette: pal, Theme: thm}
 }
 
 func (a *App) apiSettings(*http.Request) (any, error) { return a.settingsView(), nil }
 
 func (a *App) apiSettingsPatch(r *http.Request) (any, error) {
 	var in struct {
-		UpdateCheck *bool `json:"update_check"`
-		Autostart   *bool `json:"autostart"`
-		UsageRecord *bool `json:"usage_record"`
-		UsageSites  *bool `json:"usage_sites"`
-		UsageDays   *int  `json:"usage_days"`
+		UpdateCheck *bool   `json:"update_check"`
+		Autostart   *bool   `json:"autostart"`
+		UsageRecord *bool   `json:"usage_record"`
+		UsageSites  *bool   `json:"usage_sites"`
+		UsageDays   *int    `json:"usage_days"`
+		Palette     *string `json:"palette"`
+		Theme       *string `json:"theme"`
 	}
 	if err := readBody(r, &in); err != nil {
 		return nil, err
 	}
 	if in.UsageDays != nil && (*in.UsageDays < 1 || *in.UsageDays > usageKeepDays) {
 		return nil, fail(http.StatusBadRequest, "bad_days", "明细可以留 1 到 %d 天", usageKeepDays)
+	}
+	var palette, theme string
+	if in.Palette != nil {
+		var ok bool
+		palette, ok = normalizePalette(*in.Palette)
+		if !ok {
+			return nil, fail(http.StatusBadRequest, "bad_palette", "不支持的配色方案")
+		}
+	}
+	if in.Theme != nil {
+		var ok bool
+		theme, ok = normalizeTheme(*in.Theme)
+		if !ok {
+			return nil, fail(http.StatusBadRequest, "bad_theme", "外观明暗可以是 auto、light 或 dark")
+		}
 	}
 	if in.Autostart != nil {
 		_ = a.settings.Update(func(s *Settings) { s.AutostartSet = true })
@@ -400,6 +427,12 @@ func (a *App) apiSettingsPatch(r *http.Request) (any, error) {
 		}
 		if in.UsageDays != nil {
 			s.UsageDays = *in.UsageDays
+		}
+		if in.Palette != nil {
+			s.Palette = palette
+		}
+		if in.Theme != nil {
+			s.Theme = theme
 		}
 	})
 	return a.settingsView(), err

@@ -1,6 +1,6 @@
 // 外观：八套配色和明暗。当前选的是哪套就写在 <html> 的 data-palette、data-theme 上（没有 data-theme 是跟随系统），
 // 颜色都在 themes.css，打开页面时由 theme-boot.js 先读一遍
-import { h } from './core.js';
+import { h, api } from './core.js';
 
 import { icon } from './ferry.js';
 const legacy = { 'celadon-bamboo': 'wisteria-sakura', 'tundra-sand': 'amber-sand' };
@@ -22,6 +22,8 @@ export function choose(key, value) {
   if (key === 'palette') {
     value = legacy[value] || value;
     if (!PALETTES.some(([id]) => id === value)) return;
+  } else if (key === 'theme' && !MODES.some(([id]) => id === value)) {
+    return;
   }
   if (key === 'lg') root.dataset.transparency = value;
   else if (key === 'theme' && value === 'auto') delete root.dataset.theme; else root.dataset[key] = value;
@@ -31,6 +33,9 @@ export function choose(key, value) {
   if (u.searchParams.has(key)) { u.searchParams.delete(key); history.replaceState(null, '', u); }
   document.dispatchEvent(new Event('appearance'));
   mark(document);
+  if ((key === 'palette' || key === 'theme') && typeof fetch === 'function') {
+    api('PATCH', '/api/settings', { [key]: value }).catch(() => {});
+  }
 }
 
 export function lookPicker() {

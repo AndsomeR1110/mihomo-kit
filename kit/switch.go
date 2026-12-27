@@ -18,10 +18,14 @@ import (
 // 切换：开 / 关代理、选国家和地区、单独给某个服务或网站指定出口。
 // 能用内核接口马上改的就马上改；要改分组和规则的走 Changer（先检查、能撤销）。
 type Switcher struct {
-	app     *App
-	changer *Changer
-	explain *Explainer
-	mu      sync.Mutex // 一次只做一个切换
+	app      *App
+	changer  *Changer
+	explain  *Explainer
+	mu       sync.Mutex // 一次只做一个切换
+	sysGet   func() (string, error)
+	sysSet   func(string) error
+	startSvc func(Paths) error
+	flush    func()
 
 	mapMu  sync.Mutex
 	mapKey string
@@ -30,7 +34,10 @@ type Switcher struct {
 }
 
 func newSwitcher(a *App) *Switcher {
-	return &Switcher{app: a, changer: &Changer{paths: a.paths, kernel: a.kernel}, explain: &Explainer{paths: a.paths, kernel: a.kernel}}
+	return &Switcher{
+		app: a, changer: &Changer{paths: a.paths, kernel: a.kernel}, explain: &Explainer{paths: a.paths, kernel: a.kernel},
+		sysGet: sysProxyGet, sysSet: sysProxySet, startSvc: startKernel, flush: flushDNS,
+	}
 }
 
 const (
@@ -187,7 +194,7 @@ func (s *Switcher) way() string {
 func (s *Switcher) View() switchView {
 	k := s.app.kernel
 	v := switchView{Way: s.way(), Choices: []exitChoice{}, DNSGuard: s.dnsGuard()}
-	cur, err := sysProxyGet()
+	cur, err := s.sysGet()
 	v.CanSystem = err == nil
 	v.SystemProxy = cur != "" && cur == s.proxyAddr()
 	if !v.SystemProxy {
@@ -261,7 +268,7 @@ func (s *Switcher) setTun(on bool) error {
 	if c.Tun.Enable != on {
 		return fail(http.StatusConflict, "tun_failed", "内核没能%s全局接管，多半是没有以系统服务的方式运行", map[bool]string{true: "打开", false: "关掉"}[on])
 	}
-	flushDNS()
+	s.flush()
 	return s.keep("tun", "enable", strconv.FormatBool(on))
 }
 
@@ -286,15 +293,15 @@ func (s *Switcher) setMode(mode string) error {
 
 func (s *Switcher) setSystemProxy(on bool) error {
 	addr := s.proxyAddr()
-	cur, err := sysProxyGet()
+	cur, err := s.sysGet()
 	if err != nil {
 		return err
 	}
 	switch {
 	case on && cur != addr:
-		err = sysProxySet(addr)
+		err = s.sysSet(addr)
 	case !on && cur == addr: // 指着别的代理软件的，不动
-		err = sysProxySet("")
+		err = s.sysSet("")
 	}
 	if err != nil {
 		return err
@@ -302,21 +309,56 @@ func (s *Switcher) setSystemProxy(on bool) error {
 	return s.app.settings.Update(func(x *Settings) { x.SystemProxy, x.SystemProxyPaused = on, false })
 }
 
+func (s *Switcher) ensureKernel() error {
+	if s.app.kernel.version() != "" {
+		return nil
+	}
+	if s.startSvc(s.app.paths) == nil {
+		for i := 0; i < 20 && s.app.kernel.version() == ""; i++ {
+			time.Sleep(500 * time.Millisecond)
+		}
+	}
+	return s.needKernel()
+}
+
+// toggleTun 单独开关 TUN，不影响系统代理状态
+func (s *Switcher) toggleTun(on bool) error {
+	if !on {
+		if s.app.kernel.version() == "" {
+			return nil
+		}
+		return s.setTun(false)
+	}
+	if err := s.ensureKernel(); err != nil {
+		return err
+	}
+	if err := s.setTun(true); err != nil {
+		return err
+	}
+	return s.app.settings.Update(func(x *Settings) { x.Way = wayTun })
+}
+
+// toggleSystemProxy 单独开关系统代理，不影响 TUN 状态
+func (s *Switcher) toggleSystemProxy(on bool) error {
+	if !on {
+		return s.setSystemProxy(false)
+	}
+	if err := s.ensureKernel(); err != nil {
+		return err
+	}
+	return s.setSystemProxy(true)
+}
+
 // turn 开 / 关代理，或换一种接管办法
 func (s *Switcher) turn(on bool, way string) error {
 	if s.app.kernel.version() == "" {
 		if !on {
-			if cur, _ := sysProxyGet(); cur != "" && cur == s.proxyAddr() {
+			if cur, _ := s.sysGet(); cur != "" && cur == s.proxyAddr() {
 				return s.setSystemProxy(false)
 			}
 			return nil
 		}
-		if startKernel(s.app.paths) == nil {
-			for i := 0; i < 20 && s.app.kernel.version() == ""; i++ {
-				time.Sleep(500 * time.Millisecond)
-			}
-		}
-		if err := s.needKernel(); err != nil {
+		if err := s.ensureKernel(); err != nil {
 			return err
 		}
 	}
@@ -326,7 +368,7 @@ func (s *Switcher) turn(on bool, way string) error {
 		}
 	}
 	way = s.way()
-	cur, sysErr := sysProxyGet()
+	cur, sysErr := s.sysGet()
 	ours := sysErr == nil && cur == s.proxyAddr()
 	if !on {
 		if ours {
@@ -376,17 +418,17 @@ func (s *Switcher) loop(ctx context.Context) {
 			down++
 		}
 		s.mu.Lock()
-		cur, err := sysProxyGet()
+		cur, err := s.sysGet()
 		addr := s.proxyAddr()
 		switch {
 		case err != nil:
 		case down >= 2 && cur == addr:
-			if sysProxySet("") == nil {
+			if s.sysSet("") == nil {
 				log.Print("内核停了，先关掉系统代理，免得上不了网")
 				_ = s.app.settings.Update(func(x *Settings) { x.SystemProxyPaused = true })
 			}
 		case up && set.SystemProxyPaused && cur == "":
-			if sysProxySet(addr) == nil {
+			if s.sysSet(addr) == nil {
 				log.Print("内核回来了，重新打开系统代理")
 				_ = s.app.settings.Update(func(x *Settings) { x.SystemProxyPaused = false })
 			}
@@ -472,7 +514,7 @@ func (s *Switcher) setDNSGuard(by string, on bool) error {
 		}
 		return fail(http.StatusConflict, "tun_failed", "这台电脑的网卡接管换不到「%s」的设置，已退回原样", map[bool]string{true: "防 DNS 泄露", false: "出厂"}[on])
 	}
-	flushDNS()
+	s.flush()
 	return nil
 }
 

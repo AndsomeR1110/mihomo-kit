@@ -65,7 +65,7 @@ kit help                       全部命令
 |---|---|---|---|
 | `kit_status` | `GET /api/status` | 看总体状态 |  |
 | `kit_switch_get` | `GET /api/switch` | 看代理开关和出口 |  |
-| `kit_switch_set` | `POST /api/switch` | 开关代理、换接管办法和模式 | `on`? `way`? `mode`? `dns_guard`? |
+| `kit_switch_set` | `POST /api/switch` | 开关代理、换接管办法和模式 | `on`? `way`? `mode`? `dns_guard`? `tun`? `system_proxy`? |
 | `kit_exit` | `POST /api/exit` | 换默认出口（换国家） | `to` `force`? |
 | `kit_routes` | `GET /api/routes` | 看哪个服务走哪 | `all`? |
 | `kit_route_service` | `PUT /api/routes/service` | 让某个服务单独走一个出口 | `service` `to` `force`? |
@@ -103,7 +103,7 @@ kit help                       全部命令
 | — | `POST /api/update/skip` | 跳过这一版 | `version` |
 | — | `POST /api/update/snooze` | 过几天再提醒 | `days`? |
 | — | `GET /api/settings` | 助手自己的设置 |  |
-| — | `PATCH /api/settings` | 改助手自己的设置 | `update_check`? `autostart`? `usage_record`? `usage_sites`? `usage_days`? |
+| — | `PATCH /api/settings` | 改助手自己的设置 | `update_check`? `autostart`? `usage_record`? `usage_sites`? `usage_days`? `palette`? `theme`? |
 | — | `GET /api/panel` | 进阶面板 zashboard 的免密地址 |  |
 | — | `GET /api/agent` | 接入方法要用的几个路径 |  |
 | — | `GET /api/openapi.json` | 这份说明的 OpenAPI 版 |  |

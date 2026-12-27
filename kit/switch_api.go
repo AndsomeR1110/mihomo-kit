@@ -11,10 +11,12 @@ func (a *App) apiSwitch(*http.Request) (any, error) { return a.switcher.View(), 
 
 func (a *App) apiSwitchSet(r *http.Request) (any, error) {
 	var in struct {
-		On       *bool  `json:"on"`
-		Way      string `json:"way"`
-		Mode     string `json:"mode"`
-		DNSGuard *bool  `json:"dns_guard"`
+		On          *bool  `json:"on"`
+		Way         string `json:"way"`
+		Mode        string `json:"mode"`
+		DNSGuard    *bool  `json:"dns_guard"`
+		Tun         *bool  `json:"tun"`
+		SystemProxy *bool  `json:"system_proxy"`
 	}
 	if err := readBody(r, &in); err != nil {
 		return nil, err
@@ -53,6 +55,16 @@ func (a *App) apiSwitchSet(r *http.Request) (any, error) {
 				return nil, err
 			}
 		} else if err := a.settings.Update(func(x *Settings) { x.Way = in.Way }); err != nil {
+			return nil, err
+		}
+	}
+	if in.Tun != nil {
+		if err := s.toggleTun(*in.Tun); err != nil {
+			return nil, err
+		}
+	}
+	if in.SystemProxy != nil {
+		if err := s.toggleSystemProxy(*in.SystemProxy); err != nil {
 			return nil, err
 		}
 	}
