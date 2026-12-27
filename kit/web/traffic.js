@@ -1,10 +1,13 @@
-import { h, api, live, act, toast, bytes, plain, refresh, copyText, hashQuery, currentRoute, isRoute, nextSub, isSub, onSubCleanup } from './core.js';
+import { h, svg, api, live, act, toast, bytes, plain, refresh, copyText, hashQuery, currentRoute, isRoute, nextSub, isSub, onSubCleanup } from './core.js';
 import { amount, bars, categoryBar, color, columns, hideTip, moments, percent, quotaCard, seg, tile } from './charts.js';
 import { logLine, splitRule, ruleLabel } from './parse.js';
 import { routePill } from './route.js';
+import { destinations, go, REGION_NAME } from './switch.js';
+import { openPicker } from './command.js';
+import { icon, exitColor, policy, reconcile, inspectorHost, steps } from './ferry.js';
 import { writes, closeConnection, closeAllConnections, onExternalWrite } from './ops.js';
 
-const TABS = [['usage', '流量分析'], ['connections', '实时连接'], ['logs', '实时日志']];
+const TABS = [['connections', '实时连接'], ['usage', '流量分析'], ['logs', '实时日志']];
 const RANGES = [['today', '今天'], ['yesterday', '昨天'], ['7d', '近 7 天'], ['30d', '近 30 天'], ['month', '本月']];
 const VIAS = [['proxy', '走代理'], ['direct', '直连'], ['all', '全部']];
 const LOG_SOURCES = [['kernel', '内核日志'], ['helper', '助手日志']];
@@ -12,7 +15,7 @@ const LOG_LINES = [['80', '80 行'], ['200', '200 行'], ['500', '500 行']];
 const LOG_LEVELS = [['', '全部'], ['INFO', 'INFO'], ['WARN', 'WARN'], ['ERROR', 'ERROR']];
 
 const state = {
-  tab: 'usage',
+  tab: 'connections',
   range: 'today',
   via: 'proxy',
   table: false,
@@ -53,7 +56,7 @@ function usageTable(list) {
 }
 
 async function mountUsage(body, ctx) {
-  const quotaBox = h('.cols'), liveBox = h('div'), box = h('.sections');
+  const quotaBox = h('.cols'), liveBox = h('div'), box = h('.sections.usage-board');
   let usageSeq = 0;
   const pick = (k) => (v) => { state[k] = v; hideTip(); return draw(); };
   const drawQuota = async (path = 'GET') => {
@@ -133,7 +136,17 @@ async function mountConnections(body, ctx) {
   let latest = { total: 0, connections: [], queried: '' };
   let connError = null;
   let readSeq = 0;
-  let hovering = false;
+  let hovering = false, focused = false, picking = false, rerouting = false;
+  let lane = true, exit = '', selected = null, details = null;
+  const expanded = new Set();
+  const samples = new Map();
+  let previous = [], topKeys = [];
+  const seats = h('.seats'), band = h('.band', { 'aria-label': '按出口筛选' });
+  const hold = h('span.hold', { 'aria-live': 'polite' });
+  const summary = h('section.tf-top', null,
+    h('.cap', null, h('h2', null, '活跃大户'), h('span', null, '下载速率 · 近几秒估算'), hold), seats,
+    h('.cap', null, h('h2', null, '出口活动占比'), h('span', null, '按当前返回的连接数，点选可筛选')), band);
+  const held = () => hovering || focused || picking || rerouting || writes.closingAll || writes.connections.size > 0;
   let pendingSnapshot = null;
   const rows = new Map();
   const stat = h('span.quiet.small');
@@ -168,14 +181,150 @@ async function mountConnections(body, ctx) {
   const errorWrap = h('div', { hidden: true });
   const viewWrap = h('div', null, tableCard, emptyCard, errorWrap);
 
-  tbody.addEventListener('pointerenter', () => { hovering = true; });
-  tbody.addEventListener('pointerleave', () => {
-    if (!hovering) return;
-    hovering = false;
+  const zone = h('.zone', null, summary, viewWrap);
+  const wrap = h('.with-ins', null, zone);
+  const ins = inspectorHost(wrap, () => { selected = details = null; });
+  onSubCleanup(() => ins.destroy());
+
+  function unfreeze() {
+    if (held() || !pendingSnapshot || connError || !ctx.alive()) return;
     const snapshot = pendingSnapshot;
     pendingSnapshot = null;
-    if (snapshot && !connError) renderTable(snapshot);
-  });
+    renderTable(snapshot);
+  }
+  zone.addEventListener('pointerenter', e => { if (e.pointerType !== 'touch') hovering = true; });
+  zone.addEventListener('pointerleave', () => { hovering = false; unfreeze(); });
+  zone.addEventListener('focusin', () => { focused = true; });
+  zone.addEventListener('focusout', e => { focused = zone.contains(e.relatedTarget); unfreeze(); });
+
+  const target = c => JSON.stringify([c.host, c.chain || [], c.rule]);
+  const exitName = code => REGION_NAME[code] ? REGION_NAME[code] + '组' :
+    ({ exit: '默认出口', direct: '直连', block: '拦截', auto: '自动选择', unknown: '未知' }[code] || code);
+  const rate = n => n == null ? '—' : bytes(n) + '/秒';
+  const sampled = c => samples.get(connId(c));
+  const measure = list => {
+    const known = list.map(sampled).filter(s => s?.rate != null);
+    return known.length ? known.reduce((sum, s) => sum + s.rate, 0) : null;
+  };
+  function sample(list) {
+    const time = performance.now(), alive = new Set();
+    for (const c of list) {
+      const id = connId(c);
+      if (!id) continue;
+      alive.add(id);
+      const s = samples.get(id), down = Number(c.down) || 0;
+      if (!s || down < s.down) { samples.set(id, { time, down, rate: null, history: [] }); continue; }
+      const dt = (time - s.time) / 1000;
+      if (dt < .5) continue;
+      const speed = (down - s.down) / dt;
+      s.rate = s.rate == null ? speed : .55 * s.rate + .45 * speed;
+      s.time = time;
+      s.down = down;
+      s.history.push(s.rate);
+      if (s.history.length > 16) s.history.shift();
+    }
+    for (const key of samples.keys()) if (!alive.has(key)) samples.delete(key);
+  }
+
+  function drawSummary(list, freeze) {
+    const units = new Map(), counts = new Map();
+    for (const c of list) {
+      const key = target(c), to = policy(c.chain);
+      if (!units.has(key)) units.set(key, []);
+      units.get(key).push(c);
+      counts.set(to, (counts.get(to) || 0) + 1);
+    }
+    if (!freeze) {
+      const score = key => (measure(units.get(key)) || 0) * (topKeys.includes(key) ? 1.2 : 1);
+      topKeys = [...units.keys()].sort((a, b) => score(b) - score(a)).slice(0, 3);
+      reconcile(band, [...counts], ([to]) => to, ([to], refs) => {
+        refs.n = h('b');
+        return h('button.seg-exit', { title: exitName(to), style: { '--c': exitColor(to) }, onclick: () => {
+          exit = exit === to ? '' : to;
+          renderTable(latest, true);
+        } }, h('span', null, exitName(to)), refs.n);
+      }, (el, [to, count], refs) => {
+        el.style.flexGrow = count;
+        el.setAttribute('aria-label', `${exitName(to)} · ${count} 条 · ${Math.round(100 * count / list.length)}%`);
+        el.setAttribute('aria-pressed', String(exit === to));
+        refs.n.textContent = String(count);
+      });
+    }
+    reconcile(seats, topKeys, k => k, (key, refs) => {
+      refs.host = h('span.seat-host.ell');
+      refs.speed = h('b');
+      refs.meta = h('small.ell');
+      return h('button.seat', { onclick: () => { if (refs.c) inspect(refs.c); } }, refs.host, refs.speed, refs.meta);
+    }, (el, key, refs) => {
+      const members = units.get(key) || [], c = members[0], speed = measure(members);
+      refs.c = c;
+      el.disabled = !c;
+      refs.speed.textContent = rate(speed);
+      if (!c) { refs.meta.textContent = '已结束'; return; }
+      el.style.setProperty('--c', exitColor(policy(c.chain)));
+      el.style.setProperty('--a', heat(speed));
+      refs.host.textContent = c.host || '—';
+      refs.meta.textContent = [...new Set([exitName(policy(c.chain)), plain(c.chain?.at(-1)), members.length > 1 && '×' + members.length].filter(Boolean))].join(' · ');
+    });
+    summary.hidden = !topKeys.length;
+  }
+
+  const heat = n => !(n > 0) ? 0 : Math.min(1, Math.log10(1 + n / 2048) / 3);
+  function inspect(c) {
+    selected = c;
+    const id = connId(c);
+    const edit = h('button.btn.primary', { onclick: act(async () => {
+      if (heldByWrite() || !id) return;
+      const r = await api('GET', '/api/routes');
+      if (!ctx.alive() || selected !== c || !edit.isConnected) return;
+      picking = true;
+      const picker = openPicker({ anchor: edit, rt: ctx.rt, title: '第 1 步 · 选择新出口',
+        subtitle: c.host + ' 及其子域名', items: destinations(r.choices),
+        onClose: () => { picking = false; unfreeze(); },
+        onPick: async (name, item) => {
+          if (!ctx.alive() || heldByWrite() || !latest.connections.some(row => connId(row) === id)) return;
+          if (!confirm(`第 2 步 · 确认修改并重连\n将 ${c.host} 及其子域名分流到${name}，随后断开当前这 1 条连接。已有下载或通话会中断，应用需自行重连。${r.mode === 'rule' ? '' : '切回规则模式后生效。'}`)) return;
+          rerouting = true;
+          syncCloseAll();
+          syncAllRowButtons();
+          try {
+            const result = await go('/api/routes/site', 'PUT', { match: c.host, to: item.key });
+            if (!result) return;
+            if (!Array.isArray(result.sites)) throw new Error('写入状态不明确，请核对规则，旧连接未断开');
+            try {
+              await closeConnection(id);
+              toast('分流已写入，旧连接已断开，等待应用重连');
+            } catch (err) { toast('分流已写入，但旧连接未断开。' + err.message); }
+          } finally {
+            rerouting = false;
+            if (ctx.alive()) { syncCloseAll(); syncAllRowButtons(); unfreeze(); }
+          }
+        } });
+      if (picker) onSubCleanup(picker.close);
+    }) }, '修改分流并重连');
+    const cut = h('button.btn.danger', { onclick: () => closeOne(c) }, '断开这条连接');
+    const facts = h('dl.facts');
+    details = { edit, cut, facts };
+    ins.show(c.host || '连接详情', [
+      steps([['进程', c.app || '系统'], ['服务', c.service || '—'], ['命中规则', c.rule || '—'],
+        ['实际链路', c.chain?.map(plain).join(' → ') || '—'], ['实际落地', plain(c.chain?.at(-1)) || '—']], policy(c.chain)),
+      facts, h('p.note', null, '这是建立连接时的路径。更改规则后，已有连接仍可能使用原出口。'),
+      h('.ins-acts', null, edit, c.host && h('a.btn', { href: '#/routes?probe=' + encodeURIComponent(c.host) }, icon('route'), '排查此域名'), cut),
+    ]);
+    paintInspector();
+  }
+
+  const heldByWrite = () => rerouting || writes.closingAll || writes.connections.size > 0;
+  function paintInspector() {
+    if (!selected || !details) return;
+    const c = latest.connections.find(row => connId(row) && connId(row) === connId(selected));
+    const { edit, cut, facts } = details;
+    cut.disabled = !c || heldByWrite();
+    edit.disabled = cut.disabled || !c?.host;
+    const fact = (key, value) => h('div', null, h('dt', null, key), h('dd', null, value));
+    facts.replaceChildren(...(c ? [fact('累计下载', bytes(c.down)), fact('累计上传', bytes(c.up)),
+      fact('下载速率', rate(sampled(c)?.rate)), fact('连接 ID', connId(c))] : [fact('状态', '已结束或已移出当前列表')]));
+  }
 
   const createRow = () => {
     let cur = null;
@@ -186,8 +335,15 @@ async function mountConnections(body, ctx) {
     const badge = h('i.app-badge', { 'aria-hidden': 'true' });
     const hostEl = h('b');
     const subEl = h('small');
-    const tdTarget = h('td.conn-target', null,
-      h('.conn-id', null, badge, h('.conn-host', null, hostEl, subEl)));
+    const expand = h('button.times', { hidden: true, onclick: e => {
+      e.stopPropagation();
+      const key = target(cur);
+      if (!expanded.delete(key)) expanded.add(key);
+      renderTable(latest, true);
+    } });
+    const inspectBtn = h('button.conn-id', { onclick: e => { e.stopPropagation(); if (cur && !isGone) inspect(cur); } },
+      badge, h('span.conn-host', null, hostEl, subEl));
+    const tdTarget = h('td.conn-target', null, inspectBtn, expand);
 
     const ruleKindEl = h('span.rule-kind');
     const ruleValEl = h('span.rule-val');
@@ -199,30 +355,42 @@ async function mountConnections(body, ctx) {
     const downEl = h('span.conn-down');
     const upEl = h('span.conn-up');
     const barFill = h('i');
+    const path = svg('path');
+    const graph = svg('svg', { class: 'spark', viewBox: '0 0 72 22', 'aria-hidden': 'true' }, path);
+    const speed = h('span.conn-speed');
     const tdFlow = h('td.num.conn-flow', { 'data-label': '流量' },
-      h('.flow-nums', null, downEl, upEl),
+      graph, speed, h('.flow-nums', null, downEl, upEl),
       h('.flow-bar', { 'aria-hidden': 'true' }, barFill));
 
     const cutText = h('span', null, '断开');
     const cutBtn = h('button.mini.danger-soft.conn-cut', {
       type: 'button',
-      onclick: () => { if (cur && !isGone) closeOne(cur); },
+      onclick: e => { e.stopPropagation(); if (cur && !isGone) closeOne(cur); },
     }, h('i.ico.close', { 'aria-hidden': 'true' }), cutText);
     const tdAct = h('td.act', null, cutBtn);
 
-    const tr = h('tr', null, tdTarget, tdRule, tdRoute, tdFlow, tdAct);
+    const tr = h('tr', { onclick: () => { if (!isGone && cur) inspect(cur); } }, tdTarget, tdRule, tdRoute, tdFlow, tdAct);
 
     const syncButton = () => {
       const id = connId(cur);
       const busy = writes.connections.has(id);
-      cutBtn.disabled = isGone || !id || busy || writes.closingAll;
+      cutBtn.disabled = isGone || !id || busy || writes.closingAll || rerouting;
+      inspectBtn.disabled = isGone;
+      expand.disabled = isGone;
       cutBtn.className = 'mini danger-soft conn-cut' + (busy ? ' is-busy' : '');
       cutBtn.setAttribute('aria-label', `断开 ${cur?.host || '这条连接'}`);
       cutBtn.setAttribute('title', id ? `断开 ${cur?.host || '这条连接'}` : '缺少连接 ID，无法单独断开');
       cutText.textContent = busy ? '断开中' : '断开';
     };
 
-    const paintFlow = (c, peak) => {
+    const paintFlow = (c, peak, members = [c]) => {
+      const history = sampled(c)?.history || [];
+      const max = Math.max(1, ...history);
+      const value = measure(members);
+      speed.textContent = rate(value);
+      tr.style.setProperty('--a', heat(value));
+      graph.style.opacity = history.length > 1 ? 1 : 0;
+      path.setAttribute('d', history.map((v, i) => `${i ? 'L' : 'M'}${1 + i * 70 / Math.max(1, history.length - 1)} ${21 - 19 * v / max}`).join(' '));
       isGone = false;
       tr.className = '';
       downEl.textContent = '↓ ' + bytes(c.down);
@@ -235,7 +403,13 @@ async function mountConnections(body, ctx) {
     return {
       tr,
       paintFlow,
-      paint(c, peak) {
+      paint(c, peak, members, child) {
+        tr.style.setProperty('--c', exitColor(policy(c.chain)));
+        tr.hidden = child && !expanded.has(target(c));
+        expand.hidden = child || members.length < 2;
+        expand.textContent = expand.hidden ? '' : '×' + members.length;
+        expand.setAttribute('aria-expanded', String(expanded.has(target(c))));
+        expand.setAttribute('aria-label', '展开或收起 ' + c.host + ' 的连接');
         cur = c;
         const cat = c.category || 'other';
         const initial = [...(c.service || c.app || c.host || '?')][0] || '?';
@@ -266,18 +440,27 @@ async function mountConnections(body, ctx) {
           tdRoute.replaceChildren(routePill(chain));
         }
 
-        paintFlow(c, peak);
+        paintFlow(c, peak, members);
       },
       gone() {
         isGone = true;
         tr.className = 'is-gone';
-        cutBtn.disabled = true;
+        syncButton();
       },
       syncButton,
     };
   };
 
-  function paintRows(list) {
+  function paintRows(list, freeze) {
+    const grouped = new Map();
+    if (lane && !freeze) {
+      for (const c of list) {
+        const key = target(c);
+        if (!grouped.has(key)) grouped.set(key, []);
+        grouped.get(key).push(c);
+      }
+      list = [...grouped.values()].flat();
+    }
     const peak = Math.max(1, ...list.map(totalBytes));
     const seen = new Map();
     const liveKeys = new Set();
@@ -289,7 +472,7 @@ async function mountConnections(body, ctx) {
       const key = base + '\x1f' + n;
       let row = rows.get(key);
       liveKeys.add(key);
-      if (hovering) {
+      if (freeze) {
         row?.paintFlow(c, peak);
         continue;
       }
@@ -297,12 +480,14 @@ async function mountConnections(body, ctx) {
         row = createRow();
         rows.set(key, row);
       }
-      row.paint(c, peak);
+      const members = grouped.get(target(c)) || [c];
+      const child = members[0] !== c;
+      row.paint(c, peak, child || expanded.has(target(c)) ? [c] : members, child);
       order.push(row.tr);
     }
     for (const [k, row] of rows) {
       if (!liveKeys.has(k)) {
-        if (hovering) {
+        if (freeze) {
           row.gone();
         } else {
           row.tr.remove();
@@ -345,7 +530,7 @@ async function mountConnections(body, ctx) {
 
   const closeOne = async (c) => {
     const id = connId(c);
-    if (!id || writes.connections.has(id) || writes.closingAll || !ctx.alive()) return;
+    if (!id || writes.connections.has(id) || writes.closingAll || rerouting || !ctx.alive()) return;
     try {
       await closeConnection(id);
       if (ctx.alive()) toast('已断开 ' + (c.host || '该连接'));
@@ -358,8 +543,9 @@ async function mountConnections(body, ctx) {
     type: 'button',
     title: '断开当前全部活跃连接，程序会自动重连',
     onclick: async () => {
-      if (writes.closingAll || writes.connections.size || !ctx.alive()) return;
-      if (!confirm('断开当前全部活跃连接？程序会自动重连。')) return;
+      if (heldByWrite() || !ctx.alive() || connError) return;
+      const scope = latest.queried || exit ? '当前筛选仅影响显示，仍会断开筛选外的连接。' : '';
+      if (!confirm(`断开当前全部活跃连接（共 ${latest.total} 条）？${scope}程序需重新连接。`)) return;
       try {
         await closeAllConnections();
         if (ctx.alive()) toast('已断开全部活跃连接，程序会自动重连');
@@ -369,7 +555,7 @@ async function mountConnections(body, ctx) {
     },
   });
   const syncCloseAll = () => {
-    closeAllBtn.disabled = writes.closingAll || writes.connections.size > 0;
+    closeAllBtn.disabled = heldByWrite() || !!connError;
     closeAllBtn.textContent = writes.closingAll ? '正在断开…' : '全部断开';
   };
   syncCloseAll();
@@ -388,7 +574,7 @@ async function mountConnections(body, ctx) {
   };
   syncPause();
 
-  const renderTable = (snapshot = latest) => {
+  const renderTable = (snapshot = latest, force = false) => {
     const { connections: list, queried } = snapshot;
     const total = Number(snapshot.total) || list.length;
     const suffix = state.connPaused ? '（已暂停）' : ' · 每 2 秒更新';
@@ -403,13 +589,23 @@ async function mountConnections(body, ctx) {
       stat.textContent = `匹配「${queried}」共 ${list.length} 条（域名按全部连接检索，应用/服务/规则按流量前 100 条匹配）${suffix}`;
     }
     errorWrap.hidden = true;
-    if (hovering) pendingSnapshot = snapshot;
-    paintRows(list);
-    const showTable = hovering || list.length > 0;
+    const freeze = !force && held() && rows.size > 0;
+    pendingSnapshot = freeze ? snapshot : null;
+    const keys = new Set(previous.map(connKey));
+    const pending = list.filter(c => !keys.has(connKey(c))).length;
+    hold.className = 'hold' + (freeze ? ' show' : '');
+    hold.textContent = freeze ? '顺序已冻结 +' + pending : '';
+    if (!freeze) previous = list;
+    drawSummary(freeze ? list.filter(c => keys.has(connKey(c))) : list, freeze);
+    const visible = exit ? list.filter(c => policy(c.chain) === exit) : list;
+    paintRows(visible, freeze);
+    paintInspector();
+    syncCloseAll();
+    const showTable = freeze || visible.length > 0;
     tableCard.hidden = !showTable;
     emptyCard.hidden = showTable;
     if (!showTable) {
-      emptyCard.replaceChildren(h('p.quiet.small', null, queried ? `没有包含「${queried}」的活跃连接` : '当前没有活跃连接'));
+      emptyCard.replaceChildren(exit ? h('button', { onclick: () => { exit = ''; renderTable(latest, true); } }, '清除出口筛选') : h('p.quiet.small', null, queried ? `没有包含「${queried}」的活跃连接` : '当前没有活跃连接'));
     }
   };
 
@@ -449,9 +645,10 @@ async function mountConnections(body, ctx) {
         }
         merged.sort((a, b) => totalBytes(b) - totalBytes(a));
         connError = null;
-        latest = { connections: merged, queried: q, hostTotal,
+        latest = { total: Number(allRes?.total ?? allItems.length), connections: merged, queried: q, hostTotal,
           hostTruncated: hostTotal > hostItems.length, localTruncated: Number(allRes?.total) > allItems.length };
       }
+      sample(latest.connections);
       renderTable();
     } catch (e) {
       if (!isCurrent()) return;
@@ -460,21 +657,30 @@ async function mountConnections(body, ctx) {
     }
   };
 
+  const views = h('div');
+  const drawViews = () => views.replaceChildren(seg([['lanes', '航道'], ['flow', '逐条']], lane ? 'lanes' : 'flow', key => {
+    lane = key === 'lanes';
+    drawViews();
+    if (!connError) renderTable(latest, true);
+  }, '连接视角'));
+  drawViews();
   const toolbar = h('section.card.toolbar.conn-toolbar', null,
     h('.row.tool-main', null,
       h('label.searchbox', null, h('i.ico.search', { 'aria-hidden': 'true' }), search),
-      h('.row.tool-acts', null,
+      views, h('.row.tool-acts', null,
         pauseBtn,
         h('button.plain', { type: 'button', onclick: act(load) }, '刷新'),
         closeAllBtn)),
     stat);
 
   if (!ctx.alive()) return;
-  body.replaceChildren(toolbar, viewWrap);
+  ctx.setQuery = q => { search.value = state.connQuery = q; exit = ''; return load(); };
+  body.replaceChildren(toolbar, wrap);
   onSubCleanup(onExternalWrite(ctx.alive, (slot, phase) => {
     if (slot !== 'connections') return;
     syncCloseAll();
     syncAllRowButtons();
+    paintInspector();
     if (phase === 'start') ++readSeq;
     else load();
   }));
@@ -497,6 +703,13 @@ async function mountLogs(body, ctx) {
   const logTitle = h('h2', null, '内核日志');
   const logList = h('ol.log-list');
   const logScroll = h('.scroll.log-scroll', null, logList);
+  const jump = h('button.lg.jump-latest', { hidden: true, onclick: () => {
+    logScroll.scrollTop = logScroll.scrollHeight;
+    jump.hidden = true;
+  } }, '回到最新 ↓');
+  logScroll.addEventListener('scroll', () => {
+    jump.hidden = logScroll.scrollHeight - logScroll.scrollTop - logScroll.clientHeight <= 24;
+  });
   const logEmpty = h('p.quiet.small', { hidden: true });
   const copyBtn = h('button', {
     type: 'button',
@@ -508,7 +721,7 @@ async function mountLogs(body, ctx) {
   }, h('i.ico.sheets', { 'aria-hidden': 'true' }), '复制日志');
   const logCard = h('section.card.log-card', { hidden: true },
     h('header', null, logTitle, h('.row', null, copyBtn, h('button.plain', { type: 'button', onclick: act(() => load()) }, '刷新'))),
-    logScroll,
+    logScroll, jump,
     logEmpty);
   const errorWrap = h('div', { hidden: true });
   const logBox = h('div', null, logCard, errorWrap);
@@ -573,8 +786,10 @@ async function mountLogs(body, ctx) {
       if (atBottom && typeof logScroll.scrollHeight === 'number') {
         logScroll.scrollTop = logScroll.scrollHeight;
       }
+      jump.hidden = atBottom;
       initialized = true;
     } else {
+      jump.hidden = true;
       logScroll.hidden = true;
       logEmpty.hidden = false;
       logEmpty.textContent = '没有符合条件的日志记录';
@@ -624,7 +839,7 @@ async function mountLogs(body, ctx) {
 
 export async function traffic(page, opts = {}) {
   const rt = opts.rt ?? currentRoute();
-  let activeTab = null;
+  let activeTab = null, activeCtx;
 
   const tabBar = h('.row.spread.subtab-bar');
   const body = h('.sections');
@@ -635,6 +850,7 @@ export async function traffic(page, opts = {}) {
     if (!isRoute(rt)) return;
     const st = nextSub();
     const ctx = { rt, sub: st, alive: () => isRoute(rt) && isSub(st) };
+    activeCtx = ctx;
     activeTab = state.tab = next;
     hideTip();
     drawBar();
@@ -655,7 +871,11 @@ export async function traffic(page, opts = {}) {
 
   const showTab = (query) => {
     const requested = query.get('tab');
-    const next = TABS.some(([key]) => key === requested) ? requested : state.tab;
+    const next = TABS.some(([key]) => key === requested) ? requested : 'connections';
+    if (next === 'connections' && query.has('q')) {
+      state.connQuery = query.get('q');
+      if (activeTab === next) return activeCtx.setQuery(state.connQuery);
+    }
     if (next !== activeTab) return switchTab(next);
   };
   opts.registerSamePage?.(showTab);

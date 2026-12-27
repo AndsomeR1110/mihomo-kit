@@ -1,10 +1,10 @@
 import { h, svg, api, act, toast, toggle, live, bytes, plain, refresh, currentRoute, isRoute, onRouteCleanup } from './core.js';
-import { amount, bars, categoryBar, seg, ago } from './charts.js';
-import { go, signal } from './switch.js';
-import { cc, latency, delayOf, groupKind, testAll } from './proxies.js';
+import { seg } from './charts.js';
+import { icon, signal, setText, exitColor, paintStatus } from './ferry.js';
+import { go } from './switch.js';
+import { latency, delayOf, groupKind, testAll } from './proxies.js';
 import { updateBanner } from './update.js';
-import { regionCode } from './parse.js';
-import { routePill } from './route.js';
+import { msText } from './parse.js';
 import { setProxySwitch, selectGroup, testNodes, updateSubscriptions, onExternalWrite } from './ops.js';
 import { openCommand, openPicker } from './command.js';
 
@@ -15,7 +15,7 @@ const speedHistory = [];
 export function pushSpeed(down, up) {
   const d = Math.max(0, Number(down) || 0);
   const u = Math.max(0, Number(up) || 0);
-  speedHistory.push({ down: d, up: u });
+  speedHistory.push({ down: d, up: u, time: Date.now() });
   while (speedHistory.length > SPARK_N) speedHistory.shift();
   return speedHistory.length;
 }
@@ -28,130 +28,142 @@ export function getSpeedHistory() {
   return speedHistory.slice();
 }
 
-export function sparkline(list) {
-  const W = 280, H = 74, pad = 6;
-  const samples = Array.isArray(list) ? list : [];
-  const realPeak = samples.reduce((m, p) => Math.max(m, Math.max(0, Number(p?.down) || 0), Math.max(0, Number(p?.up) || 0)), 0);
-  const scaleMax = Math.max(1024, realPeak);
-  const yAt = (v) => H - pad - (Math.max(0, Number(v) || 0) / scaleMax) * (H - pad * 2);
-  let downPath, upPath, areaPath, dots = [];
-  if (samples.length >= 2) {
-    const xAt = (i) => pad + (i / (samples.length - 1)) * (W - pad * 2);
-    const line = (key) => samples.map((p, i) => `${i ? 'L' : 'M'}${xAt(i).toFixed(1)} ${yAt(p[key]).toFixed(1)}`).join(' ');
-    downPath = line('down');
-    upPath = line('up');
-    areaPath = `${downPath} L${xAt(samples.length - 1).toFixed(1)} ${(H - pad).toFixed(1)} L${xAt(0).toFixed(1)} ${(H - pad).toFixed(1)} Z`;
-  } else if (samples.length === 1) {
-    const yd = yAt(samples[0].down).toFixed(1);
-    const yu = yAt(samples[0].up).toFixed(1);
-    downPath = `M${pad} ${yd} L${W - pad} ${yd}`;
-    upPath = `M${pad} ${yu} L${W - pad} ${yu}`;
-    areaPath = `${downPath} L${W - pad} ${(H - pad).toFixed(1)} L${pad} ${(H - pad).toFixed(1)} Z`;
-    dots = [
-      svg('circle', { cx: W - pad, cy: yu, r: 2.5, fill: 'var(--terminus)' }),
-      svg('circle', { cx: W - pad, cy: yd, r: 3, fill: 'var(--primary)' }),
-    ];
-  } else {
-    const y0 = (H - pad).toFixed(1);
-    downPath = `M${pad} ${y0} L${W - pad} ${y0}`;
-    upPath = downPath;
-    areaPath = '';
+export function sparkline(samples) {
+  const W = 640, H = 200;
+  const S = (tag, props, ...kids) => svg(tag, props, ...kids);
+  const area = S('path', { fill: 'url(#speed-g)' });
+  const down = S('path', { class: 'curve down' });
+  const up = S('path', { class: 'curve up' });
+  const graph = S('svg', { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', 'aria-hidden': 'true' },
+    S('defs', null, S('linearGradient', { id: 'speed-g', x1: 0, y1: 0, x2: 0, y2: 1 },
+      S('stop', { offset: 0, style: 'stop-color:var(--primary);stop-opacity:.38' }),
+      S('stop', { offset: 1, style: 'stop-color:var(--primary);stop-opacity:.04' }))),
+    area, down, up);
+  const downNum = h('b', { class: 'num' }), upNum = h('b', { class: 'num' });
+  const when = h('span', { class: 'muted num' });
+  const cursor = h('i', { class: 'speed-cursor', hidden: true });
+  const plot = h('div', { class: 'speed-plot' }, graph, cursor);
+  const el = h('article', { class: 'face speed', 'aria-label': '实时速率' },
+    h('div', { class: 'speed-head' }, h('h2', null, '实时速率'), when),
+    h('div', { class: 'speed-nums' },
+      h('p', null, h('span', { class: 'key down' }, '下载'), downNum),
+      h('p', null, h('span', { class: 'key up' }, '上传'), upNum)),
+    plot);
+
+  let scale = 0, hover = null;
+  const curve = (pts) => pts.reduce((d, [x, y], i) => {
+    if (!i) return `M${x} ${y}`;
+    const [px, py] = pts[i - 1], mid = (px + x) / 2;
+    return `${d} C${mid} ${py} ${mid} ${y} ${x} ${y}`;
+  }, '');
+  const rate = n => bytes(n) + '/秒';
+  function numbers() {
+    const n = samples.length;
+    if (!n) return;
+    const i = hover == null ? n - 1 : Math.max(0, Math.min(n - 1, Math.round(hover * (n - 1))));
+    setText(downNum, rate(samples[i].down));
+    setText(upNum, rate(samples[i].up));
+    const ago = Math.round((samples.at(-1).time - samples[i].time) / 1000);
+    setText(when, hover == null ? `${n === 1 ? "首次采样" : "近 " + Math.round((samples.at(-1).time - samples[0].time) / 1000) + " 秒"}，峰值 ${rate(Math.max(...samples.flatMap(s => [s.down, s.up])))}`
+      : ago ? `${ago} 秒前` : '刚刚');
   }
-  return h('.spark', null,
-    svg('svg', { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', role: 'img', 'aria-label': '实时下载与上传速率曲线' },
-      svg('line', { x1: pad, y1: H / 2, x2: W - pad, y2: H / 2, class: 'spark-grid' }),
-      areaPath && svg('path', { d: areaPath, class: 'spark-area' }),
-      svg('path', { d: upPath, class: 'spark-up' }),
-      svg('path', { d: downPath, class: 'spark-down' }),
-      ...dots),
-    h('.spark-legend', null,
-      h('span', null, h('i.dot', { style: { '--c': 'var(--primary)' } }), '下载'),
-      h('span', null, h('i.dot', { style: { '--c': 'var(--terminus)' } }), '上传'),
-      h('span.quiet.small', null, '峰值 ' + bytes(realPeak) + '/秒')));
+  plot.addEventListener('pointermove', (e) => {
+    const r = plot.getBoundingClientRect();
+    hover = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+    cursor.hidden = false;
+    cursor.style.left = `${hover * 100}%`;
+    numbers();
+  });
+  for (const type of ['pointerleave', 'pointercancel']) {
+    plot.addEventListener(type, () => { hover = null; cursor.hidden = true; numbers(); });
+  }
+
+  function update() {
+      const n = samples.length;
+      if (!n) return;
+      numbers();
+      const top = Math.max(64 * 1024, ...samples.flatMap(s => [s.down, s.up])) * 1.12;
+      scale = scale ? Math.max(top, scale + (top - scale) * .3) : top; // 冲高立即跟上，回落慢慢收
+      const line = (k) => curve(samples.map((s, i) => [+(i / Math.max(1, n - 1) * W).toFixed(1), +(H - 2 - s[k] / scale * (H - 10)).toFixed(1)]));
+      const d = line('down') + (n === 1 ? ' h640' : '');
+      down.setAttribute('d', d);
+      area.setAttribute('d', `${d} L${W} ${H} L0 ${H} Z`);
+      up.setAttribute('d', line('up') + (n === 1 ? ' h640' : ''));
+  }
+  el.update = next => { samples = next; update(); };
+  update();
+  return el;
 }
 
-function heroCard(v, mutate) {
+
+function chainView(v) {
+  const path = v.exit?.chain || [];
+  const group = path.slice(1, -1).map(plain).join(' › ') || plain(v.exit?.choice) || '—';
+  const labels = ['本机', plain(v.exit?.group || path[0] || '默认出口'), group, plain(v.exit?.node || '—')];
+  const d = 'M125 30 C250 30 250 14 375 14 S500 34 625 34 S750 18 875 18';
+  return h('.chain', { style: { '--c': exitColor(v.exit?.choice || 'exit') } },
+    svg('svg', { viewBox: '0 0 1000 48', width: '100%', height: 48, preserveAspectRatio: 'none', 'aria-hidden': 'true' },
+      svg('defs', null, svg('linearGradient', { id: 'chain-g' },
+        svg('stop', { offset: '0', 'stop-color': 'var(--primary)', 'stop-opacity': .45 }),
+        svg('stop', { offset: '1', 'stop-color': 'var(--c)' }))),
+      svg('path', { class: 'chain-line', stroke: 'url(#chain-g)', d }),
+      svg('path', { class: 'chain-flow', pathLength: 100, d })),
+    h('ol', { 'aria-label': '默认出口链路' }, labels.map((name, i) =>
+      h('li', null, h('i', { style: { top: [30, 14, 34, 18][i] - 57 + 'px' } }), h('span.ell', { title: name }, name)))));
+}
+
+function heroCard(v, mutate, beginPicker, rt) {
   const on = v.on;
-  const chain = v.exit?.chain || [];
-  const end = v.exit?.node || '';
-  const code = regionCode(end, v.exit?.region);
-  const wayLabel = v.way === 'system' ? '系统代理' : 'TUN 全局';
-  const stateText = !v.running ? '内核未运行' : v.mode === 'direct' ? '直连模式' : on ? '代理运行中' : '代理已关闭';
-
-  const setSwitch = (body) => mutate(() => setProxySwitch(body));
-
-  const stops = [
-    h('li', null, h('span', null, '本机'), h('small', null, wayLabel)),
-    ...chain.slice(0, -1).map((g) => h('li', null, h('span', { title: g }, plain(g)), h('small', null, '策略组'))),
-    end && h('li', null, h('span', { title: end }, plain(end)), h('small', null, code ? `${code} · 出口` : '最终出口')),
-  ].filter(Boolean);
-
-  return h('section.hero.liquid-glass' + (on ? '' : '.off'), null,
-    h('.now', null,
-      h('div', null,
-        h('.lead', null,
-          h('span.state', null, h('i', { 'aria-hidden': 'true' }), stateText)),
-        h('b', null, on ? plain(end || '已开启') : (!v.running ? '等待内核启动' : v.mode === 'direct' ? '全部直连' : '已暂停代理')),
-        (on && v.exit && v.exit.delay >= 0 || v.other_proxy) && h('.note', null,
-          on && v.exit && signal(v.exit.delay),
-          v.other_proxy && h('small.warn', null, '系统代理正指向：' + v.other_proxy))),
-      h('.power', null,
-        toggle(on, '代理总开关', (checked) => mutate(async () => {
-          await setProxySwitch({ on: checked });
-          toast(checked ? '已开启代理' : '已关闭代理');
-        }), { class: 'switch big' }))),
-
-    stops.length > 1 && h('ol.stops', null, stops),
-
-    h('.hero-controls', null,
-      h('.ctrl-group', null,
-        seg(MODES, v.mode || 'rule', (mode) => setSwitch({ mode }), '代理模式'),
-        seg([['tun', 'TUN 全局'], ...(v.can_system_proxy || v.way === 'system' ? [['system', '系统代理']] : [])], v.way, (way) => setSwitch({ way }), '接管方式'),
-        h('label.dns-pill', { title: '开启后域名改走境外 DNS，可防 DNS 泄露' },
-          h('span', null, '防 DNS 泄露'),
-          toggle(v.dns_guard === 'on', '防 DNS 泄露', (checked) => mutate(async () => {
-            await setProxySwitch({ dns_guard: checked });
-            toast(checked ? '已开启防 DNS 泄露' : '已关闭防 DNS 泄露');
-          })))),
-      h('.ctrl-actions', null,
-        h('button', { type: 'button', onclick: act(() => mutate(testAll)) }, h('i.ico.bolt', { 'aria-hidden': 'true' }), '测速'),
-        h('button', {
-          type: 'button',
-          onclick: act(() => mutate(async () => {
-            const r = await updateSubscriptions();
-            toast(r.text);
-          })),
-        }, '更新订阅'),
-        h('button.plain', { type: 'button', onclick: () => openCommand({ group: 'ops' }) }, '更多'))),
-
-    v.choices?.length > 0 && h('.places', { role: 'group', 'aria-label': '快捷切线' },
-      v.choices.map((c) => h('button', {
-        type: 'button',
-        'aria-pressed': String(!!c.now),
-        onclick: act(() => mutate(async () => {
-          const r = await go('/api/exit', 'POST', { to: c.key });
-          if (r) toast('已切到 ' + c.label);
-        })),
-      },
-      c.key !== 'auto' && cc(c.key),
-      h('span', null, c.label),
-      c.delay >= 0 && signal(c.delay)))));
+  const end = plain(v.exit?.node);
+  const group = plain(v.exit?.chain?.at(-2) || v.exit?.group);
+  const swap = h('button.btn', { type: 'button', 'aria-haspopup': 'dialog', onclick: () => {
+    const done = beginPicker();
+    openPicker({ anchor: swap, rt, title: '换线路', subtitle: '默认出口',
+      items: v.choices.map(c => ({ ...c, name: c.label })), current: v.choices.find(c => c.now)?.key,
+      onPick: (_, item) => mutate(async () => {
+        if (await go('/api/exit', 'POST', { to: item.key })) toast('已切到 ' + item.name);
+      }), onClose: done });
+  } }, '换线路');
+  const tun = v.way === 'tun';
+  const way = toggle(tun, 'TUN 全局', checked => mutate(() => setProxySwitch({ way: checked ? 'tun' : 'system' })),
+    { disabled: tun && !v.can_system_proxy });
+  const control = (text, input) => h('label.pill.lg', null, text, input);
+  return h('section.hero', null,
+    h('.hero-copy.now', null,
+      h('p.hero-state.lead', null, !v.running ? '内核未运行' : on ? '代理运行中 · 默认出口' : '代理已关闭',
+        v.other_proxy && h('span.warn', null, ' · 系统代理指向 ' + v.other_proxy)),
+      h('b.hero-exit.ell', { title: end }, !v.running ? '等待内核启动' : v.mode === 'direct' ? '全部直连' : on ? end || '已开启' : '已暂停代理'),
+      h('.hero-line', null, signal(v.exit?.delay), h('span', null, msText(v.exit?.delay)), h('span', null, group), v.choices?.length > 0 && swap)),
+    h('label.power.lg', { 'aria-checked': String(!!on) },
+      toggle(on, '代理总开关', checked => mutate(async () => {
+        await setProxySwitch({ on: checked });
+        toast(checked ? '已开启代理' : '已关闭代理');
+      })),
+      h('span.power-text', null, on ? '已开启' : '已停用'), h('span.power-knob', null, icon('power'))),
+    chainView(v),
+    h('.hero-ctrl', null,
+      seg(MODES, v.mode || 'rule', mode => mutate(() => setProxySwitch({ mode })), '代理模式'),
+      control('TUN', way),
+      control('防 DNS 泄露', toggle(v.dns_guard === 'on', '防 DNS 泄露', checked => mutate(() => setProxySwitch({ dns_guard: checked })))),
+      h('.row.ctrl-actions', null,
+        h('button.btn', { onclick: act(() => mutate(testAll)) }, h('i.ico.bolt'), '测速'),
+        h('button.btn', { onclick: act(() => mutate(async () => toast((await updateSubscriptions()).text))) }, '更新订阅'),
+        h('button.btn.ghost', { onclick: () => openCommand({ group: 'ops' }) }, '更多'))));
 }
 
 function quickGroupsCard(groups, exitGroup, mutate, beginPicker, rt) {
-  const shown = (groups || []).filter((g) => g.name !== exitGroup).slice(0, 6);
-  return h('section.card.quick-groups', null,
+  const shown = (groups || []).filter((g) => g.name !== exitGroup);
+  return h('section.groups.quick-groups', null,
     h('header', null,
-      h('h2', null, '策略组快捷选线'),
+      h('h2', null, '策略组'),
       h('a.small', { href: '#/proxies' }, '全部节点 →')),
     !shown.length ? h('p.quiet.small', null, '暂无可在首页单独切换的策略组。')
-      : h('.qg-grid', null, shown.map((g) => {
+      : h('.qg-grid.strip', null, shown.map((g) => {
       const d = delayOf(g);
-      const now = g.members.find((m) => m.name === g.now);
       const ok = g.members.filter((m) => m.delay > 0).length;
       const isAuto = g.type !== 'select';
 
-      const cardBtn = h('button.qg-card', {
+      const cardBtn = h('button.qg-card.g-chip', {
         type: 'button',
         'aria-haspopup': 'dialog',
         'aria-expanded': 'false',
@@ -195,87 +207,36 @@ function quickGroupsCard(groups, exitGroup, mutate, beginPicker, rt) {
           cardBtn.setAttribute('aria-expanded', 'true');
         },
       },
-      h('span.qg-head', null,
-        h('span.qg-name', { title: g.name }, plain(g.name)),
-        isAuto && h('span.kind.auto', null, groupKind(g))),
-      h('span.qg-now', null,
-        routePill([g.now], { region: now?.region, via: false }),
-        h('span.qg-tail', null, latency(d), h('i.ico.chevron', { 'aria-hidden': 'true' }))));
-
-      const pingBtn = h('button.ping.qg-ping', {
-        type: 'button',
-        'aria-label': '测速 ' + plain(g.name),
-        title: '测这一组延迟',
-        onclick: act(() => mutate(async () => {
-          const r = await testNodes({ group: g.name });
-          toast(`${plain(g.name)}：${Object.keys(r.delays).length} 个可用`);
-        })),
-      }, h('i.ico.bolt', { 'aria-hidden': 'true' }));
-
-      return h('.qg-item' + (isAuto ? '.is-auto' : ''), null, cardBtn, pingBtn);
+      h('span.g-name', null, h('span.qg-name.ell', { title: g.name }, plain(g.name)), isAuto && h('span.g-def', null, '自动')),
+      h('span.qg-now', null, h('span.g-node.ell', { title: g.now }, plain(g.now)), latency(d)));
+      return cardBtn;
     })));
 }
 
-function bentoLiveCard(l) {
-  return h('section.card.bento-card', null,
-    h('header', null,
-      h('h2', null, '实时速率'),
-      h('a.small', { href: '#/traffic?tab=connections' }, l.running ? `${l.connections} 条连接 →` : '连接监控 →')),
-    l.running
-      ? [
-        h('.speed-pair', null,
-          h('.tile', null, h('span.label', null, h('i.ico.down', { 'aria-hidden': 'true' }), '下载'), h('b.figure', null, amount(l.down, '/秒'))),
-          h('.tile', null, h('span.label', null, h('i.ico.up', { 'aria-hidden': 'true' }), '上传'), h('b.figure', null, amount(l.up, '/秒')))),
-        sparkline(speedHistory),
-      ]
-      : h('p.quiet.small', null, '代理未运行，开启后将展示实时下载与上传速率曲线'));
-}
-
 function bentoQuotaCard(q, onRefresh) {
-  const subs = q?.subscriptions || [];
-  if (!subs.length) {
-    return h('section.card.bento-card', null,
-      h('header', null, h('h2', null, '订阅余量'), h('a.small', { href: '#/import?tab=add' }, '导入订阅 →')),
-      h('p.quiet.small', null, '还没有订阅信息。前往订阅页粘贴链接后，可在这里随时查看余量与到期天数'));
-  }
-  const s = subs[0];
-  const day = s.expire && new Date(s.expire);
-  const days = day && Math.ceil((day - Date.now()) / 864e5);
-  const tone = s.level === 'out' ? 'bad' : s.total > 0 && s.left < s.total / 10 ? 'warn' : '';
-  const share = s.total > 0 ? Math.max(0, Math.min(1, s.used / s.total)) : 0;
-  return h('section.card.bento-card', null,
-    h('header', null,
-      h('h2', null, '订阅余量'),
-      h('.row', null,
-        h('button.plain', { type: 'button', onclick: onRefresh }, '刷新'),
-        subs.length > 1 && h('a.small', { href: '#/import' }, `共 ${subs.length} 个`))),
-    h('p.sub-name', { title: s.title }, h('b', null, s.title)),
-    s.level === 'unknown'
-      ? h('p.quiet.small', null, s.error ? '未读到余量：' + s.error : '该订阅未上报剩余流量')
-      : [
-        h('.speed-pair', null,
-          h('.tile', null, h('span.label', null, s.total > 0 ? '还剩流量' : '已用流量'), h('b.figure' + (tone ? '.' + tone : ''), null, s.total > 0 ? amount(s.left) : amount(s.used))),
-          day && h('.tile', null, h('span.label', null, '还剩天数'), h('b.figure' + (days <= 0 ? '.bad' : days <= 3 ? '.warn' : ''), null, days <= 0 ? '已到期' : [String(days), h('small', null, ' 天')]))),
-        s.total > 0 && h('.meter' + (tone ? '.' + tone : ''), { role: 'img', 'aria-label': '已用 ' + Math.round(share * 100) + '%' },
-          Array.from({ length: 10 }, (_, i) => h('i', { style: { '--f': Math.max(0, Math.min(1, share * 10 - i)) * 100 + '%' } }))),
-        h('p.quiet.small', null, [s.total > 0 && `已用 ${bytes(s.used)} / ${bytes(s.total)}`, s.at && ago(s.at) + '更新'].filter(Boolean).join(' · ')),
-      ]);
+  const s = q?.subscriptions?.[0];
+  const known = s && s.level !== 'unknown';
+  const days = s?.expire && Math.ceil((new Date(s.expire) - Date.now()) / 864e5);
+  const rest = known && s.total > 0 ? Math.max(0, Math.min(1, s.left / s.total)) : 0;
+  return h('article.face.quota', null,
+    rest > 0 && h('.water', { 'aria-hidden': 'true', style: { height: rest * 100 + '%' } },
+      svg('svg', { viewBox: '0 0 100 10', preserveAspectRatio: 'none' }, svg('path', { d: 'M0 7C22 0 40 0 58 5S88 9 100 3V10H0Z' }))),
+    h('.quota-in', null,
+      h('.row.spread', null, h('h2', null, known && !s.total ? '已用流量' : '订阅余量'),
+        h('button.plain.mini', { onclick: onRefresh }, '刷新')),
+      known && h('b.big', null, bytes(s.total > 0 ? s.left : s.used)),
+      h('p.muted', null, !s ? '暂无订阅信息' : !known ? s.error || '未上报剩余流量' :
+        [s.title, s.total > 0 && '共 ' + bytes(s.total), days != null && (days > 0 ? days + ' 天后到期' : '已到期')].filter(Boolean).join(' · ')),
+      !s && h('a.small', { href: '#/import?tab=add' }, '导入订阅 →')));
 }
 
-function bentoTodayCard(u) {
-  return h('section.card.bento-card', null,
-    h('header', null,
-      h('h2', null, '今日流量'),
-      h('a.small', { href: '#/traffic' }, '详细分析 →')),
-    u?.bytes
-      ? [
-        h('.today-head', null,
-          h('b.figure', null, amount(u.bytes)),
-          h('span.quiet.small', null, `走代理 · 直连 ${bytes(u.direct)}`)),
-        categoryBar(u.categories),
-        bars(u.services, { tight: true, limit: 3 }),
-      ]
-      : h('p.quiet.small', null, '今天还没有走代理的流量记录'));
+function bentoTodayCard(u, link) {
+  const proxy = u?.bytes || 0, direct = u?.direct || 0;
+  return h('article.face.today', null, h('.row.spread', null, h('h2', null, '今日流量'),
+    h('a.small', { href: '#/traffic?tab=usage' }, '详细分析 →')),
+    h('b.big', null, bytes(proxy + direct)),
+    h('span.today-bar', null, h('i', { style: { width: 100 * proxy / (proxy + direct || 1) + '%' } })),
+    h('p.today-split', null, '代理 ' + bytes(proxy) + ' · 直连 ' + bytes(direct)), link);
 }
 
 export async function home(page, opts = {}) {
@@ -321,16 +282,16 @@ export async function home(page, opts = {}) {
       await redrawAfterWrite();
     }
   };
-  const bannerBox = h('div');
-  const heroBox = h('div');
-  const qgBox = h('div');
-  const bentoBox = h('.bento');
-  const liveSlot = h('div');
-  const quotaSlot = h('div');
-  const todaySlot = h('div');
-  bentoBox.replaceChildren(liveSlot, quotaSlot, todaySlot);
+  const bannerBox = h('.update-slot');
+  const heroBox = h('.hero-slot');
+  const qgBox = h('.groups-slot');
+  const liveSlot = h('.live-slot');
+  const plot = sparkline([]);
+  const quotaSlot = h('.quota-slot');
+  const todaySlot = h('.today-slot');
+  const link = h('a.btn.sm', { href: '#/traffic?tab=connections' }, '实时连接 →');
   if (!alive()) return;
-  page.replaceChildren(bannerBox, heroBox, qgBox, bentoBox);
+  page.replaceChildren(h('.ov', null, bannerBox, heroBox, h('.bento', null, liveSlot, quotaSlot, todaySlot, qgBox)));
 
   const drawHeroAndGroups = async (isCurrent) => {
     const [u, v, g] = await Promise.all([
@@ -340,7 +301,8 @@ export async function home(page, opts = {}) {
     ]);
     if (!isCurrent()) return;
     refresh(bannerBox, [updateBanner(u, drawAll)]);
-    refresh(heroBox, [heroCard(v, mutate)]);
+    paintStatus(v);
+    refresh(heroBox, [heroCard(v, mutate, beginPicker, rt)]);
     if (activePickerId == null) {
       refresh(qgBox, [g && quickGroupsCard(g.groups, v?.exit?.group || '', mutate, beginPicker, rt)]);
     }
@@ -354,7 +316,15 @@ export async function home(page, opts = {}) {
       const l = await api('GET', '/api/live');
       if (!isCurrent()) return;
       if (l.running) pushSpeed(l.down, l.up);
-      refresh(liveSlot, [bentoLiveCard(l)]);
+      link.textContent = l.running ? `实时连接 · ${l.connections ?? '—'} →` : '实时连接 →';
+      if (l.running) plot.update(getSpeedHistory());
+      if (!l.running || !liveSlot.contains(plot)) liveSlot.replaceChildren(l.running ? plot :
+        h('article.face.speed.empty', null, '开启代理后显示实时下载与上传速率'));
+      if (l.running && l.down > 0 && !globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) {
+        heroBox.querySelector('.chain-flow')?.animate?.([
+          { strokeDashoffset: 14, opacity: 0 }, { opacity: .72 }, { strokeDashoffset: -100, opacity: 0 },
+        ], { duration: 1200 });
+      }
     } catch (err) {
       if (isCurrent()) throw err;
     }
@@ -369,7 +339,7 @@ export async function home(page, opts = {}) {
   const drawToday = async () => {
     const u = await api('GET', '/api/usage?range=today');
     if (!alive()) return;
-    refresh(todaySlot, [bentoTodayCard(u)]);
+    todaySlot.replaceChildren(bentoTodayCard(u, link));
   };
 
   const drawAll = async () => {

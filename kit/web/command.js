@@ -42,10 +42,10 @@ const NAV_COMMANDS = [
 const PALETTE_ALIAS = {
   'mist-atlas': 'wuzi qingtu wz mist atlas 雾紫',
   'terracotta-pine': 'chitao songyan ct terracotta pine 赤陶',
-  'celadon-bamboo': 'qingci zhulu qc celadon bamboo 青瓷',
+  'wisteria-sakura': 'ziteng yingwu zt wisteria sakura 紫藤',
   'sunset-lotus': 'wanzhao ouhe wz sunset lotus 晚照',
   'ginkgo-osmanthus': 'yinxing guiyue yx ginkgo 银杏',
-  'tundra-sand': 'taiyuan chensha ty tundra sand 苔原',
+  'amber-sand': 'chensha nuanyan cs amber sand 晨沙',
   'mother-of-pearl': 'luodian weixia ld pearl 螺钿',
   'transit-classic': 'tanhei xianlu th transit 炭黑',
 };
@@ -74,7 +74,7 @@ export function mountCommand(bar, { show } = {}) {
   if (existing) return existing;
 
   const shortcut = isMac() ? '⌘K' : 'Ctrl K';
-  const trigger = h('button', {
+  const trigger = h('button.capsule.lg', {
     id: 'cmdTrigger',
     type: 'button',
     'aria-haspopup': 'dialog',
@@ -83,13 +83,13 @@ export function mountCommand(bar, { show } = {}) {
     title: `搜索或执行命令（${shortcut}）`,
     onclick: () => openCommand(),
   },
-  h('i.ico.search', { 'aria-hidden': 'true' }),
-  h('span.cmd-hint', null, '搜索或执行'),
+  h('i.run-dot', { 'aria-hidden': 'true' }),
+  h('span.cmd-hint.ell', null, '搜索或执行'),
   h('kbd.cmd-kbd', null, shortcut));
 
   const themeBtn = document.getElementById('themeTrigger');
   if (themeBtn && themeBtn.parentNode === bar) bar.insertBefore(trigger, themeBtn);
-  else bar.append(trigger);
+  else bar.insertBefore(trigger, bar.firstChild || null);
 
   const input = h('input.cmd-input', {
     type: 'search',
@@ -491,6 +491,13 @@ export function mountCommand(bar, { show } = {}) {
     if (!isOpen()) {
       if (typeof dialog.showModal === 'function') dialog.showModal();
       else dialog.open = true;
+      if (dialog.animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        const a = trigger.getBoundingClientRect(), b = dialog.getBoundingClientRect();
+        dialog.animate([
+          { transform: `translate(${a.left - b.left}px, ${a.top - b.top}px) scale(${a.width / b.width}, ${a.height / b.height})`, borderRadius: '60px' },
+          { transform: 'none', borderRadius: '28px' },
+        ], { duration: 340, easing: 'cubic-bezier(.2,.9,.25,1.05)' });
+      }
     }
     input.focus?.();
 
@@ -570,7 +577,7 @@ export function openPicker({ anchor, rt = currentRoute(), title, subtitle, items
       return;
     }
     list.replaceChildren(...filtered.map((m) => {
-      const on = m.name === current;
+      const on = (m.key ?? m.name) === current;
       const code = regionCode(m.name, m.region);
       return h('button.picker-item' + (on ? '.is-current' : ''), {
         type: 'button',
@@ -583,7 +590,7 @@ export function openPicker({ anchor, rt = currentRoute(), title, subtitle, items
           busy = true;
           render();
           try {
-            await onPick?.(m.name);
+            await onPick?.(m.name, m);
             close();
           } catch (err) {
             if (closed || !isRoute(rt)) return;

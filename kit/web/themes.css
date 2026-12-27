@@ -1,205 +1,174 @@
-/* 八套配色，各有浅色和深色。每套只写一处：l- 开头是浅色，d- 开头是深色；页面里用的 --bg、--primary 这些在文件最后按明暗取值。
-   选择器写成 [data-palette]，不限于 <html>：色卡上的小样也靠它拿到自己那一套颜色。
-   文字色对卡片、次级底、主色柔和底都不低于 4.5:1，改颜色时要重新核对。加一套配色：这里加一段，再把名字写进 theme.js 和 theme-boot.js。 */
-
-/* 1 雾紫晴图（默认） */
-:root, [data-palette="mist-atlas"] {
-  --l-bg: #f3f1f8; --l-surface: #fdfcff; --l-muted: #f0edf6; --l-line: #e6e1ef; --l-line-strong: #d2cbe0; --l-text: #1e1b2e; --l-dim: #635e78;
-  --l-primary: #6b3fa0; --l-primary-hover: #5a3389; --l-primary-subtle: #efe8f8; --l-on-primary: #ffffff;
-  --l-accent: #9a5a00; --l-badge: #f9e7c0; --l-on-badge: #6e4000; --l-terminus: #f2b33d; --l-on-terminus: #2a1a00;
-  --l-good: #2f6b45; --l-warn: #8a5200; --l-bad: #b3372b;
-  --l-c-ai: #c8683f; --l-c-video: #4e9083; --l-c-web: #b98a2b; --l-c-social: #c2607f; --l-c-dev: #8a6bb0; --l-c-game: #7f8f3c; --l-c-update: #8e8798; --l-c-ip: #a79f95; --l-c-other: #c4bdb2;
-  --l-ambient-1: rgb(190 160 240 / 0.45); --l-ambient-2: rgb(150 205 235 / 0.36); --l-ambient-3: rgb(190 225 160 / 0.34); --l-ambient-4: rgb(245 190 215 / 0.28);
-  --l-glass: rgb(253 252 255 / 0.68); --l-glass-strong: rgb(253 252 255 / 0.90); --l-shadow: 60 30 110; --l-bead: #8fbf9a;
-
-  --d-bg: #131211; --d-surface: #1c1b1a; --d-muted: #262523; --d-line: #2f2d2b; --d-line-strong: #46433f; --d-text: #eeece8; --d-dim: #aaa59d;
-  --d-primary: #d9aee0; --d-primary-hover: #e6c6ea; --d-primary-subtle: #2f2630; --d-on-primary: #241726;
-  --d-accent: #f2c063; --d-badge: #3a2f1a; --d-on-badge: #f2c063; --d-terminus: #f2c063; --d-on-terminus: #2a1a00;
-  --d-good: #8fcb9b; --d-warn: #f2c063; --d-bad: #f2a091;
-  --d-c-ai: #e0936b; --d-c-video: #7db8a8; --d-c-web: #d9b25f; --d-c-social: #db8fa6; --d-c-dev: #b39bd3; --d-c-game: #a9b86a; --d-c-update: #9a948c; --d-c-ip: #8a847b; --d-c-other: #6f6a63;
-  --d-ambient-1: rgb(242 179 61 / 0.07); --d-ambient-2: rgb(110 170 120 / 0.06); --d-ambient-3: rgb(140 190 210 / 0.05); --d-ambient-4: rgb(217 174 224 / 0.06);
-  --d-glass: rgb(28 27 26 / 0.72); --d-glass-strong: rgb(28 27 26 / 0.92); --d-shadow: 0 0 0; --d-bead: #8fbfae;
+/* 渡光 · 每个半卡与页面共用同一套日夜令牌。 */
+[data-palette="mist-atlas"][data-scheme="light"] {
+  --bg: #fdf7ff; --on: #1d1b20; --onv: #49454e; --primary: #65558f; --on-primary: #ffffff; --pc: #e9ddff; --on-pc: #4d3d75;
+  --sc0: #ffffff; --sc1: #f8f2fa; --sc2: #f2ecf4; --sc3: #ece6ee; --sc4: #e6e0e9;
+  --s1: #d6c2ef; --s2: #ebdcf4; --s3: #f8e5e8; --s4: #fdf7ff; --fold-a: #b79be0; --fold-b: #f3bfd0; --fold-c: #c3a6ea;
+  --x-us: #af4b71; --x-jp: #c06b2a; --x-sg: #99528e; --x-tw: #af7555; --x-hk: #7864ac; --x-auto: #b55030; --x-direct: #87674c; --x-reject: #847983;
+  --rim: #b7afca; --line: #c7c2c9;
+}
+[data-palette="mist-atlas"][data-scheme="dark"] {
+  --bg: #141218; --on: #e6e0e9; --onv: #cac4d0; --primary: #cfbdfe; --on-primary: #36275d; --pc: #4d3d75; --on-pc: #e9ddff;
+  --sc0: #0f0d13; --sc1: #1d1b20; --sc2: #211f24; --sc3: #2b292f; --sc4: #36343a;
+  --s1: #503b65; --s2: #342640; --s3: #402b3b; --s4: #141218; --fold-a: #82609f; --fold-b: #7a4560; --fold-c: #8765ad;
+  --x-us: #ed9cb7; --x-jp: #efb270; --x-sg: #e39fe0; --x-tw: #d49c89; --x-hk: #b9a6ef; --x-auto: #e4846c; --x-direct: #d8c1a6; --x-reject: #c9adbc;
+  --rim: #696081; --line: #46434a;
+}
+[data-palette="terracotta-pine"][data-scheme="light"] {
+  --bg: #fff8f5; --on: #221a16; --onv: #53433d; --primary: #8c402a; --on-primary: #ffffff; --pc: #ffdbcf; --on-pc: #6b2f1c;
+  --sc0: #ffffff; --sc1: #f9f2ef; --sc2: #f3ece9; --sc3: #e9e2df; --sc4: #ded7d4;
+  --s1: #f0c4ae; --s2: #f3dcc8; --s3: #ffe8c4; --s4: #fff8f5; --fold-a: #e09f80; --fold-b: #e6ba71; --fold-c: #ecb08c;
+  --x-us: #b14a6c; --x-jp: #c16925; --x-sg: #9a5188; --x-tw: #b17450; --x-hk: #7a63a6; --x-auto: #b64f2c; --x-direct: #896647; --x-reject: #85787d;
+  --rim: #c9a59b; --line: #cac3bf;
+}
+[data-palette="terracotta-pine"][data-scheme="dark"] {
+  --bg: #1c130f; --on: #f0e0d9; --onv: #d8c2ba; --primary: #ffb59d; --on-primary: #1c130f; --pc: #6f3522; --on-pc: #ffdbcf;
+  --sc0: #160f0c; --sc1: #221914; --sc2: #281e1a; --sc3: #312823; --sc4: #3c322d;
+  --s1: #6b3a2a; --s2: #46291f; --s3: #463121; --s4: #1c130f; --fold-a: #97543c; --fold-b: #896033; --fold-c: #9c6040;
+  --x-us: #ef9cb3; --x-jp: #f1b26c; --x-sg: #e69fdb; --x-tw: #d69c84; --x-hk: #bca6e9; --x-auto: #e68468; --x-direct: #dac0a2; --x-reject: #ccadb7;
+  --rim: #845d50; --line: #4f443f;
+}
+[data-palette="wisteria-sakura"][data-scheme="light"] {
+  --bg: #fff8fc; --on: #261823; --onv: #53334c; --primary: #823e68; --on-primary: #ffffff; --pc: #fbd9ee; --on-pc: #602047;
+  --sc0: #ffffff; --sc1: #f9f2f6; --sc2: #f3ebf0; --sc3: #e9e2e6; --sc4: #ded6db;
+  --s1: #f7c6de; --s2: #f5dfee; --s3: #e7d6f6; --s4: #fff8fc; --fold-a: #e996b7; --fold-b: #b69bd9; --fold-c: #e8aacb;
+  --x-us: #b04a6f; --x-jp: #bf692a; --x-sg: #99518b; --x-tw: #b07354; --x-hk: #7a62a8; --x-auto: #b54f30; --x-direct: #89654b; --x-reject: #857780;
+  --rim: #c4a4b8; --line: #cbc2c8;
+}
+[data-palette="wisteria-sakura"][data-scheme="dark"] {
+  --bg: #1d1220; --on: #f9e6f4; --onv: #e9c8dd; --primary: #f5b8df; --on-primary: #1d1220; --pc: #68264e; --on-pc: #ffdeef;
+  --sc0: #170e19; --sc1: #231826; --sc2: #291e2c; --sc3: #332735; --sc4: #3e3240;
+  --s1: #612847; --s2: #48203f; --s3: #39254b; --s4: #1d1220; --fold-a: #973960; --fold-b: #674486; --fold-c: #a15b84;
+  --x-us: #ee9cb7; --x-jp: #f0b271; --x-sg: #e5a0df; --x-tw: #d69c89; --x-hk: #bca6ed; --x-auto: #e6856d; --x-direct: #dac0a6; --x-reject: #ccadbc;
+  --rim: #7f5e76; --line: #524553;
+}
+[data-palette="sunset-lotus"][data-scheme="light"] {
+  --bg: #fff8f4; --on: #2b161d; --onv: #552d3e; --primary: #8d3944; --on-primary: #ffffff; --pc: #ffdbd7; --on-pc: #682233;
+  --sc0: #ffffff; --sc1: #f9f2ee; --sc2: #f3ebe8; --sc3: #eae1de; --sc4: #dfd6d4;
+  --s1: #ffc698; --s2: #f8dbcd; --s3: #e8cde1; --s4: #fff8f4; --fold-a: #f49e66; --fold-b: #cf90bc; --fold-c: #f3b384;
+  --x-us: #b04a6c; --x-jp: #c06828; --x-sg: #9a5088; --x-tw: #b07251; --x-hk: #7b61a4; --x-auto: #b54e2e; --x-direct: #896449; --x-reject: #86767d;
+  --rim: #c9a2a7; --line: #ccc2c0;
+}
+[data-palette="sunset-lotus"][data-scheme="dark"] {
+  --bg: #21141c; --on: #ffe6e1; --onv: #ebc5cd; --primary: #ffb4ab; --on-primary: #21141c; --pc: #722e42; --on-pc: #ffe1de;
+  --sc0: #1a1016; --sc1: #271a21; --sc2: #2d2027; --sc3: #372930; --sc4: #42343a;
+  --s1: #783832; --s2: #53243a; --s3: #382442; --s4: #21141c; --fold-a: #b44c2e; --fold-b: #804771; --fold-c: #a35a37;
+  --x-us: #ef9cb3; --x-jp: #f1b26e; --x-sg: #e6a0db; --x-tw: #d79c86; --x-hk: #bea6e9; --x-auto: #e7856b; --x-direct: #dbc0a3; --x-reject: #cdadb8;
+  --rim: #865d5c; --line: #56464b;
+}
+[data-palette="ginkgo-osmanthus"][data-scheme="light"] {
+  --bg: #fffbf3; --on: #24190f; --onv: #4d3b24; --primary: #704700; --on-primary: #ffffff; --pc: #ffe5ae; --on-pc: #583300;
+  --sc0: #ffffff; --sc1: #f9f5ed; --sc2: #f3eee6; --sc3: #e9e4dc; --sc4: #ded9d1;
+  --s1: #ffe09a; --s2: #f6e3c6; --s3: #fbeed9; --s4: #fffbf3; --fold-a: #f1bd56; --fold-b: #ecaf76; --fold-c: #f7c969;
+  --x-us: #ad4b66; --x-jp: #bc6922; --x-sg: #975181; --x-tw: #ad734a; --x-hk: #78629d; --x-auto: #b24f28; --x-direct: #876542; --x-reject: #837676;
+  --rim: #bca987; --line: #cac5bc;
+}
+[data-palette="ginkgo-osmanthus"][data-scheme="dark"] {
+  --bg: #1f160d; --on: #f9eada; --onv: #ead2b4; --primary: #ffce76; --on-primary: #1f160d; --pc: #57370f; --on-pc: #ffe7b8;
+  --sc0: #18110a; --sc1: #251c13; --sc2: #2b2218; --sc3: #352b22; --sc4: #40362c;
+  --s1: #684a17; --s2: #462d13; --s3: #3f231a; --s4: #1f160d; --fold-a: #9b6618; --fold-b: #90552f; --fold-c: #a87622;
+  --x-us: #f09fae; --x-jp: #f1b56a; --x-sg: #e7a2d5; --x-tw: #d89f82; --x-hk: #bfa9e3; --x-auto: #e78867; --x-direct: #dcc29e; --x-reject: #ceafb3;
+  --rim: #856a3d; --line: #53493e;
+}
+[data-palette="amber-sand"][data-scheme="light"] {
+  --bg: #fff9f2; --on: #2d1d14; --onv: #4b352a; --primary: #784422; --on-primary: #ffffff; --pc: #f6dabe; --on-pc: #56280e;
+  --sc0: #ffffff; --sc1: #f9f3ec; --sc2: #f3ede6; --sc3: #eae3dc; --sc4: #e0d8d1;
+  --s1: #e9c8a5; --s2: #f4dfc3; --s3: #fce2d7; --s4: #fff9f2; --fold-a: #cb9762; --fold-b: #e7977b; --fold-c: #d69f72;
+  --x-us: #ad4a68; --x-jp: #bc6825; --x-sg: #975183; --x-tw: #ad724d; --x-hk: #79629e; --x-auto: #b24f2b; --x-direct: #876445; --x-reject: #847578;
+  --rim: #c0a797; --line: #cdc4bd;
+}
+[data-palette="amber-sand"][data-scheme="dark"] {
+  --bg: #201713; --on: #f9e8d8; --onv: #e3c6b5; --primary: #f6bf88; --on-primary: #201713; --pc: #613514; --on-pc: #fce2c7;
+  --sc0: #19120f; --sc1: #261d18; --sc2: #2c231e; --sc3: #362c27; --sc4: #413631;
+  --s1: #543322; --s2: #38261b; --s3: #512b25; --s4: #201713; --fold-a: #855633; --fold-b: #974735; --fold-c: #9a6039;
+  --x-us: #ef9eaf; --x-jp: #f1b36c; --x-sg: #e6a1d6; --x-tw: #d89e84; --x-hk: #bfa8e3; --x-auto: #e78869; --x-direct: #dbc19f; --x-reject: #ceaeb4;
+  --rim: #816348; --line: #544942;
+}
+[data-palette="mother-of-pearl"][data-scheme="light"] {
+  --bg: #fffaf6; --on: #2d1721; --onv: #543340; --primary: #843550; --on-primary: #ffffff; --pc: #ffdae4; --on-pc: #662138;
+  --sc0: #ffffff; --sc1: #f9f4f0; --sc2: #f3edea; --sc3: #eae3e1; --sc4: #e0d8d6;
+  --s1: #ffeaca; --s2: #f8e9dc; --s3: #facfde; --s4: #fffaf6; --fold-a: #f8dca3; --fold-b: #e785a9; --fold-c: #e7a0c4;
+  --x-us: #ae486c; --x-jp: #bd662a; --x-sg: #984f87; --x-tw: #ae6f52; --x-hk: #7a5fa2; --x-auto: #b34d30; --x-direct: #88624a; --x-reject: #85737c;
+  --rim: #c5a0ad; --line: #cdc4c3;
+}
+[data-palette="mother-of-pearl"][data-scheme="dark"] {
+  --bg: #201320; --on: #fce4ec; --onv: #e9c6da; --primary: #ffafc6; --on-primary: #201320; --pc: #682044; --on-pc: #ffdeeb;
+  --sc0: #190f19; --sc1: #261926; --sc2: #2c1f2b; --sc3: #362834; --sc4: #41323f;
+  --s1: #50334b; --s2: #3e1d33; --s3: #622337; --s4: #201320; --fold-a: #896553; --fold-b: #9d3255; --fold-c: #884866;
+  --x-us: #f09cb6; --x-jp: #f2b274; --x-sg: #e7a0dc; --x-tw: #d99c8b; --x-hk: #c0a6e9; --x-auto: #e88670; --x-direct: #ddbfa6; --x-reject: #cfacbb;
+  --rim: #855a6a; --line: #554551;
+}
+[data-palette="transit-classic"][data-scheme="light"] {
+  --bg: #faf7f4; --on: #181515; --onv: #403733; --primary: #322c2a; --on-primary: #ffffff; --pc: #ffdcc6; --on-pc: #582508;
+  --sc0: #ffffff; --sc1: #f4f1ee; --sc2: #edeae8; --sc3: #e3e0de; --sc4: #d8d5d3;
+  --s1: #ded8d5; --s2: #ebe5df; --s3: #f5e2d3; --s4: #faf7f4; --fold-a: #b7aaa2; --fold-b: #f49b61; --fold-c: #c9bdb3;
+  --x-us: #a24767; --x-jp: #b16426; --x-sg: #8d4d81; --x-tw: #a26d4d; --x-hk: #705e9c; --x-auto: #a84b2c; --x-direct: #7e6045; --x-reject: #7a7177;
+  --rim: #9f9c9b; --line: #c4c1be;
+}
+[data-palette="transit-classic"][data-scheme="dark"] {
+  --bg: #181514; --on: #fbf5f2; --onv: #e7d9d1; --primary: #ffad78; --on-primary: #181514; --pc: #692f13; --on-pc: #ffe0cd;
+  --sc0: #131110; --sc1: #1e1b1a; --sc2: #252220; --sc3: #2f2b2a; --sc4: #3a3735;
+  --s1: #403635; --s2: #292423; --s3: #4a2e20; --s4: #181514; --fold-a: #655653; --fold-b: #a04b21; --fold-c: #675049;
+  --x-us: #f09cac; --x-jp: #f2b16b; --x-sg: #e7a0d2; --x-tw: #da9c82; --x-hk: #c1a6df; --x-auto: #e88767; --x-direct: #ddbe9d; --x-reject: #d0acb1;
+  --rim: #825a41; --line: #4e4b49;
 }
 
-/* 2 赤陶松烟 */
-[data-palette="terracotta-pine"] {
-  --l-bg: #faf6ee; --l-surface: #fffdf8; --l-muted: #f3ece0; --l-line: #e3d8c8; --l-line-strong: #d2c2ae; --l-text: #271f1b; --l-dim: #52443b;
-  --l-primary: #98321f; --l-primary-hover: #742314; --l-primary-subtle: #f6dcc9; --l-on-primary: #fffdf8;
-  --l-accent: #44603c; --l-badge: #dde2cf; --l-on-badge: #3b4a38; --l-terminus: #e58a55; --l-on-terminus: #2a1008;
-  --l-good: #3f6b33; --l-warn: #7f5500; --l-bad: #a8193d;
-  --l-c-ai: #bf5a36; --l-c-video: #5c8f7b; --l-c-web: #ba852b; --l-c-social: #b85f6e; --l-c-dev: #8c6f9e; --l-c-game: #7c8a45; --l-c-update: #94877b; --l-c-ip: #ac9e90; --l-c-other: #c9bbab;
-  --l-ambient-1: rgb(234 169 122 / 0.42); --l-ambient-2: rgb(241 210 168 / 0.44); --l-ambient-3: rgb(216 221 200 / 0.42); --l-ambient-4: rgb(229 138 85 / 0.22);
-  --l-glass: rgb(255 253 248 / 0.68); --l-glass-strong: rgb(255 253 248 / 0.90); --l-shadow: 110 52 28; --l-bead: #6f8a63;
-
-  --d-bg: #161412; --d-surface: #1f1c19; --d-muted: #292521; --d-line: #3e3732; --d-line-strong: #544a43; --d-text: #f3eae0; --d-dim: #c8b7a8;
-  --d-primary: #ee9a78; --d-primary-hover: #ffb99c; --d-primary-subtle: #47271c; --d-on-primary: #28120b;
-  --d-accent: #b9cfa8; --d-badge: #2f3a2d; --d-on-badge: #c9d8bd; --d-terminus: #e88b5a; --d-on-terminus: #1f0b04;
-  --d-good: #a5c98f; --d-warn: #ebc06a; --d-bad: #f58fa0;
-  --d-c-ai: #e88d66; --d-c-video: #8fbfa6; --d-c-web: #ddb468; --d-c-social: #de8e98; --d-c-dev: #bfa3cc; --d-c-game: #afbb78; --d-c-update: #a3968a; --d-c-ip: #8a7e73; --d-c-other: #716760;
-  --d-ambient-1: rgb(221 123 73 / 0.09); --d-ambient-2: rgb(152 175 138 / 0.07); --d-ambient-3: rgb(234 169 122 / 0.06); --d-ambient-4: rgb(106 47 30 / 0.12);
-  --d-glass: rgb(31 28 25 / 0.72); --d-glass-strong: rgb(31 28 25 / 0.92); --d-shadow: 0 0 0; --d-bead: #98af8a;
+[data-scheme="light"] {
+  color-scheme: light;
+  --lg-hi: rgb(255 255 255 / .71); --lg-lo: rgb(255 255 255 / .48);
+  --lg-rim-top: rgb(255 255 255 / .94); --lg-edge-strong: rgb(255 255 255 / .92);
+  --lg-inner-low: color-mix(in srgb, var(--primary) 18%, transparent);
+  --lg-drop: color-mix(in srgb, var(--primary) 24%, transparent);
+  --warn: #74400a; --err: #991929; --err-c: #ffdad6; --on-err-c: #841018;
+  --veil: color-mix(in srgb, var(--on) 17%, var(--bg)); --veil-k: .74;
+}
+[data-scheme="dark"] {
+  color-scheme: dark;
+  --lg-hi: color-mix(in srgb, var(--s1) 58%, transparent);
+  --lg-lo: color-mix(in srgb, var(--sc2) 64%, transparent);
+  --lg-rim-top: rgb(255 255 255 / .34); --lg-edge-strong: rgb(255 255 255 / .42);
+  --lg-inner-low: rgb(0 0 0 / .34); --lg-drop: rgb(0 0 0 / .55);
+  --warn: #ffd089; --err: #ffb4ab; --err-c: #7d1015; --on-err-c: #ffdad6;
+  --veil: #08070a; --veil-k: .5;
+}
+[data-palette] {
+  --lg-edge-soft: color-mix(in srgb, var(--rim) 56%, transparent);
+  --sec: color-mix(in srgb, var(--pc) 62%, var(--sc2)); --on-sec: var(--on-pc);
+  --ter: color-mix(in srgb, var(--fold-b) 20%, var(--sc1)); --on-ter: var(--on);
+  --text: var(--on); --dim: var(--onv); --surface: var(--sc1); --surface-muted: var(--sc3);
+  --line-strong: color-mix(in srgb, var(--on) 36%, var(--bg));
+  --primary-hover: color-mix(in srgb, var(--primary) 80%, var(--on));
+  --primary-subtle: color-mix(in srgb, var(--pc) 54%, var(--sc0));
+  --badge: var(--pc); --on-badge: var(--on-pc); --terminus: var(--x-jp);
+  --ok: var(--primary); --good: var(--primary); --bad: var(--err);
+  --knob: var(--sc0); --shadow-tint: 46 24 37; --liquid-highlight: var(--lg-rim-top);
+  --glass: var(--face-1); --glass-strong: var(--face-2); --glass-border: transparent;
+  --c-ai: var(--x-us); --c-video: var(--x-jp); --c-web: var(--x-sg); --c-social: var(--x-hk);
+  --c-dev: var(--x-tw); --c-game: var(--x-auto); --c-update: var(--x-direct); --c-ip: var(--x-reject); --c-other: var(--line);
+}
+/* 派生面：必须与主题属性同级计算，局部预览才会跟着变 */
+[data-palette] {
+  --x-default: var(--primary);
+  --face-1: color-mix(in srgb, var(--sc1) 86%, transparent);
+  --face-2: color-mix(in srgb, var(--sc0) 90%, transparent);
+  --face-3: color-mix(in srgb, var(--sc3) 92%, transparent);
+  --stage-bg:
+    radial-gradient(90% 80% at 4% 0%, var(--s1) 0%, transparent 62%),
+    radial-gradient(76% 70% at 100% 100%, var(--s3) 0%, transparent 68%),
+    linear-gradient(152deg, var(--s1) 0%, var(--s2) 34%, var(--s3) 68%, var(--s4) 100%);
+}
+[data-palette][data-scheme="dark"] {
+  --face-1: color-mix(in srgb, var(--sc1) 84%, transparent);
+  --face-2: color-mix(in srgb, var(--sc3) 90%, transparent);
+  --face-3: color-mix(in srgb, var(--sc4) 92%, transparent);
 }
 
-/* 3 青瓷竹露 */
-[data-palette="celadon-bamboo"] {
-  --l-bg: #f9faf3; --l-surface: #fefffb; --l-muted: #edf2e6; --l-line: #d6e0d0; --l-line-strong: #bfcdb8; --l-text: #1b2a20; --l-dim: #48574b;
-  --l-primary: #23664a; --l-primary-hover: #174b35; --l-primary-subtle: #d5e8d6; --l-on-primary: #fefffb;
-  --l-accent: #5b6410; --l-badge: #dce9c8; --l-on-badge: #2b5233; --l-terminus: #9ec484; --l-on-terminus: #14240c;
-  --l-good: #2b6b3a; --l-warn: #805600; --l-bad: #ad3a26;
-  --l-c-ai: #c4693e; --l-c-video: #3f8f78; --l-c-web: #b08c2a; --l-c-social: #bc6679; --l-c-dev: #86719f; --l-c-game: #74903a; --l-c-update: #84907f; --l-c-ip: #9fa99a; --l-c-other: #bfc8b9;
-  --l-ambient-1: rgb(180 210 186 / 0.46); --l-ambient-2: rgb(211 227 195 / 0.44); --l-ambient-3: rgb(241 237 210 / 0.46); --l-ambient-4: rgb(158 196 132 / 0.26);
-  --l-glass: rgb(254 255 251 / 0.68); --l-glass-strong: rgb(254 255 251 / 0.90); --l-shadow: 28 72 48; --l-bead: #c9d68f;
-
-  --d-bg: #111713; --d-surface: #19211b; --d-muted: #222c24; --d-line: #334036; --d-line-strong: #46574a; --d-text: #e9f1e5; --d-dim: #b5c6b4;
-  --d-primary: #9bcfa6; --d-primary-hover: #bce3c1; --d-primary-subtle: #28402f; --d-on-primary: #0f2116;
-  --d-accent: #d3dc98; --d-badge: #35432a; --d-on-badge: #dce7ae; --d-terminus: #b9d08a; --d-on-terminus: #14240c;
-  --d-good: #8fd6a0; --d-warn: #e5c46b; --d-bad: #f2a08c;
-  --d-c-ai: #e39a72; --d-c-video: #86cbaf; --d-c-web: #d6bc66; --d-c-social: #db98a5; --d-c-dev: #b6a5cb; --d-c-game: #b1c673; --d-c-update: #94a394; --d-c-ip: #7b897c; --d-c-other: #647165;
-  --d-ambient-1: rgb(155 207 166 / 0.08); --d-ambient-2: rgb(185 208 138 / 0.07); --d-ambient-3: rgb(95 150 112 / 0.08); --d-ambient-4: rgb(201 210 130 / 0.05);
-  --d-glass: rgb(25 33 27 / 0.72); --d-glass-strong: rgb(25 33 27 / 0.92); --d-shadow: 0 0 0; --d-bead: #d3dc98;
+:root {
+  --r-xl: 28px; --r-lg: 22px; --r-md: 16px; --r-full: 9999px;
+  --gap: 20px;
+  --spring: cubic-bezier(.2, .9, .25, 1.05);
+  --out: cubic-bezier(.2, .8, .2, 1);
+  --font: "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei UI", "Noto Sans CJK SC", system-ui, sans-serif;
 }
-
-/* 4 晚照藕荷 */
-[data-palette="sunset-lotus"] {
-  --l-bg: #fdf9f2; --l-surface: #fffdf9; --l-muted: #f8eee2; --l-line: #ebddcd; --l-line-strong: #dbc7b2; --l-text: #2e211b; --l-dim: #5e4c42;
-  --l-primary: #984500; --l-primary-hover: #74330a; --l-primary-subtle: #fbe3c8; --l-on-primary: #fffdf9;
-  --l-accent: #8a3f62; --l-badge: #f7ddb5; --l-on-badge: #733500; --l-terminus: #df7e45; --l-on-terminus: #2b1104;
-  --l-good: #4a6b2a; --l-warn: #7a5c00; --l-bad: #a82334;
-  --l-c-ai: #c7612b; --l-c-video: #5a9084; --l-c-web: #be8a1f; --l-c-social: #c0637c; --l-c-dev: #8f7096; --l-c-game: #82893a; --l-c-update: #968a80; --l-c-ip: #afa094; --l-c-other: #cdbeb0;
-  --l-ambient-1: rgb(245 185 113 / 0.42); --l-ambient-2: rgb(249 215 148 / 0.44); --l-ambient-3: rgb(235 220 228 / 0.46); --l-ambient-4: rgb(223 126 69 / 0.20);
-  --l-glass: rgb(255 253 249 / 0.68); --l-glass-strong: rgb(255 253 249 / 0.90); --l-shadow: 120 62 24; --l-bead: #b98fae;
-
-  --d-bg: #1a1412; --d-surface: #241c19; --d-muted: #2e2420; --d-line: #43342d; --d-line-strong: #5a463d; --d-text: #f6eadf; --d-dim: #cdb8a8;
-  --d-primary: #f3ac6b; --d-primary-hover: #ffc48e; --d-primary-subtle: #4a2e1b; --d-on-primary: #2b1508;
-  --d-accent: #e3b4cb; --d-badge: #4e311d; --d-on-badge: #ffd3a3; --d-terminus: #f0a05a; --d-on-terminus: #2b1104;
-  --d-good: #a9cc8c; --d-warn: #efc75e; --d-bad: #f5929b;
-  --d-c-ai: #ee9a5f; --d-c-video: #8dc0b0; --d-c-web: #e3be62; --d-c-social: #dc94ae; --d-c-dev: #bfa0c6; --d-c-game: #b5ba6e; --d-c-update: #a5978c; --d-c-ip: #8c7e74; --d-c-other: #736760;
-  --d-ambient-1: rgb(243 172 107 / 0.09); --d-ambient-2: rgb(196 99 58 / 0.08); --d-ambient-3: rgb(142 105 130 / 0.07); --d-ambient-4: rgb(255 226 166 / 0.05);
-  --d-glass: rgb(36 28 25 / 0.72); --d-glass-strong: rgb(36 28 25 / 0.92); --d-shadow: 0 0 0; --d-bead: #c79ab8;
-}
-
-/* 5 银杏桂月 */
-[data-palette="ginkgo-osmanthus"] {
-  --l-bg: #fdfaf0; --l-surface: #fffef9; --l-muted: #f7f1de; --l-line: #e8dfc2; --l-line-strong: #d7c9a2; --l-text: #2a2312; --l-dim: #5c5138;
-  --l-primary: #7d5600; --l-primary-hover: #5e4000; --l-primary-subtle: #f8e8b4; --l-on-primary: #fffef9;
-  --l-accent: #56652a; --l-badge: #f4e19b; --l-on-badge: #5f4300; --l-terminus: #d99a1e; --l-on-terminus: #261a00;
-  --l-good: #4b6a1e; --l-warn: #94480a; --l-bad: #ae3626;
-  --l-c-ai: #c46a35; --l-c-video: #4f907c; --l-c-web: #b5850f; --l-c-social: #b9646f; --l-c-dev: #8a7399; --l-c-game: #758c36; --l-c-update: #908970; --l-c-ip: #a9a186; --l-c-other: #c8bfa2;
-  --l-ambient-1: rgb(237 203 92 / 0.38); --l-ambient-2: rgb(245 224 154 / 0.42); --l-ambient-3: rgb(233 235 203 / 0.44); --l-ambient-4: rgb(217 154 30 / 0.20);
-  --l-glass: rgb(255 254 249 / 0.68); --l-glass-strong: rgb(255 254 249 / 0.90); --l-shadow: 108 78 16; --l-bead: #a3b07a;
-
-  --d-bg: #16140d; --d-surface: #201d14; --d-muted: #2a261a; --d-line: #3d3724; --d-line-strong: #534b32; --d-text: #f4eedb; --d-dim: #c9be9f;
-  --d-primary: #e9c35a; --d-primary-hover: #f7da86; --d-primary-subtle: #433613; --d-on-primary: #261c04;
-  --d-accent: #c9d3a0; --d-badge: #4a3d16; --d-on-badge: #f8df91; --d-terminus: #e9c35a; --d-on-terminus: #261c04;
-  --d-good: #b3cc7e; --d-warn: #f0a868; --d-bad: #f29a86;
-  --d-c-ai: #e69c66; --d-c-video: #88c1a8; --d-c-web: #e6c25f; --d-c-social: #dd959a; --d-c-dev: #bca6c6; --d-c-game: #b2c06b; --d-c-update: #a0987f; --d-c-ip: #878068; --d-c-other: #6e6855;
-  --d-ambient-1: rgb(233 195 90 / 0.09); --d-ambient-2: rgb(168 118 28 / 0.08); --d-ambient-3: rgb(138 152 100 / 0.06); --d-ambient-4: rgb(248 223 145 / 0.05);
-  --d-glass: rgb(32 29 20 / 0.72); --d-glass-strong: rgb(32 29 20 / 0.92); --d-shadow: 0 0 0; --d-bead: #b9c48e;
-}
-
-/* 6 苔原晨沙 */
-[data-palette="tundra-sand"] {
-  --l-bg: #f8f6ed; --l-surface: #fdfcf6; --l-muted: #efeddf; --l-line: #dddbc6; --l-line-strong: #c8c5ac; --l-text: #23251a; --l-dim: #494a36;
-  --l-primary: #55601a; --l-primary-hover: #3d4610; --l-primary-subtle: #e4e7c4; --l-on-primary: #fdfcf6;
-  --l-accent: #7a5418; --l-badge: #e8dcbc; --l-on-badge: #4b4a1b; --l-terminus: #8a9145; --l-on-terminus: #141704;
-  --l-good: #33693f; --l-warn: #8a5200; --l-bad: #a63b22;
-  --l-c-ai: #bd6b3c; --l-c-video: #4b8d7a; --l-c-web: #ad8a2c; --l-c-social: #b3667a; --l-c-dev: #85749a; --l-c-game: #6f8430; --l-c-update: #8a8a74; --l-c-ip: #a3a38c; --l-c-other: #c2c1aa;
-  --l-ambient-1: rgb(188 195 143 / 0.44); --l-ambient-2: rgb(213 211 160 / 0.44); --l-ambient-3: rgb(239 223 195 / 0.44); --l-ambient-4: rgb(138 145 69 / 0.22);
-  --l-glass: rgb(253 252 246 / 0.68); --l-glass-strong: rgb(253 252 246 / 0.90); --l-shadow: 72 78 32; --l-bead: #d3b98a;
-
-  --d-bg: #15160f; --d-surface: #1e2017; --d-muted: #282a1e; --d-line: #3b3d2c; --d-line-strong: #50533d; --d-text: #eeeddf; --d-dim: #bdbda0;
-  --d-primary: #c3cb7c; --d-primary-hover: #dae09f; --d-primary-subtle: #393f1d; --d-on-primary: #1e210c;
-  --d-accent: #e2cb97; --d-badge: #463b25; --d-on-badge: #ead9a6; --d-terminus: #c3cb7c; --d-on-terminus: #1e210c;
-  --d-good: #9ccf95; --d-warn: #ebbe6a; --d-bad: #f0a088;
-  --d-c-ai: #df9a70; --d-c-video: #8ac0ab; --d-c-web: #d9bd68; --d-c-social: #d697a6; --d-c-dev: #b5a7c6; --d-c-game: #bcc96f; --d-c-update: #9b9b85; --d-c-ip: #82826d; --d-c-other: #6a6a58;
-  --d-ambient-1: rgb(195 203 124 / 0.08); --d-ambient-2: rgb(189 182 95 / 0.07); --d-ambient-3: rgb(110 122 54 / 0.08); --d-ambient-4: rgb(214 196 120 / 0.05);
-  --d-glass: rgb(30 32 23 / 0.72); --d-glass-strong: rgb(30 32 23 / 0.92); --d-shadow: 0 0 0; --d-bead: #d6c08e;
-}
-
-/* 7 螺钿微霞 */
-[data-palette="mother-of-pearl"] {
-  --l-bg: #fbfaf7; --l-surface: #ffffff; --l-muted: #f3f1ec; --l-line: #e5e0dc; --l-line-strong: #d3cbc6; --l-text: #292225; --l-dim: #5b5055;
-  --l-primary: #8c3350; --l-primary-hover: #6b223b; --l-primary-subtle: #f5dfe6; --l-on-primary: #ffffff;
-  --l-accent: #4f6b3f; --l-badge: #e3edd9; --l-on-badge: #3f5238; --l-terminus: #d98ba3; --l-on-terminus: #2e0f1a;
-  --l-good: #3e6b45; --l-warn: #855600; --l-bad: #b23a1e;
-  --l-c-ai: #c56a4a; --l-c-video: #579284; --l-c-web: #b88b35; --l-c-social: #b75577; --l-c-dev: #8b6fa3; --l-c-game: #7e8f4a; --l-c-update: #91878a; --l-c-ip: #aaa0a2; --l-c-other: #c9c0c1;
-  --l-ambient-1: rgb(220 233 211 / 0.48); --l-ambient-2: rgb(249 237 200 / 0.48); --l-ambient-3: rgb(241 223 231 / 0.48); --l-ambient-4: rgb(237 191 203 / 0.28);
-  --l-glass: rgb(255 255 255 / 0.68); --l-glass-strong: rgb(255 255 255 / 0.90); --l-shadow: 104 48 70; --l-bead: #a9c49a;
-
-  --d-bg: #171416; --d-surface: #201c1f; --d-muted: #2a2528; --d-line: #3e373b; --d-line-strong: #544b50; --d-text: #f3edee; --d-dim: #c4b8bc;
-  --d-primary: #eba5b9; --d-primary-hover: #f8c6d3; --d-primary-subtle: #472a35; --d-on-primary: #2b121b;
-  --d-accent: #cfe0be; --d-badge: #34402f; --d-on-badge: #d3e4c4; --d-terminus: #eba5b9; --d-on-terminus: #2b121b;
-  --d-good: #a3cfa0; --d-warn: #ebc27a; --d-bad: #f59a7e;
-  --d-c-ai: #e69b7c; --d-c-video: #90c4b2; --d-c-web: #ddbd74; --d-c-social: #eb9cb4; --d-c-dev: #bfa6d3; --d-c-game: #b6c080; --d-c-update: #a0969a; --d-c-ip: #877d81; --d-c-other: #6e6569;
-  --d-ambient-1: rgb(235 165 185 / 0.08); --d-ambient-2: rgb(233 207 140 / 0.07); --d-ambient-3: rgb(143 174 136 / 0.07); --d-ambient-4: rgb(212 154 171 / 0.06);
-  --d-glass: rgb(32 28 31 / 0.72); --d-glass-strong: rgb(32 28 31 / 0.92); --d-shadow: 0 0 0; --d-bead: #b5cfa6;
-}
-
-/* 8 炭黑线路 */
-[data-palette="transit-classic"] {
-  --l-bg: #f5f4f1; --l-surface: #ffffff; --l-muted: #eceae4; --l-line: #dfddd6; --l-line-strong: #cbc8be; --l-text: #1a1b1f; --l-dim: #5b5e68;
-  --l-primary: #1f2126; --l-primary-hover: #32353d; --l-primary-subtle: #eae8e2; --l-on-primary: #ffffff;
-  --l-accent: #c24d0c; --l-badge: #fbe0cc; --l-on-badge: #7a3000; --l-terminus: #ff7a1a; --l-on-terminus: #2b1200;
-  --l-good: #2e6b4a; --l-warn: #8a5200; --l-bad: #b2352a;
-  --l-c-ai: #d9662a; --l-c-video: #4f8f80; --l-c-web: #be8b1c; --l-c-social: #c25b74; --l-c-dev: #7f7396; --l-c-game: #7d8c38; --l-c-update: #8a8880; --l-c-ip: #a5a299; --l-c-other: #c6c3ba;
-  --l-ambient-1: rgb(255 170 102 / 0.22); --l-ambient-2: rgb(214 210 202 / 0.34); --l-ambient-3: rgb(235 224 208 / 0.32); --l-ambient-4: rgb(255 122 26 / 0.12);
-  --l-glass: rgb(255 255 255 / 0.68); --l-glass-strong: rgb(255 255 255 / 0.90); --l-shadow: 31 33 38; --l-bead: #b9b5aa;
-
-  --d-bg: #141518; --d-surface: #1d1e22; --d-muted: #27292e; --d-line: #32343b; --d-line-strong: #464953; --d-text: #f1f2f4; --d-dim: #a3a7b1;
-  --d-primary: #ff9a52; --d-primary-hover: #ffb078; --d-primary-subtle: #352315; --d-on-primary: #231000;
-  --d-accent: #ff9a52; --d-badge: #3b2817; --d-on-badge: #ffb884; --d-terminus: #ff7a1a; --d-on-terminus: #2b1200;
-  --d-good: #7cc79a; --d-warn: #f5c463; --d-bad: #ff8e80;
-  --d-c-ai: #f08a48; --d-c-video: #86bfaf; --d-c-web: #ddb659; --d-c-social: #de8c9f; --d-c-dev: #afa3c4; --d-c-game: #adb969; --d-c-update: #98989b; --d-c-ip: #7d7e84; --d-c-other: #66676d;
-  --d-ambient-1: rgb(255 122 26 / 0.08); --d-ambient-2: rgb(163 167 177 / 0.05); --d-ambient-3: rgb(255 154 82 / 0.06); --d-ambient-4: rgb(245 181 68 / 0.04);
-  --d-glass: rgb(29 30 34 / 0.72); --d-glass-strong: rgb(29 30 34 / 0.92); --d-shadow: 0 0 0; --d-bead: #9c9ea6;
-}
-
-/* ---------- 取值 ----------
-   没有 data-theme 时跟系统走；data-theme="light" / "dark" 是用户自己定的。
-   --accent、--fill、--terminus 这几个在 palette.css 里也有，这里一起换掉，整页跟着同一套配色。 */
-:root { color-scheme: light dark; }
-:root[data-theme="light"] { color-scheme: light; }
-:root[data-theme="dark"] { color-scheme: dark; }
-
-:root, [data-palette] {
-  --bg: var(--l-bg); --surface: var(--l-surface); --surface-muted: var(--l-muted); --line: var(--l-line); --line-strong: var(--l-line-strong); --text: var(--l-text); --dim: var(--l-dim);
-  --primary: var(--l-primary); --primary-hover: var(--l-primary-hover); --primary-subtle: var(--l-primary-subtle); --on-primary: var(--l-on-primary); --fill: var(--l-primary); --on-fill: var(--l-on-primary);
-  --accent: var(--l-accent); --badge: var(--l-badge); --on-badge: var(--l-on-badge); --terminus: var(--l-terminus); --on-terminus: var(--l-on-terminus); --bead: var(--l-bead); --knob: var(--l-surface);
-  --good: var(--l-good); --warn: var(--l-warn); --bad: var(--l-bad);
-  --c-ai: var(--l-c-ai); --c-video: var(--l-c-video); --c-web: var(--l-c-web); --c-social: var(--l-c-social); --c-dev: var(--l-c-dev); --c-game: var(--l-c-game); --c-update: var(--l-c-update); --c-ip: var(--l-c-ip); --c-other: var(--l-c-other);
-  --ambient-1: var(--l-ambient-1); --ambient-2: var(--l-ambient-2); --ambient-3: var(--l-ambient-3); --ambient-4: var(--l-ambient-4);
-  --glass: var(--l-glass); --glass-strong: var(--l-glass-strong); --glass-border: color-mix(in srgb, var(--l-line-strong) 60%, transparent);
-  --liquid-base: color-mix(in srgb, var(--l-surface) 52%, transparent); --liquid-sheen: rgb(255 255 255 / 0.8);
-  --liquid-from: rgb(255 255 255 / 0.46); --liquid-to: color-mix(in srgb, var(--l-ambient-1) 40%, transparent);
-  --liquid-edge: rgb(255 255 255 / 0.78); --liquid-highlight: rgb(255 255 255 / 0.95); --liquid-lowlight: rgb(var(--l-shadow) / 0.08); --liquid-saturate: 170%;
-  --shadow-tint: var(--l-shadow);
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]), :root:not([data-theme="light"]) [data-palette] {
-    --bg: var(--d-bg); --surface: var(--d-surface); --surface-muted: var(--d-muted); --line: var(--d-line); --line-strong: var(--d-line-strong); --text: var(--d-text); --dim: var(--d-dim);
-    --primary: var(--d-primary); --primary-hover: var(--d-primary-hover); --primary-subtle: var(--d-primary-subtle); --on-primary: var(--d-on-primary); --fill: var(--d-primary); --on-fill: var(--d-on-primary);
-    --accent: var(--d-accent); --badge: var(--d-badge); --on-badge: var(--d-on-badge); --terminus: var(--d-terminus); --on-terminus: var(--d-on-terminus); --bead: var(--d-bead); --knob: var(--d-dim);
-    --good: var(--d-good); --warn: var(--d-warn); --bad: var(--d-bad);
-    --c-ai: var(--d-c-ai); --c-video: var(--d-c-video); --c-web: var(--d-c-web); --c-social: var(--d-c-social); --c-dev: var(--d-c-dev); --c-game: var(--d-c-game); --c-update: var(--d-c-update); --c-ip: var(--d-c-ip); --c-other: var(--d-c-other);
-    --ambient-1: var(--d-ambient-1); --ambient-2: var(--d-ambient-2); --ambient-3: var(--d-ambient-3); --ambient-4: var(--d-ambient-4);
-    --glass: var(--d-glass); --glass-strong: var(--d-glass-strong); --glass-border: color-mix(in srgb, var(--d-text) 10%, transparent);
-    --liquid-base: color-mix(in srgb, var(--d-surface) 74%, transparent); --liquid-sheen: color-mix(in srgb, var(--d-text) 6%, transparent);
-    --liquid-from: color-mix(in srgb, var(--d-text) 4%, transparent); --liquid-to: color-mix(in srgb, var(--d-primary) 4%, transparent);
-    --liquid-edge: color-mix(in srgb, var(--d-text) 12%, transparent); --liquid-highlight: color-mix(in srgb, var(--d-text) 10%, transparent); --liquid-lowlight: rgb(0 0 0 / 0.35); --liquid-saturate: 110%;
-    --shadow-tint: var(--d-shadow);
-  }
-}
-/* 和上一段一样，只是由用户指定而不是跟系统；CSS 没法把两种条件写在一起，改一处要改两处 */
-:root[data-theme="dark"], :root[data-theme="dark"] [data-palette] {
-  --bg: var(--d-bg); --surface: var(--d-surface); --surface-muted: var(--d-muted); --line: var(--d-line); --line-strong: var(--d-line-strong); --text: var(--d-text); --dim: var(--d-dim);
-  --primary: var(--d-primary); --primary-hover: var(--d-primary-hover); --primary-subtle: var(--d-primary-subtle); --on-primary: var(--d-on-primary); --fill: var(--d-primary); --on-fill: var(--d-on-primary);
-  --accent: var(--d-accent); --badge: var(--d-badge); --on-badge: var(--d-on-badge); --terminus: var(--d-terminus); --on-terminus: var(--d-on-terminus); --bead: var(--d-bead); --knob: var(--d-dim);
-  --good: var(--d-good); --warn: var(--d-warn); --bad: var(--d-bad);
-  --c-ai: var(--d-c-ai); --c-video: var(--d-c-video); --c-web: var(--d-c-web); --c-social: var(--d-c-social); --c-dev: var(--d-c-dev); --c-game: var(--d-c-game); --c-update: var(--d-c-update); --c-ip: var(--d-c-ip); --c-other: var(--d-c-other);
-  --ambient-1: var(--d-ambient-1); --ambient-2: var(--d-ambient-2); --ambient-3: var(--d-ambient-3); --ambient-4: var(--d-ambient-4);
-  --glass: var(--d-glass); --glass-strong: var(--d-glass-strong); --glass-border: color-mix(in srgb, var(--d-text) 10%, transparent);
-  --liquid-base: color-mix(in srgb, var(--d-surface) 74%, transparent); --liquid-sheen: color-mix(in srgb, var(--d-text) 6%, transparent);
-  --liquid-from: color-mix(in srgb, var(--d-text) 4%, transparent); --liquid-to: color-mix(in srgb, var(--d-primary) 4%, transparent);
-  --liquid-edge: color-mix(in srgb, var(--d-text) 12%, transparent); --liquid-highlight: color-mix(in srgb, var(--d-text) 10%, transparent); --liquid-lowlight: rgb(0 0 0 / 0.35); --liquid-saturate: 110%;
-  --shadow-tint: var(--d-shadow);
-}
+/* 降低透明度：内容面同步变实 */
+:root[data-lg="off"] { --face-1: var(--sc1); --face-2: var(--sc0); --face-3: var(--sc3); }
+:root[data-lg="off"][data-scheme="dark"] { --face-2: var(--sc3); --face-3: var(--sc4); }

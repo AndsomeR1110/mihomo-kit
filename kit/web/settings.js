@@ -17,7 +17,7 @@ async function drawKernel(body, alive, scope) {
   let mutatingCount = 0;
   let mutGen = 0;
   let busy = false;
-  const cards = h('.sections');
+  const cards = h('.sections.kernel-workbench');
   const feedback = h('p.card.small.provider-feedback', { role: 'status', hidden: true });
   const readError = h('section.card.stack', { hidden: true });
   body.replaceChildren(feedback, cards, readError);
@@ -78,19 +78,23 @@ async function drawKernel(body, alive, scope) {
       type: 'checkbox', role: 'switch', 'aria-label': '允许局域网共享', checked: allow_lan, disabled: busy || stale,
       onchange: (e) => {
         const checked = e.currentTarget.checked;
+        if (checked && !confirm('允许局域网内其他设备通过这台电脑使用代理？')) {
+          e.currentTarget.checked = false;
+          return;
+        }
         return op('保存局域网共享设置', 'PATCH', '/api/kernel', { allow_lan: checked },
           checked ? '已开启局域网共享' : '已关闭局域网共享', (r) => r.allow_lan === checked);
       },
     });
     refresh(cards, [
+      h('.kernel-facts.face', null,
+        metric('运行状态', running ? '运行中' : '内核未运行'), metric('内核版本', version || '—'),
+        metric('代理模式', mode || '—'), metric('运行模式', running ? (tun ? 'TUN' : '系统代理') : '—')),
       h('section.card.stack.kernel-card', null,
         h('header', null, h('h2', null, '内核状态与运维'),
-          h('span.pill.' + (running ? 'accent' : 'warn-pill'), null, running ? '运行中' : '内核未运行')),
+          h('span.pill.soft', null, '混合端口 ' + (mixed_port || '—'))),
         !running && h('.row.spread.kernel-offline', null,
           h('p.quiet.small', null, '当前显示已保存的配置。启动内核后可重试读取版本与规则集。'), retry()),
-        h('.kernel-facts', null,
-          metric('内核版本', version || '—'), metric('运行模式', mode || '—'),
-          metric('TUN', running ? (tun ? '已开启' : '已关闭') : '—'), metric('混合端口', mixed_port > 0 ? String(mixed_port) : '—')),
         setting('允许局域网共享', '允许同一局域网内的设备通过此电脑的混合端口使用代理。', lan),
         h('.kernel-ops.stack', null,
           h('.row.provider-actions', null,
@@ -167,8 +171,9 @@ export async function settings(page, opts = {}) {
     const patch = (k) => (val) => api('PATCH', '/api/settings', { [k]: val });
     const checked = u.checked_at ? '上次查新版：' + new Date(u.checked_at).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }) : '还没查过新版';
     const reloadGeneral = () => drawGeneral(st);
-    // V4 常规区顺序：代理方式 → 助手 → 更新 → 用量 → 外观
     refresh(body, [
+      h('section.card.gallery', null,
+        h('header', null, h('h2', null, '外观与 8 套配色'), h('span.quiet.small', null, '仅影响当前浏览器')), lookPicker()),
       updateCard({ ...u, showAll: true }, reloadGeneral),
       advanced(v),
       h('section.card', null,
@@ -191,8 +196,6 @@ export async function settings(page, opts = {}) {
         setting('明细留多久', '过期后只留每天每个服务的合计，两年后删掉', h('select', { 'aria-label': '明细留多久', onchange: (e) => patch('usage_days')(Number(e.target.value)).catch((x) => toast(x.message)) },
           [...new Set([7, 30, 90, 365, set.usage_days])].sort((a, b) => a - b).map((d) => h('option', { value: String(d), selected: d === set.usage_days }, d + ' 天')))),
         setting('清除记录', '删掉就找不回来了', h('button', { type: 'button', onclick: act(async () => { if (confirm('删掉全部用量记录？删掉就找不回来了。')) { await api('DELETE', '/api/usage'); toast('已清除'); } }) }, '全部清除'))),
-      h('section.card', null,
-        h('header', null, h('h2', null, '外观与 8 套配色'), h('span.quiet.small', null, '实时切换，仅影响当前浏览器')), lookPicker()),
     ]);
   };
 
@@ -201,6 +204,7 @@ export async function settings(page, opts = {}) {
     const st = nextSub();
     const alive = () => isRoute(rt) && isSub(st);
     tab = next;
+    body.dataset.settings = tab;
     drawBar();
     body.replaceChildren(h('p.quiet', null, '正在读取…'));
     try {

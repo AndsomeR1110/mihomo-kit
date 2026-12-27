@@ -1,0 +1,74 @@
+
+/* 节点 */
+.node-workbench { display: grid; grid-template-columns: 220px minmax(0,1fr); gap: 20px; align-items: start; }
+.group-index { display: grid; gap: 6px; position: sticky; top: 20px; max-height: calc(100dvh - 40px); overflow: auto; }
+.index-item { display: grid; gap: 6px; grid-template-columns: minmax(0,1fr); padding: 14px; text-align: left; border-radius: 18px; background: var(--face-1); }
+.index-item .row { flex-wrap: nowrap; }
+.index-item[aria-pressed=true] { color: var(--on-pc); background: var(--pc); }
+.index-item .avail-track { width: 100%; }
+.index-item .avail-track i { background: var(--primary); }
+[data-page=proxies] .toolbar { display: flex; flex-wrap: wrap; align-items: center; padding: 0; background: none; }
+[data-page=proxies] .tool-main { flex: 1 1 350px; }
+[data-page=proxies] .pstat { width: 100%; }
+.pgroup { background: none; padding: 0; }
+.pg-sticky { position: static; margin: 0; padding: 10px 14px; border-radius: 18px; backdrop-filter: none; background: var(--face-1); }
+.delay-band { display: grid; gap: 8px; }
+.delay-band h3, .delay-band summary { font-size: 14px; font-weight: 600; padding: 4px; }
+.delay-band summary { cursor: pointer; }
+.node-grid { grid-template-columns: repeat(auto-fill,minmax(min(100%,248px),1fr)); }
+.node, .node.auto { border: 0; border-radius: var(--r-md); background: var(--face-1); }
+.node.on, .node.auto.on { background: var(--pc); box-shadow: 0 5px 16px -5px var(--halo); }
+.node.on .nm b, .node.on .lat.good { color: var(--on-pc); }
+.node-ping { opacity: 1; }
+/* 订阅 */
+.provider-grid { grid-template-columns: repeat(auto-fit,minmax(min(100%,420px),1fr)); align-items: start; }
+.subscriptions-card .provider-item { max-width: 560px; background: var(--face-1); padding: 24px; border: none; border-radius: 24px; overflow: visible; }
+.provider-head h3 { font-size: 19px; }
+.more-actions { position: relative; }
+.more-actions summary { list-style: none; cursor: pointer; padding: 8px 10px; }
+.more-actions .stack { position: absolute; right: 0; top: 100%; z-index: 6; width: 132px; padding: 10px; gap: 4px; }
+.provider-item .sub-hero-fig { font-size: 38px; }
+[data-subpane=add], [data-subpane=config] { align-items: start; }
+.import-preview { position: sticky; top: 90px; }
+.code-view, textarea.code-input { background: var(--sc0); border-radius: 16px; }
+.preview-text { min-height: 140px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.import-preview:has(.yaml-preview:not([hidden])) .preview-text { display: none; }
+@media (min-width:1000px) {
+  [data-subpane=add] { grid-template-columns: minmax(0,5fr) minmax(0,7fr); }
+  [data-subpane=config] { grid-template-columns: minmax(0,7fr) minmax(0,4fr); }
+}
+/* 设置 */
+[data-settings=general] > :not(.gallery), [data-settings=agent] { width: 100%; max-width: 720px; }
+.gallery { padding: 12px; background: none; }
+.gallery .look-mode { padding: 16px; background: var(--face-1); border-radius: 22px; }
+.kernel-workbench { align-items: start; }
+.kernel-facts { grid-column: 1/-1; padding: 10px; }
+.kernel-fact.tile { background: none; }
+.kernel-card .provider-actions { display: grid; }
+.kernel-card .provider-actions button { min-height: 44px; background: var(--face-2); }
+.rules-card { padding: 0; background: none; }
+.rules-card .rule-list { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+.rules-card .rule-row { display: grid; padding: 16px; gap: 10px; border: none; background: var(--face-1); border-radius: 20px; }
+.rule-side { flex-wrap: wrap; justify-content: space-between; }
+.rule-upd { opacity: 1; }
+@media (min-width: 960px) {
+  .kernel-workbench { grid-template-columns: minmax(0,4fr) minmax(0,8fr); }
+}
+@media (max-width: 839px) {
+  .node-workbench { grid-template-columns: minmax(0,1fr); }
+  .group-index { position: static; display: flex; overflow-x: auto; }
+  .index-item { display: block; flex: none; border-radius: 999px; padding: 10px 16px; }
+  .index-item > :not(.row) { display: none; }
+  .rules-card .rule-list { grid-template-columns: minmax(0,1fr); }
+  .gallery { padding: 4px; }
+  .subscriptions-card .provider-item { padding: 18px; }
+}
+
+.provider-head .row { margin-left: auto; }
+.subscriptions-card .provider-usage { background: none; padding: 8px 0; }
+.provider-head h3 { flex-basis: 110px; }
+.more-actions .stack { position: absolute; }
+.more-actions:not([open]) .stack { display: none; }
+.index-item .row { width: 100%; }
+
+.provider-head > .row { width: auto; margin-left: auto; }

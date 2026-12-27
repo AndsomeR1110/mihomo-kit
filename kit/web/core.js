@@ -104,10 +104,13 @@ export function providerDate(value) {
     : '—';
 }
 
-export function toast(text) {
+export function toast(text, undo) {
   const host = document.getElementById('toast');
   if (!host) return;
-  const el = h('div.glass-strong', null, text);
+  const el = h('div.glass-strong', null, text, undo && h('button.mini', { onclick: act(async () => {
+    el.remove();
+    await undo();
+  }) }, '撤销'));
   host.append(el);
   setTimeout(() => el.remove(), 5000);
 }

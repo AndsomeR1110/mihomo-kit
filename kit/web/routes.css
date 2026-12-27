@@ -1,0 +1,150 @@
+/* —— 顶栏：标题 + 居中排查框，右侧给状态胶囊让位 —— */
+.rt-top { display: grid; grid-template-columns: 300px minmax(0, 1fr) 300px; align-items: start; }
+.probe { grid-column: 2; justify-self: center; width: 100%; max-width: 600px; }
+.probe .field { --lg-radius: 9999px; min-height: 56px; padding: 0 8px 0 20px; }
+.probe .field input { height: 52px; font-size: 16px; }
+.probe-eg { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 12px; }
+.probe-msg { min-height: 22px; margin-top: 8px; text-align: center; font-size: 13.5px; line-height: 22px; color: var(--on); overflow-wrap: anywhere; }
+.probe-msg.bad { color: var(--err); font-weight: 600; }
+
+.rt-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; margin: 14px 0 16px; }
+.rt-cats, .rt-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.rt-board { min-width: 0; }
+.mode-note { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 20px; margin-bottom: 14px; padding: 12px 12px 12px 20px; border-radius: var(--r-lg); background: var(--ter); color: var(--on-ter); font-size: 14px; }
+
+/* —— 出口港区：基宽与伸展都跟服务数走，行内自然长短不一 —— */
+.ports { display: flex; flex-wrap: wrap; gap: var(--gap); }
+.port {
+  flex: var(--n) 1 clamp(252px, calc(var(--n) * 172px + 36px), 100%); min-width: 0;
+  display: flex; flex-direction: column; padding: 18px; border-radius: var(--r-xl); scroll-margin: 92px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--c) 15%, var(--face-1)), var(--face-1) 74%);
+  transition: box-shadow .3s var(--out);
+}
+.port.hit { box-shadow: 0 0 0 2px var(--c), 0 18px 44px -20px var(--c); }
+.port-head { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 2px 0 4px; margin-bottom: 12px; }
+.port-head .dot { width: 11px; height: 11px; }
+.port-head h2 { font-size: 17px; font-weight: 700; white-space: nowrap; }
+.port-land { display: flex; align-items: center; gap: 8px; min-width: 0; margin-left: auto; font-size: 13px; color: var(--onv); }
+button.port-land { min-height: 36px; padding: 0 13px; border-radius: var(--r-full); background: var(--face-2); color: var(--on); font-weight: 550; transition: background-color .18s, transform .2s var(--spring); }
+button.port-land:hover { background: var(--sc4); }
+
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(152px, 100%), 1fr)); gap: 10px; }
+.tile { position: relative; display: flex; align-items: center; gap: 11px; min-width: 0; min-height: 66px; padding: 10px 12px; border-radius: var(--r-md); background: var(--face-2); text-align: left; transition: background-color .18s; }
+button.tile:hover { background: var(--sc4); }
+.tile:active { background: var(--pc); }
+.mark { display: grid; place-items: center; flex: none; width: 34px; height: 34px; border-radius: 11px; background: color-mix(in srgb, var(--c, var(--primary)) 20%, transparent); font-size: 14px; font-weight: 700; }
+.mark .i { width: 18px; height: 18px; }
+.tile-main { min-width: 0; }
+.tile-main b, .tile-main small { display: block; }
+.tile-main b { font-size: 14.5px; font-weight: 650; }
+.tile-main small { font-size: 12.5px; color: var(--onv); }
+/* 排查投影：虚线说明它还不是一条真规则 */
+.tile.ghost, .rt-row.ghost { background: color-mix(in srgb, var(--c, var(--primary)) 14%, transparent); outline: 2px dashed var(--c, var(--primary)); outline-offset: -2px; }
+.tile.ghost b { overflow-wrap: anywhere; line-height: 1.3; }
+.port-empty { display: grid; place-items: center; flex: 1; min-height: 66px; font-size: 13.5px; color: var(--onv); }
+.port-rules { align-self: flex-start; margin: 10px 0 -6px; padding: 6px 4px; border-radius: 8px; font-size: 13px; color: var(--onv); text-align: left; overflow-wrap: anywhere; }
+.port-rules:hover { color: var(--on); text-decoration: underline; text-underline-offset: 3px; }
+
+/* —— 列表视图 —— */
+.rt-list { padding: 8px; }
+.rt-row { display: grid; grid-template-columns: 34px minmax(0, 1fr) 132px 168px; align-items: center; gap: 14px; width: 100%; min-height: 60px; padding: 8px 14px; border-radius: 20px; text-align: left; transition: background-color .18s; }
+button.rt-row:hover { background: color-mix(in srgb, var(--on) 7%, transparent); }
+.row-main b, .row-main small { display: block; }
+.row-main { min-width: 0; }
+.row-main b { font-size: 15px; font-weight: 650; }
+.row-main small { font-size: 12.5px; color: var(--onv); }
+.row-exit { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; }
+.row-land { font-size: 13.5px; }
+
+/* —— 面板内容：自定义规则、改动记录 —— */
+.rule-add .field { padding: 0 5px 0 16px; border-radius: 24px; background: var(--sc0); box-shadow: inset 0 0 0 1px var(--line); }
+.rule-add .probe-msg { text-align: left; padding-left: 16px; margin-top: 4px; }
+.rule-list li { display: flex; align-items: center; gap: 6px; min-height: 52px; }
+.rule-list b { flex: 1; min-width: 0; font-weight: 600; font-size: 14.5px; overflow-wrap: anywhere; }
+.rule-list .chip { background: var(--sc3); }
+.rule-list .chip:hover { background: var(--sc4); }
+.hist li { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 60px; padding: 6px 0; font-size: 14px; }
+.hist li > span { min-width: 0; overflow-wrap: anywhere; }
+.hist small { display: block; flex: none; font-size: 12.5px; color: var(--onv); }
+
+@media (min-width: 840px) and (max-height: 820px) {
+  .probe .field { min-height: 46px; }
+  .probe .field input { height: 42px; font-size: 15px; }
+  .probe-eg { margin-top: 8px; gap: 6px; }
+  .probe-eg .chip { min-height: 28px; padding: 0 11px; font-size: 12.5px; }
+  .probe-msg { min-height: 16px; margin-top: 4px; line-height: 18px; }
+  .rt-tools { margin: 8px 0 12px; }
+  .ports { gap: 14px; }
+  .port { padding: 13px 15px; }
+  .port-head { min-height: 30px; margin-bottom: 8px; }
+  .tile { min-height: 56px; padding: 8px 11px; }
+  .port-rules { margin: 6px 0 -4px; padding: 3px 4px; font-size: 12.5px; }
+}
+@media (max-width: 1399px) {
+  .rt-top { grid-template-columns: 132px minmax(0, 1fr) 252px; }
+}
+@media (max-width: 1099px) {
+  .rt-top { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .probe { grid-column: 1; }
+}
+@media (max-width: 839px) {
+  .rt-top { gap: 4px; }
+  .probe-eg, .rt-cats { flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; margin-inline: -16px; padding: 3px 16px; scrollbar-width: none; }
+  .probe-eg::-webkit-scrollbar, .rt-cats::-webkit-scrollbar { display: none; }
+  .rt-cats { width: calc(100% + 32px); }
+  .rt-tools { margin-top: 6px; }
+  .rt-acts { width: 100%; }
+  .rt-acts .seg { margin-left: auto; }
+  .rt-acts .btn { padding: 0 12px; }
+  .rt-acts .seg.tonal button { padding: 0 11px; min-height: 34px; }
+  .ports { gap: 14px; }
+  .port { flex-basis: 100%; padding: 14px; }
+  .port-rules { min-height: 40px; }
+  .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tile { padding: 10px; gap: 9px; }
+  .rt-row { grid-template-columns: 34px minmax(0, 1fr) auto; gap: 2px 12px; }
+  .row-land { grid-column: 2 / -1; }
+}
+
+.rt-tools .seg button { padding-inline: 10px; }
+.rt-cats { min-width: 0; max-width: 100%; }
+.rt-acts { gap: 6px; }
+.rt-acts .btn { padding-inline: 12px; }
+.probe .field { position: relative; }
+.probe-msg:empty { display: none; }
+.ports .tile { overflow: hidden; }
+.tile-main { flex: 1; }
+.tile-main small { display: flex; white-space: nowrap; gap: 6px; }
+.custom-mark { position: absolute; right: 8px; top: 8px; width: 6px; height: 6px; background: var(--c); border-radius: 50%; }
+.port { flex-basis: clamp(238px,calc(var(--n) * 126px + 28px),100%); }
+.port-head h2 { white-space: normal; overflow-wrap: anywhere; }
+.port .tiles { grid-template-columns: repeat(auto-fit,minmax(min(176px,100%),1fr)); }
+.port .tile-main b { line-height: 1.45; }
+.port .mark { width: 30px; height: 30px; }
+.inspector .card { padding: 0; background: transparent; }
+.inspector .card header h2 { display: none; }
+.inspector .changes li { grid-template-columns: minmax(0,1fr) auto; }
+.inspector .changes time { grid-column: 1/-1; }
+.inspector .sites li { grid-template-columns: minmax(0,1fr) auto; }
+.inspector .sites .where { grid-row: 2; }
+.inspector .sites button { grid-column: 2; grid-row: 1/3; }
+.inspector .siteform input { width: 100%; }
+.trace-host { overflow-wrap: anywhere; }
+@media (min-width:840px) and (max-height:820px) {
+  [data-page=routes] { gap: 8px; padding-bottom: 16px !important; }
+  .rt-tools { margin: 4px 0; }
+  .port .tile { min-height: 54px; padding: 6px 10px; }
+  .port .tiles { gap: 8px; }
+  .port { padding: 12px; }
+}
+@media (max-width:1399px) and (min-width:1100px) {
+  .rt-top { grid-template-columns: 150px minmax(0,1fr) 310px; }
+}
+@media (max-width:839px) {
+  .port { flex-basis: 100%; }
+  .port .tiles { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .port .tile { gap: 6px; padding-inline: 8px; }
+  .rt-tools .seg { flex-shrink: 0; }
+  .rt-cats { max-width: calc(100% + 32px); }
+  .rt-acts .btn { padding-inline: 9px; }
+}

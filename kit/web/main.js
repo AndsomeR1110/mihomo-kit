@@ -1,4 +1,6 @@
 import { h, signIn, nextRoute, isRoute, scheduleRouteRetry, hashQuery } from './core.js';
+import { api, live } from './core.js';
+import { icon, paintStatus } from './ferry.js';
 import { mountLook } from './theme.js';
 import { mountCommand } from './command.js';
 import { home } from './home.js';
@@ -10,7 +12,10 @@ import { settings } from './settings.js';
 
 const PAGES = [['', '概览', home], ['proxies', '节点', proxies], ['import', '订阅', imports], ['routes', '分流', routes], ['traffic', '监控', traffic], ['settings', '设置', settings]];
 const page = document.getElementById('page');
-const nav = document.getElementById('nav');
+const navs = ['nav', 'dock'].map(id => document.getElementById(id));
+const icons = ['home', 'node', 'sub', 'route', 'pulse', 'gear'];
+for (const nav of navs) nav.append(h('span.nav-ind'), ...PAGES.map(([p, t], i) =>
+  h('a', { href: '#/' + p }, icon(icons[i]), h('span', null, t))));
 
 let activePath = null;
 let samePageHandler = null;
@@ -26,7 +31,23 @@ export async function show() {
   samePageHandler = null;
   const registerSamePage = (handler) => { if (isRoute(rt)) samePageHandler = handler; };
   document.title = title + ' · mihomo-kit';
-  nav.replaceChildren(...PAGES.map(([p, t]) => h('a', { href: '#/' + p, 'aria-current': p === path && 'page' }, t)));
+  for (const nav of navs) {
+    const i = PAGES.findIndex(([p]) => p === path);
+    nav.style.setProperty('--i', i);
+    nav.querySelectorAll('a').forEach((a, j) => {
+      if (i === j) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+    });
+  }
+  page.dataset.page = path || 'home';
+  window.scrollTo(0, 0);
+  if (path) {
+    const status = async () => {
+      const sw = await api('GET', '/api/switch');
+      if (isRoute(rt)) paintStatus(sw);
+    };
+    status().catch(() => {});
+    live(6000, status, rt);
+  }
   page.replaceChildren(h('p.quiet', null, '正在读取…'));
   try {
     await draw(page, { alias: raw, rt, query, registerSamePage });

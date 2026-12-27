@@ -1,7 +1,7 @@
 import { h, api, act, toast, live, plain, refresh, currentRoute, isRoute, onRouteCleanup } from './core.js';
 import { seg } from './charts.js';
 import { tone, msText, signalBars, regionCode, nodeTags } from './parse.js';
-import { selectGroup, testNodes, onExternalWrite } from './ops.js';
+import { writes, selectGroup, testNodes, onExternalWrite } from './ops.js';
 
 // 节点页和首页共用的小零件
 export const cc = (code) => h('i.cc' + (code ? '' : '.none'), { 'aria-hidden': 'true' }, code || '··');
@@ -40,7 +40,7 @@ export async function testAll(after) {
   await after?.();
 }
 
-const state = { q: '', sort: 'default', only: 'all', shut: new Set() };
+const state = { q: '', sort: 'delay', active: '', only: 'all', shut: new Set() };
 
 function nodeCard(g, m, mutate) {
   const on = m.name === g.now, auto = g.type !== 'select';
@@ -89,6 +89,25 @@ function visible(g) {
   return list;
 }
 
+export function delayBand(d) {
+  return d == null || d < 0 ? '未测' : d === 0 ? '超时' : d < 80 ? '近 · <80 ms' : d <= 200 ? '可用 · 80–200 ms' : '远 · >200 ms';
+}
+function matrix(g, list, mutate) {
+  const grid = items => h('.node-grid', null, items.map(m => nodeCard(g, m, mutate)));
+  if (state.sort === 'default') return grid(list);
+  const bands = new Map();
+  for (const m of list) {
+    const band = delayBand(m.delay);
+    if (!bands.has(band)) bands.set(band, []);
+    bands.get(band).push(m);
+  }
+  return [...bands].map(([band, items]) => {
+    const fold = band === '超时';
+    return h(fold ? 'details.delay-band' : 'section.delay-band', null,
+      h(fold ? 'summary' : 'h3', null, band, h('small', null, ' · ' + items.length)), grid(items));
+  });
+}
+
 function groupCard(g, list, mutate, onToggle) {
   const shut = state.shut.has(g.name);
   const ok = g.members.filter((m) => m.delay > 0).length;
@@ -113,7 +132,7 @@ function groupCard(g, list, mutate, onToggle) {
           })),
         },
         h('i.ico.bolt', { 'aria-hidden': 'true' }), '测速'))),
-    !shut && (list.length ? h('.node-grid', null, list.map((m) => nodeCard(g, m, mutate))) : h('p.quiet.small', null, '没有符合条件的节点')));
+    !shut && (list.length ? matrix(g, list, mutate) : h('p.quiet.small', null, '没有符合条件的节点')));
 }
 
 export async function proxies(page, opts = {}) {
@@ -123,6 +142,7 @@ export async function proxies(page, opts = {}) {
   let readSeq = 0;
   let mutatingCount = 0;
   let mutGen = 0;
+  const index = h('aside.group-index', { 'aria-label': '策略组' });
   const box = h('.sections'), stat = h('p.quiet.small.pstat');
   const mutate = async (fn) => {
     if (!alive()) return;
@@ -146,6 +166,16 @@ export async function proxies(page, opts = {}) {
     for (const g of groups) for (const m of g.members) if (!m.group && m.name !== 'DIRECT' && m.name !== 'REJECT') nodes.set(m.name, m.delay);
     const aliveCount = [...nodes.values()].filter((d) => d > 0).length;
     stat.textContent = `${groups.length} 个策略组 · ${nodes.size} 个节点 · ${aliveCount} 个可用` + (q ? ` · 筛出 ${shown.length} 组` : '');
+    const current = shown.find(([g]) => g.name === state.active) || shown[0];
+    const links = shown.map(([g]) => {
+      const count = g.members.filter(m => m.delay > 0).length;
+      return h('button.index-item', { 'aria-pressed': String(g === current[0]),
+        onclick: () => { state.active = g.name; draw(); } },
+        h('span.row.spread', null, h('b.ell', null, plain(g.name)), h('small', null, count + '/' + g.members.length)),
+        h('span.avail-track', null, h('i.good', { style: { width: count * 100 / (g.members.length || 1) + '%' } })),
+        h('small.ell', { title: g.now }, plain(g.now), ' · ', msText(delayOf(g))));
+    });
+    if (links.map(el => el.outerHTML).join() !== [...index.children].map(el => el.outerHTML).join()) index.replaceChildren(...links);
     let cards;
     if (!groups.length) {
       cards = [h('section.card.stack', null,
@@ -157,7 +187,7 @@ export async function proxies(page, opts = {}) {
           : state.only === 'ok' ? '当前没有可用节点，可先点击「全部测速」或切换为「全部」'
             : '当前策略组暂无节点'))];
     } else {
-      cards = shown.map(([g, l]) => groupCard(g, l, mutate, () => draw()));
+      cards = [groupCard(current[0], current[1], mutate, () => draw())];
     }
     refresh(box, cards);
   };
@@ -167,7 +197,7 @@ export async function proxies(page, opts = {}) {
     const isCurrent = () => alive() && seq === readSeq && startMutGen === mutGen && mutatingCount === 0;
     try {
       const r = await api('GET', '/api/groups');
-      if (isCurrent()) draw(r);
+      if (isCurrent() && (!groups.length || !writes.kernel)) draw(r);
     } catch (err) {
       if (isCurrent()) throw err;
     }
@@ -176,7 +206,7 @@ export async function proxies(page, opts = {}) {
     oninput: (e) => { state.q = e.currentTarget.value; draw(); } });
   const segs = h('.row.tool-segs');
   const drawSegs = () => segs.replaceChildren(
-    seg([['default', '默认'], ['delay', '按延迟']], state.sort, (k) => { state.sort = k; drawSegs(); draw(); }, '排序'),
+    seg([['delay', '延迟分带'], ['default', '原序']], state.sort, (k) => { state.sort = k; drawSegs(); draw(); }, '排序'),
     seg([['all', '全部'], ['ok', '仅可用']], state.only, (k) => { state.only = k; drawSegs(); draw(); }, '筛选'));
   drawSegs();
   const bar = h('section.card.toolbar', null,
@@ -191,7 +221,7 @@ export async function proxies(page, opts = {}) {
         h('a.btn', { href: '#/import?tab=add' }, h('i.ico.plus', { 'aria-hidden': 'true' }), '导入订阅'))),
     stat);
   if (!alive()) return;
-  page.replaceChildren(bar, box);
+  page.replaceChildren(h('h1.page-title', null, '节点'), bar, h('.node-workbench', null, index, box));
   onRouteCleanup(onExternalWrite(alive, (slot) => {
     if (slot === 'kernel' || slot === 'subscription') {
       load().catch((err) => { if (alive()) toast(err.message); });

@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>mihomo-kit</title>
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -11,13 +11,51 @@
 <link rel="stylesheet" href="palette.css">
 <link rel="stylesheet" href="themes.css">
 <link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="shell.css">
+<link rel="stylesheet" href="overview.css">
+<link rel="stylesheet" href="routes.css">
+<link rel="stylesheet" href="traffic.css">
+<link rel="stylesheet" href="workspace.css">
 <script type="module" src="main.js"></script>
 </head>
 <body>
-<header class="top glass">
-  <a class="brand" href="#/"><img src="icon.svg" alt="" width="36" height="36"><span>mihomo-kit</span></a>
-  <nav id="nav" aria-label="页面"></nav>
-</header>
+  <!-- L0 光景舞台：两组光褶分别锚定左缘与右上角，任何屏宽下明暗交界都落在玻璃背后 -->
+  <div class="stage" aria-hidden="true">
+    <svg class="fold fold-left" viewBox="0 0 1440 900" preserveAspectRatio="xMinYMid slice">
+      <defs>
+        <radialGradient id="fa" gradientUnits="userSpaceOnUse" cx="-420" cy="980" r="900">
+          <stop offset=".5" style="stop-color:var(--fold-a);stop-opacity:0"/>
+          <stop offset=".84" style="stop-color:var(--fold-a);stop-opacity:.42"/>
+          <stop offset="1" style="stop-color:var(--fold-a);stop-opacity:.95"/>
+        </radialGradient>
+        <radialGradient id="fb" gradientUnits="userSpaceOnUse" cx="760" cy="1500" r="1000">
+          <stop offset=".56" style="stop-color:var(--fold-b);stop-opacity:0"/>
+          <stop offset=".88" style="stop-color:var(--fold-b);stop-opacity:.34"/>
+          <stop offset="1" style="stop-color:var(--fold-b);stop-opacity:.8"/>
+        </radialGradient>
+      </defs>
+      <circle cx="760" cy="1500" r="1000" fill="url(#fb)"/>
+      <circle cx="-420" cy="980" r="900" fill="url(#fa)"/>
+    </svg>
+    <svg class="fold fold-right" viewBox="0 0 1440 900" preserveAspectRatio="xMaxYMin slice">
+      <defs>
+        <radialGradient id="fc" gradientUnits="userSpaceOnUse" cx="1700" cy="-380" r="620">
+          <stop offset=".46" style="stop-color:var(--fold-c);stop-opacity:0"/>
+          <stop offset=".82" style="stop-color:var(--fold-c);stop-opacity:.45"/>
+          <stop offset="1" style="stop-color:var(--fold-c);stop-opacity:.95"/>
+        </radialGradient>
+      </defs>
+      <circle cx="1700" cy="-380" r="620" fill="url(#fc)"/>
+    </svg>
+  </div>
+
+<nav class="rail lg" aria-label="主导航">
+  <a class="brand" href="#/" aria-label="mihomo-kit · 渡光"><svg viewBox="0 0 40 40"><path class="arc" d="M6 27Q20 6 34 27"/><circle cx="20" cy="15" r="4"/></svg></a>
+  <div class="nav" id="nav"></div>
+  <div class="rail-foot"></div>
+</nav>
+<header class="top topbar"></header>
+<nav class="dock lg" aria-label="主导航"><div class="nav" id="dock"></div></nav>
 <main id="page"><p class="quiet">正在连接助手…</p></main>
 <div id="toast" role="status" aria-live="polite"></div>
 </body>

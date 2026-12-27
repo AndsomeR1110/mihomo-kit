@@ -157,6 +157,7 @@ function pasteImportCard(onImported, alive) {
     placeholder: '粘贴订阅链接（https://…）、clash://、vless:// / vmess:// / trojan:// / ss:// / hysteria2:// / tuic:// / anytls://、Base64 或 Clash YAML，可一次粘贴多条…',
   });
   ta.value = ui.importText;
+  const preview = h('pre.code-view.preview-text');
   const detectBox = h('.detect-bar', { 'aria-live': 'polite' });
   const resultBox = h('.import-result', { hidden: true, 'aria-live': 'polite' });
   const modeBox = h('.mode-wrap');
@@ -166,6 +167,10 @@ function pasteImportCard(onImported, alive) {
   const syncDetect = () => {
     ui.importText = ta.value;
     renderDetect(detectBox, ta.value);
+    const detected = detectImport(ta.value.trim());
+    preview.textContent = detected.total
+      ? ['# 已识别的导入内容（已隐藏凭据）', ...detected.list.map(([, label, count]) => `- 类型: ${label}\n  数量: ${count}`)].join('\n')
+      : '等待粘贴内容，或展开左侧表单生成节点预览。';
   };
   ta.addEventListener('input', syncDetect);
 
@@ -178,7 +183,7 @@ function pasteImportCard(onImported, alive) {
     modeHint.textContent = replaceModeHint(platformWindows, ui.replace);
   };
   drawMode();
-  renderDetect(detectBox, ta.value);
+  syncDetect();
 
   const showResult = (tone, title, lines) => {
     const cls = tone === true ? 'ok' : tone === false ? 'err' : tone;
@@ -256,7 +261,6 @@ function pasteImportCard(onImported, alive) {
       h('h2', null, '全能粘贴导入'),
       h('span.quiet.small', null, '直连套件导入脚本 · 自动备份原配置 · 热加载异常时请核查日志')),
     ta,
-    detectBox,
     h('.row.spread.import-actions', null,
       h('.row', null, modeBox, clipBtn, clearBtn),
       h('button.primary', { type: 'button', onclick: submit }, h('i.ico.plus', { 'aria-hidden': 'true' }), '开始导入')),
@@ -265,6 +269,7 @@ function pasteImportCard(onImported, alive) {
 
   return {
     card,
+    preview: h('section.card.stack.import-preview', null, h('h2', null, '实时解析与预览'), detectBox, preview),
     setPlatform(isWindows) {
       if (typeof isWindows !== 'boolean' || !alive()) return;
       platformWindows = isWindows;
@@ -273,11 +278,12 @@ function pasteImportCard(onImported, alive) {
   };
 }
 
-function manualNodeCard(onImported, alive) {
+function manualNodeCard(onImported, alive, previewHost) {
   const vals = { type: ui.proto, name: '', server: '', port: '443', secret: '', cipher: SS_CIPHERS[0], sni: '', user: '', dialer: '' };
   const protoWrap = h('.row');
   const fieldsBox = h('.form-grid');
-  const previewBox = h('.yaml-preview');
+  const previewBox = h('.yaml-preview', { hidden: true });
+  previewHost.append(previewBox);
   const feedback = h('.import-result', { hidden: true, 'aria-live': 'polite' });
   let submitting = false;
 
@@ -440,14 +446,13 @@ function manualNodeCard(onImported, alive) {
   drawProto();
   drawFields();
 
-  return h('details.card.fold', null,
+  return h('details.card.fold', { ontoggle: e => { previewBox.hidden = !e.currentTarget.open; } },
     h('summary.fold-head', null,
       h('div.fold-title', null, h('b', null, '手动添加单节点'), h('small', null, '支持 VLESS / Trojan / SS / Hysteria2 / SOCKS5 · 免手写 YAML')),
       h('i.ico.chevron', { 'aria-hidden': 'true' })),
     h('.fold-body.stack', null,
       protoWrap,
       fieldsBox,
-      previewBox,
       h('.row.spread', null, fillBtn, submitBtn),
       feedback));
 }
@@ -687,8 +692,8 @@ function subscriptionManager(alive, refreshConfig, goAdd) {
   const feedback = h('p.small.provider-feedback', { role: 'status', hidden: true });
   const status = h('p.quiet.small', null, '正在读取订阅源…');
   const top = h('.row.provider-actions');
-  const card = h('section.card.stack.subscriptions-card', null,
-    h('header', null, h('h2', null, '订阅源管理'), top), status, feedback, list);
+  const card = h('section.stack.subscriptions-card', null,
+    h('header.row.spread', null, h('h2', null, '订阅源管理'), top), status, feedback, list);
   let controls = [];
 
   const action = (label, fn, disabled = () => false, cls = 'mini', props = {}) => {
@@ -844,12 +849,17 @@ function subscriptionManager(alive, refreshConfig, goAdd) {
     const expDate = s.expire && new Date(s.expire);
     const expDays = expDate && Number.isFinite(expDate.getTime()) ? Math.ceil((expDate - Date.now()) / 864e5) : null;
     const daysTone = expDays != null ? (expDays <= 0 ? 'bad' : expDays <= 3 ? 'warn' : '') : '';
+    const menu = h('details.more-actions', null,
+      h('summary', { 'aria-label': '管理 ' + title }, '•••'),
+      h('.stack.glass-strong', { onclick: () => { menu.open = false; } },
+        action(expanded ? '收起编辑' : '编辑', () => showEditor(s), () => !nameOK || !!editor && !editing, 'mini.plain', { 'aria-expanded': String(expanded) }),
+        action('删除', () => remove(s.name), () => stale || !nameOK, 'mini.plain.danger-soft')));
     return h('article.provider-item.stack', null,
       h('.row.spread.provider-head', null,
         h('h3.provider-truncate', { title }, title),
-        h('.row', null, h('span.pill.soft', null, s.vehicle_type || s.type || '未知类型'), h('span.pill.accent', null, `${s.count ?? 0} 个节点`))),
+        h('.row', null, action('更新', () => nameOK && data.kernel_running && update(s.name), () => stale || !nameOK || !data.kernel_running), menu)),
       h('.provider-meta.small', null,
-        h('span.provider-truncate', { title: s.name }, '标识 ' + s.name),
+        h('span.provider-truncate', { title: s.name }, s.name), h('span', null, s.vehicle_type || s.type || '未知类型', ' · ', `${s.count ?? 0} 个节点`),
         s.url_host && h('span.provider-truncate', { title: s.url_host }, s.url_host),
         h('span.provider-truncate', null, '最近更新 ' + providerDate(s.updated_at))),
       h('.provider-usage.stack', null,
@@ -868,12 +878,7 @@ function subscriptionManager(alive, refreshConfig, goAdd) {
         s.estimated && h('p.quiet.small', null, '含本机流量估算'),
         s.error ? h('p.warn.small', null, '余量查询失败：' + s.error)
           : !hasQuota && h('p.quiet.small', null, '该订阅未提供流量数据')),
-      h('.row.spread.provider-footer', null,
-        h('.row.provider-actions', null,
-          action('更新', () => nameOK && data.kernel_running && update(s.name), () => stale || !nameOK || !data.kernel_running),
-          action(expanded ? '收起编辑' : '编辑', () => showEditor(s), () => !nameOK || !!editor && !editing, 'mini.plain', { 'aria-expanded': String(expanded) }),
-          action('删除', () => remove(s.name), () => stale || !nameOK, 'mini.plain.danger-soft')),
-        /^https:\/\//i.test(s.page || '') && h('a.small', { href: s.page, target: '_blank', rel: 'noopener noreferrer' }, '成员页')),
+      /^https:\/\//i.test(s.page || '') && h('a.small', { href: s.page, target: '_blank', rel: 'noopener noreferrer' }, '成员页'),
       expanded && editor.form);
   };
 
@@ -993,12 +998,12 @@ export async function imports(page, opts = {}) {
   };
 
   const pasteCtrl = pasteImportCard(() => refreshAll(true), alive);
-  const manualCard = manualNodeCard(() => refreshAll(true), alive);
+  const manualCard = manualNodeCard(() => refreshAll(true), alive, pasteCtrl.preview);
   cfgCtrl = configSectionCard(() => refreshAll(true), alive);
 
   // 三个子签容器始终挂载 DOM，仅切换 hidden，保证 #importText 与草稿/校验态不丢失
   const subsPane = h('.sections', { 'data-subpane': 'subs' }, subscriptions.card);
-  const addPane = h('.sections', { 'data-subpane': 'add' }, pasteCtrl.card, manualCard);
+  const addPane = h('.sections', { 'data-subpane': 'add' }, h('.stack', null, pasteCtrl.card, manualCard), pasteCtrl.preview);
   const configPane = h('.sections', { 'data-subpane': 'config' }, cfgCtrl.card, changesWrap);
 
   const hintFor = (k) => (k === 'subs'
