@@ -167,14 +167,34 @@ namespace MihomoTray
     {
         int stateGen;
         int mutatingCount;
+        int writeSeq;        // 每个写操作开始时分配的递增票号
+        int contendedSeq;    // 最近一次发生并发写入时的票号：票号不大于它的写操作都与别人重叠过
 
         public int StateGen { get { return stateGen; } }
         public int MutatingCount { get { return mutatingCount; } }
+        public int ActiveMutations { get { return mutatingCount; } }
 
         public int BeginMutation()
         {
+            writeSeq++;
+            if (mutatingCount > 0) contendedSeq = writeSeq; // 与在途写操作重叠：双方的 POST 快照都不可信
             mutatingCount++;
             return ++stateGen;
+        }
+
+        // 开始一个会返回完整状态快照的写操作，返回票号
+        public int BeginWrite()
+        {
+            BeginMutation();
+            return writeSeq;
+        }
+
+        // 结束写操作；仅当整个生命周期内没有任何并发写入（结束后 ActiveMutations == 0）时返回 true，
+        // 调用方才可应用自己的 POST 快照，否则一律收口走单次权威刷新，杜绝乱序覆盖新状态
+        public bool FinishWrite(int ticket)
+        {
+            EndMutation();
+            return mutatingCount == 0 && ticket > contendedSeq;
         }
 
         public int EndMutation()
@@ -224,6 +244,7 @@ namespace MihomoTray
         bool tunBusy;
         bool sysBusy;
         bool modeBusy;
+        readonly object switchLock = new object(); // 主开关 / TUN / 系统代理 / 模式 / DNS 覆写等写操作的串行锁
 
         string exitName;
         string exitRaw;
@@ -388,6 +409,13 @@ namespace MihomoTray
         {
             if (s == ServiceState.Running) Balloon("mihomo 已启动", "代理内核运行中", ToolTipIcon.Info);
             else Balloon("mihomo 已停止", "已切换为完全直连", ToolTipIcon.Info);
+        }
+
+        // 写操作收口：单次权威复查（仍有写入在途时只登记待补刷，由最后一个写操作结束后统一执行）
+        void RefreshNow()
+        {
+            exitAt = DateTime.MinValue;
+            RefreshState(false);
         }
 
         // 优先读助手 /api/switch + /api/groups + /api/quota；助手离线自动回退内核 API + 本机系统代理
@@ -878,11 +906,23 @@ namespace MihomoTray
             return false;
         }
 
+        // N4：写入系统代理前必须确认内核已就绪并读到实盘 mixed-port；独立系统代理开关与主开关 TUN 失败回退共用此处，
+        // 无法确认运行端口时立即抛错中止，绝不回退磁盘配置或默认 7897
+        static int RequireLiveMixedPort()
+        {
+            Dictionary<string, object> readyCfg;
+            bool ready = WaitKernelConfigs(out readyCfg);
+            int livePort;
+            string portErr = MihomoApi.CheckLiveMixedPort(ready, readyCfg, out livePort);
+            if (portErr != null) throw new InvalidOperationException(portErr);
+            return livePort;
+        }
+
         void ToggleProxy()
         {
             if (busy) return;
             bool wantOn = !(kernelRunning && proxyOn);
-            gate.BeginMutation();
+            int ticket = gate.BeginWrite();
             busy = true;
             busyText = wantOn ? "正在开启代理…" : "正在关闭代理…";
             bool tryHelper = helperOnline;
@@ -898,126 +938,140 @@ namespace MihomoTray
                 bool fbKernel = false, fbTun = false, fbSys = false, fbProxyOn = false;
                 string fbMode = null;
 
-                if (tryHelper)
+                lock (switchLock) // 影响代理整体状态的写操作在工作线程上串行执行，杜绝并发 POST 乱序
                 {
-                    try
+                    if (tryHelper)
                     {
-                        Dictionary<string, object> payload = new Dictionary<string, object>();
-                        payload["on"] = wantOn;
-                        next = KitHelper.PostSwitch(payload);
-                        usedHelper = next != null;
-                    }
-                    catch (Exception ex)
-                    {
-                        ApiErrorKind kind = MihomoApi.ClassifyError(ex);
-                        if (kind == ApiErrorKind.Unreachable) helperLost = true;
-                        else if (kind == ApiErrorKind.Timeout || kind == ApiErrorKind.Ambiguous) err = "代理切换结果未确认，正在复查最新状态";
-                        else err = ex.Message;
-                    }
-                }
-
-                if (!usedHelper && err == null)
-                {
-                    try
-                    {
-                        if (wantOn)
+                        try
                         {
-                            // 助手离线且有效代理为关（含内核在跑但 TUN/系统代理均关或直连）：开启服务并恢复接管
-                            if (ServiceOps.Query() != ServiceState.Running)
-                            {
-                                string startErr = ServiceOps.Start();
-                                if (startErr != null) throw new InvalidOperationException(startErr);
-                            }
-                            Dictionary<string, object> cfg;
-                            if (!WaitKernelConfigs(out cfg))
-                                throw new InvalidOperationException("内核已启动但控制接口暂未就绪，请稍候重试");
-
-                            string curMode = MihomoApi.Str(cfg, "mode").ToLowerInvariant();
-                            if (curMode == "direct")
-                            {
-                                MihomoApi.PatchConfigs("{\"mode\":\"rule\"}");
-                                curMode = "rule";
-                            }
-                            if (string.IsNullOrEmpty(curMode)) curMode = "rule";
-
-                            // 优先恢复 TUN 并读回核验；若无权限开 TUN 再安全回退系统代理
-                            bool tunNow = MihomoApi.ReadTunEnabled(cfg);
-                            if (!tunNow)
-                            {
-                                try { MihomoApi.PatchConfigs("{\"tun\":{\"enable\":true}}"); } catch { }
-                                Dictionary<string, object> afterCfg = MihomoApi.GetConfigs();
-                                tunNow = MihomoApi.ReadTunEnabled(afterCfg);
-                                cfg = afterCfg;
-                            }
-                            int port = MihomoApi.Int(cfg, "mixed-port", 0);
-                            if (port < 1 || port > 65535) port = MihomoApi.ReadEffectiveMixedPort();
-                            bool sysNow = WinSysProxy.IsOurs(port);
-                            if (tunNow)
-                            {
-                                WinSysProxy.FlushDns();
-                            }
-                            else if (!sysNow)
-                            {
-                                string sysErr = WinSysProxy.ToggleSafe(true, port);
-                                if (sysErr != null)
-                                    throw new InvalidOperationException("未能开启 TUN，且" + sysErr);
-                                sysNow = WinSysProxy.IsOurs(port);
-                                if (!sysNow)
-                                    throw new InvalidOperationException("未能开启 TUN 或系统代理");
-                            }
-                            fbUpdated = true;
-                            fbKernel = true;
-                            fbTun = tunNow;
-                            fbSys = sysNow;
-                            fbMode = curMode;
-                            fbProxyOn = curMode != "direct" && (tunNow || sysNow);
+                            Dictionary<string, object> payload = new Dictionary<string, object>();
+                            payload["on"] = wantOn;
+                            next = KitHelper.PostSwitch(payload);
+                            usedHelper = true; // PostSwitch 成功必带有效完整快照；空响应会抛 ApiAmbiguousException，绝不误入离线写
                         }
-                        else
+                        catch (Exception ex)
                         {
-                            // 明确关闭代理并停止服务前，先安全撤销本套件系统代理并回读确认；清理失败则中止停服！
-                            string clearErr;
-                            if (!WinSysProxy.TryClearIfOurs(MihomoApi.ReadEffectiveMixedPort(), out clearErr))
-                                throw new InvalidOperationException(clearErr);
-                            try { MihomoApi.PatchConfigs("{\"tun\":{\"enable\":false}}"); } catch { }
-                            string stopErr = ServiceOps.Stop();
-                            if (stopErr != null) throw new InvalidOperationException(stopErr);
-                            MihomoApi.InvalidateLiveMixedPort();
-                            fbUpdated = true;
-                            fbKernel = false;
-                            fbTun = false;
-                            fbSys = false;
-                            fbProxyOn = false;
-                            fbMode = null;
+                            ApiErrorKind kind = MihomoApi.ClassifyError(ex);
+                            if (kind == ApiErrorKind.Unreachable) helperLost = true;
+                            else if (kind == ApiErrorKind.Timeout || kind == ApiErrorKind.Ambiguous) err = "代理切换结果未确认，正在复查最新状态";
+                            else err = ex.Message;
                         }
                     }
-                    catch (Exception ex) { err = ex.Message; }
+
+                    if (!usedHelper && err == null)
+                    {
+                        try
+                        {
+                            if (wantOn)
+                            {
+                                // 助手离线且有效代理为关（含内核在跑但 TUN/系统代理均关或直连）：开启服务并恢复接管
+                                if (ServiceOps.Query() != ServiceState.Running)
+                                {
+                                    string startErr = ServiceOps.Start();
+                                    if (startErr != null) throw new InvalidOperationException(startErr);
+                                }
+                                Dictionary<string, object> cfg;
+                                if (!WaitKernelConfigs(out cfg))
+                                    throw new InvalidOperationException("内核已启动但控制接口暂未就绪，请稍候重试");
+
+                                string curMode = MihomoApi.Str(cfg, "mode").ToLowerInvariant();
+                                if (curMode == "direct")
+                                {
+                                    MihomoApi.PatchConfigs("{\"mode\":\"rule\"}");
+                                    curMode = "rule";
+                                }
+                                if (string.IsNullOrEmpty(curMode)) curMode = "rule";
+
+                                // 优先恢复 TUN 并读回核验；若无权限开 TUN 再安全回退系统代理
+                                bool tunNow = MihomoApi.ReadTunEnabled(cfg);
+                                if (!tunNow)
+                                {
+                                    try { MihomoApi.PatchConfigs("{\"tun\":{\"enable\":true}}"); } catch { }
+                                    Dictionary<string, object> afterCfg = MihomoApi.GetConfigs();
+                                    tunNow = MihomoApi.ReadTunEnabled(afterCfg);
+                                    cfg = afterCfg;
+                                }
+                                bool sysNow;
+                                if (tunNow)
+                                {
+                                    int shownPort = MihomoApi.Int(cfg, "mixed-port", 0);
+                                    if (shownPort < 1 || shownPort > 65535) shownPort = MihomoApi.ReadEffectiveMixedPort();
+                                    sysNow = WinSysProxy.IsOurs(shownPort); // 只读展示，不写入
+                                    WinSysProxy.FlushDns();
+                                }
+                                else
+                                {
+                                    // TUN 开不了→回退系统代理：与独立系统代理开关完全一致，先确认实盘 mixed-port 再写
+                                    int livePort;
+                                    try { livePort = RequireLiveMixedPort(); }
+                                    catch (InvalidOperationException pex) { throw new InvalidOperationException("未能开启 TUN，且" + pex.Message); }
+                                    sysNow = WinSysProxy.IsOurs(livePort);
+                                    if (!sysNow)
+                                    {
+                                        string sysErr = WinSysProxy.ToggleSafe(true, livePort);
+                                        if (sysErr != null)
+                                            throw new InvalidOperationException("未能开启 TUN，且" + sysErr);
+                                        sysNow = WinSysProxy.IsOurs(livePort);
+                                        if (!sysNow)
+                                            throw new InvalidOperationException("未能开启 TUN 或系统代理");
+                                    }
+                                }
+                                fbUpdated = true;
+                                fbKernel = true;
+                                fbTun = tunNow;
+                                fbSys = sysNow;
+                                fbMode = curMode;
+                                fbProxyOn = curMode != "direct" && (tunNow || sysNow);
+                            }
+                            else
+                            {
+                                // 明确关闭代理并停止服务前，先安全撤销本套件系统代理并回读确认；清理失败则中止停服！
+                                string clearErr;
+                                if (!WinSysProxy.TryClearIfOurs(MihomoApi.ReadEffectiveMixedPort(), out clearErr))
+                                    throw new InvalidOperationException(clearErr);
+                                try { MihomoApi.PatchConfigs("{\"tun\":{\"enable\":false}}"); } catch { }
+                                string stopErr = ServiceOps.Stop();
+                                if (stopErr != null) throw new InvalidOperationException(stopErr);
+                                MihomoApi.InvalidateLiveMixedPort();
+                                fbUpdated = true;
+                                fbKernel = false;
+                                fbTun = false;
+                                fbSys = false;
+                                fbProxyOn = false;
+                                fbMode = null;
+                            }
+                        }
+                        catch (Exception ex) { err = ex.Message; }
+                    }
                 }
 
                 Post(delegate
                 {
                     busy = false;
                     busyText = null;
-                    gate.EndMutation();
+                    bool exclusive = gate.FinishWrite(ticket);
                     if (helperLost) helperOnline = false;
                     ServiceState curSvc = ServiceOps.Query();
                     state = curSvc;
                     if (curSvc == ServiceState.Running || curSvc == ServiceState.Stopped) stable = curSvc;
 
-                    if (next != null) ApplySwitchState(next);
+                    if (next != null) { if (exclusive) ApplySwitchState(next); }
                     else if (fbUpdated)
                     {
-                        kernelRunning = fbKernel;
-                        tunOn = fbTun;
-                        sysProxyOn = fbSys;
-                        proxyOn = fbProxyOn;
-                        mode = fbMode;
-                        if (!fbKernel) { exitName = null; exitRaw = null; exitDelay = -1; proxies = null; }
+                        if (exclusive)
+                        {
+                            kernelRunning = fbKernel;
+                            tunOn = fbTun;
+                            sysProxyOn = fbSys;
+                            proxyOn = fbProxyOn;
+                            mode = fbMode;
+                            if (!fbKernel) { exitName = null; exitRaw = null; exitDelay = -1; proxies = null; }
+                        }
                     }
                     else if (err != null) Balloon("代理切换未完成", err, ToolTipIcon.Warning);
 
-                    exitAt = DateTime.MinValue;
                     UpdateUi();
-                    RefreshState(false);
+                    RefreshNow();
                 });
             });
         }
@@ -1026,7 +1080,7 @@ namespace MihomoTray
         {
             if (busy || tunBusy) return;
             bool want = !(kernelRunning && tunOn);
-            gate.BeginMutation();
+            int ticket = gate.BeginWrite();
             tunBusy = true;
             bool tryHelper = helperOnline;
             UpdateUi();
@@ -1037,60 +1091,62 @@ namespace MihomoTray
                 string err = null;
                 bool usedHelper = false;
                 bool helperLost = false;
-                if (tryHelper)
+                lock (switchLock) // 影响代理整体状态的写操作在工作线程上串行执行，杜绝并发 POST 乱序
                 {
-                    try
+                    if (tryHelper)
                     {
-                        Dictionary<string, object> payload = new Dictionary<string, object>();
-                        payload["tun"] = want;
-                        next = KitHelper.PostSwitch(payload);
-                        usedHelper = next != null;
-                    }
-                    catch (Exception ex)
-                    {
-                        ApiErrorKind kind = MihomoApi.ClassifyError(ex);
-                        if (kind == ApiErrorKind.Unreachable) helperLost = true;
-                        else if (kind == ApiErrorKind.Timeout || kind == ApiErrorKind.Ambiguous) err = "TUN 切换结果未确认，正在复查最新状态";
-                        else err = ex.Message;
-                    }
-                }
-                if (!usedHelper && err == null)
-                {
-                    try
-                    {
-                        if (want && ServiceOps.Query() != ServiceState.Running)
+                        try
                         {
-                            string startErr = ServiceOps.Start();
-                            if (startErr != null) throw new InvalidOperationException(startErr);
-                            Dictionary<string, object> readyCfg;
-                            if (!WaitKernelConfigs(out readyCfg))
-                                throw new InvalidOperationException("内核已启动但控制接口暂未就绪");
+                            Dictionary<string, object> payload = new Dictionary<string, object>();
+                            payload["tun"] = want;
+                            next = KitHelper.PostSwitch(payload);
+                            usedHelper = true; // PostSwitch 成功必带有效完整快照；空响应会抛 ApiAmbiguousException，绝不误入离线写
                         }
-                        MihomoApi.PatchConfigs("{\"tun\":{\"enable\":" + (want ? "true" : "false") + "}}");
-                        Dictionary<string, object> checkCfg = MihomoApi.GetConfigs();
-                        if (MihomoApi.ReadTunEnabled(checkCfg) != want)
-                            throw new InvalidOperationException(want ? "内核没能开启 TUN，多半未以系统服务运行" : "内核没能关闭 TUN");
-                        WinSysProxy.FlushDns();
+                        catch (Exception ex)
+                        {
+                            ApiErrorKind kind = MihomoApi.ClassifyError(ex);
+                            if (kind == ApiErrorKind.Unreachable) helperLost = true;
+                            else if (kind == ApiErrorKind.Timeout || kind == ApiErrorKind.Ambiguous) err = "TUN 切换结果未确认，正在复查最新状态";
+                            else err = ex.Message;
+                        }
                     }
-                    catch (Exception ex) { err = ex.Message; }
+                    if (!usedHelper && err == null)
+                    {
+                        try
+                        {
+                            if (want && ServiceOps.Query() != ServiceState.Running)
+                            {
+                                string startErr = ServiceOps.Start();
+                                if (startErr != null) throw new InvalidOperationException(startErr);
+                                Dictionary<string, object> readyCfg;
+                                if (!WaitKernelConfigs(out readyCfg))
+                                    throw new InvalidOperationException("内核已启动但控制接口暂未就绪");
+                            }
+                            MihomoApi.PatchConfigs("{\"tun\":{\"enable\":" + (want ? "true" : "false") + "}}");
+                            Dictionary<string, object> checkCfg = MihomoApi.GetConfigs();
+                            if (MihomoApi.ReadTunEnabled(checkCfg) != want)
+                                throw new InvalidOperationException(want ? "内核没能开启 TUN，多半未以系统服务运行" : "内核没能关闭 TUN");
+                            WinSysProxy.FlushDns();
+                        }
+                        catch (Exception ex) { err = ex.Message; }
+                    }
                 }
 
                 Post(delegate
                 {
                     tunBusy = false;
-                    gate.EndMutation();
+                    bool exclusive = gate.FinishWrite(ticket);
                     if (helperLost) helperOnline = false;
-                    if (next != null) ApplySwitchState(next);
+                    if (next != null) { if (exclusive) ApplySwitchState(next); }
                     else if (err != null) Balloon("TUN 切换未完成", err, ToolTipIcon.Warning);
-                    else
+                    else if (exclusive)
                     {
                         tunOn = want;
                         if (want) kernelRunning = true;
                         proxyOn = kernelRunning && mode != "direct" && (tunOn || sysProxyOn);
                     }
-                    exitAt = DateTime.MinValue;
                     UpdateUi();
-                    RefreshState(false);
+                    RefreshNow();
                 });
             });
         }
@@ -1099,7 +1155,7 @@ namespace MihomoTray
         {
             if (busy || sysBusy) return;
             bool want = !sysProxyOn;
-            gate.BeginMutation();
+            int ticket = gate.BeginWrite();
             sysBusy = true;
             bool tryHelper = helperOnline;
             UpdateUi();
@@ -1110,76 +1166,73 @@ namespace MihomoTray
                 string err = null;
                 bool usedHelper = false;
                 bool helperLost = false;
-                if (tryHelper)
+                lock (switchLock) // 影响代理整体状态的写操作在工作线程上串行执行，杜绝并发 POST 乱序
                 {
-                    try
+                    if (tryHelper)
                     {
-                        Dictionary<string, object> payload = new Dictionary<string, object>();
-                        payload["system_proxy"] = want;
-                        next = KitHelper.PostSwitch(payload);
-                        usedHelper = next != null;
-                    }
-                    catch (Exception ex)
-                    {
-                        ApiErrorKind kind = MihomoApi.ClassifyError(ex);
-                        if (kind == ApiErrorKind.Unreachable) helperLost = true;
-                        else if (kind == ApiErrorKind.Timeout || kind == ApiErrorKind.Ambiguous) err = "系统代理切换结果未确认，正在复查最新状态";
-                        else err = ex.Message;
-                    }
-                }
-                if (!usedHelper && err == null)
-                {
-                    try
-                    {
-                        if (want)
+                        try
                         {
-                            int prePort = MihomoApi.ReadEffectiveMixedPort();
-                            bool preEn; string preSrv; string preReadErr;
-                            bool preOk = WinSysProxy.TryReadServer(out preEn, out preSrv, out preReadErr);
-                            bool preWrite;
-                            string preGuard = WinSysProxy.ValidateToggleChecked(preOk, preEn, preSrv, preReadErr, true, prePort, out preWrite);
-                            if (preGuard != null) throw new InvalidOperationException(preGuard);
-                            if (ServiceOps.Query() != ServiceState.Running)
+                            Dictionary<string, object> payload = new Dictionary<string, object>();
+                            payload["system_proxy"] = want;
+                            next = KitHelper.PostSwitch(payload);
+                            usedHelper = true; // PostSwitch 成功必带有效完整快照；空响应会抛 ApiAmbiguousException，绝不误入离线写
+                        }
+                        catch (Exception ex)
+                        {
+                            ApiErrorKind kind = MihomoApi.ClassifyError(ex);
+                            if (kind == ApiErrorKind.Unreachable) helperLost = true;
+                            else if (kind == ApiErrorKind.Timeout || kind == ApiErrorKind.Ambiguous) err = "系统代理切换结果未确认，正在复查最新状态";
+                            else err = ex.Message;
+                        }
+                    }
+                    if (!usedHelper && err == null)
+                    {
+                        try
+                        {
+                            if (want)
                             {
-                                string startErr = ServiceOps.Start();
-                                if (startErr != null) throw new InvalidOperationException(startErr);
+                                int prePort = MihomoApi.ReadEffectiveMixedPort();
+                                bool preEn; string preSrv; string preReadErr;
+                                bool preOk = WinSysProxy.TryReadServer(out preEn, out preSrv, out preReadErr);
+                                bool preWrite;
+                                string preGuard = WinSysProxy.ValidateToggleChecked(preOk, preEn, preSrv, preReadErr, true, prePort, out preWrite);
+                                if (preGuard != null) throw new InvalidOperationException(preGuard);
+                                if (ServiceOps.Query() != ServiceState.Running)
+                                {
+                                    string startErr = ServiceOps.Start();
+                                    if (startErr != null) throw new InvalidOperationException(startErr);
+                                }
+                                // 必须确认内核已就绪并读到实际代理端口，绝不把未经确认的端口写入 WinInet
+                                int livePort = RequireLiveMixedPort();
+                                string guardErr = WinSysProxy.ToggleSafe(true, livePort);
+                                if (guardErr != null) throw new InvalidOperationException(guardErr);
                             }
-                            // 必须确认内核已就绪并读到实际代理端口，绝不把未经确认的端口写入 WinInet
-                            Dictionary<string, object> readyCfg;
-                            if (!WaitKernelConfigs(out readyCfg))
-                                throw new InvalidOperationException("内核控制接口未就绪，未修改系统代理设置");
-                            int livePort = MihomoApi.Int(readyCfg, "mixed-port", 0);
-                            if (livePort < 1 || livePort > 65535)
-                                throw new InvalidOperationException("未确认内核代理端口，未修改系统代理设置");
-                            string guardErr = WinSysProxy.ToggleSafe(true, livePort);
-                            if (guardErr != null) throw new InvalidOperationException(guardErr);
+                            else
+                            {
+                                int port = MihomoApi.ReadEffectiveMixedPort();
+                                string guardErr = WinSysProxy.ToggleSafe(false, port);
+                                if (guardErr != null) throw new InvalidOperationException(guardErr);
+                            }
                         }
-                        else
-                        {
-                            int port = MihomoApi.ReadEffectiveMixedPort();
-                            string guardErr = WinSysProxy.ToggleSafe(false, port);
-                            if (guardErr != null) throw new InvalidOperationException(guardErr);
-                        }
+                        catch (Exception ex) { err = ex.Message; }
                     }
-                    catch (Exception ex) { err = ex.Message; }
                 }
 
                 Post(delegate
                 {
                     sysBusy = false;
-                    gate.EndMutation();
+                    bool exclusive = gate.FinishWrite(ticket);
                     if (helperLost) helperOnline = false;
-                    if (next != null) ApplySwitchState(next);
+                    if (next != null) { if (exclusive) ApplySwitchState(next); }
                     else if (err != null) Balloon("系统代理切换未完成", err, ToolTipIcon.Warning);
-                    else
+                    else if (exclusive)
                     {
                         sysProxyOn = want;
                         if (want) kernelRunning = true;
                         proxyOn = kernelRunning && mode != "direct" && (tunOn || sysProxyOn);
                     }
-                    exitAt = DateTime.MinValue;
                     UpdateUi();
-                    RefreshState(false);
+                    RefreshNow();
                 });
             });
         }
@@ -1188,7 +1241,7 @@ namespace MihomoTray
         {
             if (busy || modeBusy || !(kernelRunning || state == ServiceState.Running) || m == mode) return;
             if (m != "rule" && m != "global" && m != "direct") return;
-            gate.BeginMutation();
+            int ticket = gate.BeginWrite();
             modeBusy = true;
             bool tryHelper = helperOnline;
             UpdateUi();
@@ -1199,60 +1252,62 @@ namespace MihomoTray
                 string err = null;
                 bool usedHelper = false;
                 bool helperLost = false;
-                if (tryHelper)
+                lock (switchLock) // 影响代理整体状态的写操作在工作线程上串行执行，杜绝并发 POST 乱序
                 {
-                    try
+                    if (tryHelper)
                     {
-                        Dictionary<string, object> payload = new Dictionary<string, object>();
-                        payload["mode"] = m;
-                        next = KitHelper.PostSwitch(payload);
-                        usedHelper = next != null;
-                    }
-                    catch (Exception ex)
-                    {
-                        ApiErrorKind kind = MihomoApi.ClassifyError(ex);
-                        if (kind == ApiErrorKind.Unreachable) helperLost = true;
-                        else if (kind == ApiErrorKind.Timeout || kind == ApiErrorKind.Ambiguous) err = "模式切换结果未确认，正在复查最新状态";
-                        else err = ex.Message;
-                    }
-                }
-                if (!usedHelper && err == null)
-                {
-                    try
-                    {
-                        if (File.Exists(Config.ProxyModeScript))
+                        try
                         {
-                            ProcessStartInfo psi = new ProcessStartInfo("powershell.exe",
-                                "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File " + ProcessArgs.Quote(Config.ProxyModeScript) +
-                                " -Mode " + m + " -NoPause");
-                            psi.UseShellExecute = false;
-                            psi.CreateNoWindow = true;
-                            psi.WorkingDirectory = Config.RootDir;
-                            using (Process p = Process.Start(psi))
+                            Dictionary<string, object> payload = new Dictionary<string, object>();
+                            payload["mode"] = m;
+                            next = KitHelper.PostSwitch(payload);
+                            usedHelper = true; // PostSwitch 成功必带有效完整快照；空响应会抛 ApiAmbiguousException，绝不误入离线写
+                        }
+                        catch (Exception ex)
+                        {
+                            ApiErrorKind kind = MihomoApi.ClassifyError(ex);
+                            if (kind == ApiErrorKind.Unreachable) helperLost = true;
+                            else if (kind == ApiErrorKind.Timeout || kind == ApiErrorKind.Ambiguous) err = "模式切换结果未确认，正在复查最新状态";
+                            else err = ex.Message;
+                        }
+                    }
+                    if (!usedHelper && err == null)
+                    {
+                        try
+                        {
+                            if (File.Exists(Config.ProxyModeScript))
                             {
-                                if (!p.WaitForExit(20000)) { try { p.Kill(); } catch { } err = "切换超时"; }
-                                else if (p.ExitCode != 0) err = "内核没有接受切换，详见 logs\\scripts 里的 proxy-mode 记录";
+                                ProcessStartInfo psi = new ProcessStartInfo("powershell.exe",
+                                    "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File " + ProcessArgs.Quote(Config.ProxyModeScript) +
+                                    " -Mode " + m + " -NoPause");
+                                psi.UseShellExecute = false;
+                                psi.CreateNoWindow = true;
+                                psi.WorkingDirectory = Config.RootDir;
+                                using (Process p = Process.Start(psi))
+                                {
+                                    if (!p.WaitForExit(20000)) { try { p.Kill(); } catch { } err = "切换超时"; }
+                                    else if (p.ExitCode != 0) err = "内核没有接受切换，详见 logs\\scripts 里的 proxy-mode 记录";
+                                }
+                            }
+                            else
+                            {
+                                MihomoApi.PatchConfigs("{\"mode\":\"" + m + "\"}");
                             }
                         }
-                        else
-                        {
-                            MihomoApi.PatchConfigs("{\"mode\":\"" + m + "\"}");
-                        }
+                        catch (Exception ex) { err = ex.Message; }
                     }
-                    catch (Exception ex) { err = ex.Message; }
                 }
 
                 Post(delegate
                 {
                     modeBusy = false;
-                    gate.EndMutation();
+                    bool exclusive = gate.FinishWrite(ticket);
                     if (helperLost) helperOnline = false;
-                    if (next != null) ApplySwitchState(next);
-                    else if (err == null) mode = m;
+                    if (next != null) { if (exclusive) ApplySwitchState(next); }
+                    else if (err == null) { if (exclusive) mode = m; }
                     else Balloon("模式没有切换", err, ToolTipIcon.Warning);
-                    exitAt = DateTime.MinValue;
                     UpdateUi();
-                    RefreshState(false);
+                    RefreshNow();
                 });
             });
         }
@@ -1403,7 +1458,7 @@ namespace MihomoTray
             if (helperOnline && (dnsState == "on" || dnsState == "off"))
             {
                 bool want = dnsState != "on";
-                gate.BeginMutation();
+                int ticket = gate.BeginWrite();
                 busy = true;
                 busyText = want ? "开启 DNS 覆写…" : "关闭 DNS 覆写…";
                 UpdateUi();
@@ -1412,24 +1467,27 @@ namespace MihomoTray
                     KitSwitchState next = null;
                     string err = null;
                     bool helperLost = false;
-                    try
+                    lock (switchLock) // 与其他写操作串行，杜绝并发 POST 乱序
                     {
-                        Dictionary<string, object> payload = new Dictionary<string, object>();
-                        payload["dns_guard"] = want;
-                        next = KitHelper.PostSwitch(payload);
-                    }
-                    catch (Exception ex)
-                    {
-                        ApiErrorKind kind = MihomoApi.ClassifyError(ex);
-                        if (kind == ApiErrorKind.Unreachable) helperLost = true;
-                        else if (kind == ApiErrorKind.Timeout || kind == ApiErrorKind.Ambiguous) err = "DNS 覆写切换结果未确认，正在复查最新状态";
-                        else err = ex.Message;
+                        try
+                        {
+                            Dictionary<string, object> payload = new Dictionary<string, object>();
+                            payload["dns_guard"] = want;
+                            next = KitHelper.PostSwitch(payload);
+                        }
+                        catch (Exception ex)
+                        {
+                            ApiErrorKind kind = MihomoApi.ClassifyError(ex);
+                            if (kind == ApiErrorKind.Unreachable) helperLost = true;
+                            else if (kind == ApiErrorKind.Timeout || kind == ApiErrorKind.Ambiguous) err = "DNS 覆写切换结果未确认，正在复查最新状态";
+                            else err = ex.Message;
+                        }
                     }
                     Post(delegate
                     {
                         busy = false;
                         busyText = null;
-                        gate.EndMutation();
+                        bool exclusive = gate.FinishWrite(ticket);
                         if (helperLost)
                         {
                             helperOnline = false;
@@ -1438,11 +1496,10 @@ namespace MihomoTray
                             RunScriptWindow(Config.DnsOverrideScript, "-State " + fallbackTarget);
                             return;
                         }
-                        if (next != null) ApplySwitchState(next);
+                        if (next != null) { if (exclusive) ApplySwitchState(next); }
                         else if (err != null) Balloon("DNS 覆写未切换", err, ToolTipIcon.Warning);
-                        exitAt = DateTime.MinValue;
                         UpdateUi();
-                        RefreshState(false);
+                        RefreshNow();
                     });
                 });
                 return;
@@ -2341,6 +2398,7 @@ namespace MihomoTray
 
     sealed class ApiAmbiguousException : Exception
     {
+        public ApiAmbiguousException(string message) : base(message) { }
         public ApiAmbiguousException(string message, Exception inner) : base(message, inner) { }
     }
 
@@ -2475,6 +2533,17 @@ namespace MihomoTray
             int lp = Int(configs, "mixed-port", 0);
             if (lp >= 1 && lp <= 65535) LiveMixedPort = lp;
             return configs;
+        }
+
+        // N4：只认内核就绪后实盘 /configs 里的 mixed-port；未就绪或端口无效时返回错误且 port=0，绝不回退磁盘配置 / 7897
+        public static string CheckLiveMixedPort(bool kernelReady, Dictionary<string, object> liveCfg, out int port)
+        {
+            port = 0;
+            if (!kernelReady || liveCfg == null) return "内核控制接口未就绪，未修改系统代理设置";
+            int lp = Int(liveCfg, "mixed-port", 0);
+            if (lp < 1 || lp > 65535) return "未确认内核代理端口，未修改系统代理设置";
+            port = lp;
+            return null;
         }
 
         public static bool ReadTunEnabled(Dictionary<string, object> configs)
@@ -2776,7 +2845,26 @@ namespace MihomoTray
         public static KitSwitchState PostSwitch(Dictionary<string, object> payload)
         {
             string json = new JavaScriptSerializer().Serialize(payload);
-            return KitSwitchState.Parse(MihomoApi.SendAndRead(Endpoint(), "POST", "/api/switch", json, 22000));
+            Dictionary<string, object> body;
+            try { body = MihomoApi.SendAndRead(Endpoint(), "POST", "/api/switch", json, 22000); }
+            catch (ArgumentException ex) { throw new ApiAmbiguousException("助手返回无法识别的响应，正在核对最新状态", ex); }
+            return ParseSwitchResponse(body);
+        }
+
+        // M5：POST /api/switch 的 2xx 响应必须带完整状态；空响应或缺关键字段一律抛 ApiAmbiguousException，
+        // 绝不返回 null（否则调用方会误判助手没处理而重复执行离线写操作 / 停服）
+        public static KitSwitchState ParseSwitchResponse(Dictionary<string, object> body)
+        {
+            if (body == null || !HasBool(body, "running") || !HasBool(body, "on") ||
+                !HasBool(body, "tun") || !HasBool(body, "system_proxy"))
+                throw new ApiAmbiguousException("助手返回空响应，正在核对最新状态");
+            return KitSwitchState.Parse(body);
+        }
+
+        static bool HasBool(Dictionary<string, object> d, string key)
+        {
+            object v;
+            return d.TryGetValue(key, out v) && v is bool;
         }
 
         public static ProxySnapshot GetGroups()

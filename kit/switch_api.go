@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"sort"
 	"strings"
@@ -49,28 +51,43 @@ func (a *App) apiSwitchSet(r *http.Request) (any, error) {
 		(in.SystemProxy != nil && *in.SystemProxy) ||
 		(in.On == nil && in.Way != "" && (origCfg.Tun.Enable || (origSysErr == nil && origSys != "" && origSys == s.proxyAddr())))
 
-	var undo []func()
-	rollback := func() {
+	var undo []func() error
+	// rollback 逆序执行全部回滚，任一回滚失败都附在返回的错误里
+	rollback := func(cause error) error {
+		var errs []error
 		for i := len(undo) - 1; i >= 0; i-- {
-			undo[i]()
+			if e := undo[i](); e != nil {
+				errs = append(errs, e)
+			}
 		}
+		return withRollback(cause, errs)
+	}
+
+	// 明确要求开启系统代理时先做归属预检：第三方代理正在接管就直接 409，绝不拉起内核（真正写入前仍会二次复核）
+	targetWay := in.Way
+	if targetWay == "" {
+		targetWay = s.way()
+	}
+	wantSys := (in.SystemProxy != nil && *in.SystemProxy) ||
+		(in.On != nil && *in.On && targetWay == waySystem) ||
+		(in.On == nil && in.Way == waySystem && origCfg.Tun.Enable)
+	if addr := s.proxyAddr(); wantSys && origSysErr == nil && origSys != "" && origSys != addr {
+		return nil, fail(http.StatusConflict, "other_proxy", "当前由其他代理接管（%s），未覆盖系统代理设置", origSys)
 	}
 
 	if !wasRunning && needStart && in.Tun != nil && !*in.Tun {
 		if origConfigTun != "" && origConfigTun != "false" {
 			prev := origConfigTun
-			undo = append(undo, func() { _ = s.keep("tun", "enable", prev) })
+			undo = append(undo, func() error { return s.keep("tun", "enable", prev) })
 		}
 		if err := s.keep("tun", "enable", "false"); err != nil {
-			rollback()
-			return nil, err
+			return nil, rollback(err)
 		}
 	}
 
 	if needStart {
 		if err := s.ensureKernel(); err != nil {
-			rollback()
-			return nil, err
+			return nil, rollback(err)
 		}
 		if !haveOrigCfg {
 			if c, err := a.kernel.configs(); err == nil {
@@ -80,44 +97,84 @@ func (a *App) apiSwitchSet(r *http.Request) (any, error) {
 	}
 
 	pushSettingsUndo := func(prev Settings) {
-		undo = append(undo, func() {
-			_ = a.settings.Update(func(x *Settings) {
+		undo = append(undo, func() error {
+			return a.settings.Update(func(x *Settings) {
 				x.Way = prev.Way
 				x.SystemProxy = prev.SystemProxy
 				x.SystemProxyPaused = prev.SystemProxyPaused
 			})
 		})
 	}
-	restoreSysProxy := func(prevSys string, prevErr error) {
+	restoreSysProxy := func(prevSys string, prevErr error) error {
 		if prevErr != nil {
-			return
+			return nil
 		}
 		cur, err := s.sysGet()
-		if err != nil || cur == prevSys {
-			return
+		if err != nil {
+			return fmt.Errorf("读不到系统代理，无法恢复（%v）", err)
+		}
+		if cur == prevSys {
+			return nil
 		}
 		addr := s.proxyAddr()
 		if (prevSys == "" && cur == addr) || (prevSys == addr && cur == "") {
-			_ = s.sysSet(prevSys)
+			if err := s.sysSet(prevSys); err != nil {
+				return fmt.Errorf("系统代理没能恢复（%v）", err)
+			}
 		}
+		return nil
+	}
+	// restoreKernel 把运行内核的 TUN 与模式退回到 prev
+	restoreKernel := func(prev kernelConfigs) error {
+		c, e := a.kernel.configs()
+		if e != nil {
+			return fmt.Errorf("读不到内核设置，无法恢复 TUN / 模式（%v）", e)
+		}
+		var errs []error
+		if c.Tun.Enable != prev.Tun.Enable {
+			errs = append(errs, s.setTun(prev.Tun.Enable))
+		}
+		if prev.Mode != "" && !strings.EqualFold(c.Mode, prev.Mode) {
+			errs = append(errs, s.setMode(strings.ToLower(prev.Mode)))
+		}
+		return errors.Join(errs...)
 	}
 
 	if in.Mode != "" {
 		if err := s.needKernel(); err != nil {
-			rollback()
-			return nil, err
+			return nil, rollback(err)
 		}
 		prevMode := strings.ToLower(origCfg.Mode)
-		if prevMode != "" && prevMode != in.Mode {
-			undo = append(undo, func() {
-				if c, err := a.kernel.configs(); err == nil && !strings.EqualFold(c.Mode, prevMode) {
-					_ = s.setMode(prevMode)
+		origGlobalNow := ""
+		if in.Mode == "global" { // 切全局会改 GLOBAL 的选择，先记下原来选的哪个
+			if all, err := a.kernel.proxies(); err == nil {
+				origGlobalNow = all["GLOBAL"].Now
+			}
+		}
+		if (prevMode != "" && prevMode != in.Mode) || origGlobalNow != "" {
+			undo = append(undo, func() error {
+				var errs []error
+				if prevMode != "" && prevMode != in.Mode {
+					if c, err := a.kernel.configs(); err != nil {
+						errs = append(errs, fmt.Errorf("读不到内核模式，无法恢复（%v）", err))
+					} else if !strings.EqualFold(c.Mode, prevMode) {
+						errs = append(errs, s.setMode(prevMode))
+					}
 				}
+				if origGlobalNow != "" {
+					if all, err := a.kernel.proxies(); err != nil {
+						errs = append(errs, fmt.Errorf("读不到 GLOBAL 分组，无法恢复（%v）", err))
+					} else if all["GLOBAL"].Now != origGlobalNow {
+						if err := s.choose("GLOBAL", origGlobalNow); err != nil {
+							errs = append(errs, fmt.Errorf("GLOBAL 没能恢复成「%s」（%v）", origGlobalNow, err))
+						}
+					}
+				}
+				return errors.Join(errs...)
 			})
 		}
 		if err := s.setMode(in.Mode); err != nil {
-			rollback()
-			return nil, err
+			return nil, rollback(err)
 		}
 	}
 	if in.DNSGuard != nil {
@@ -125,19 +182,17 @@ func (a *App) apiSwitchSet(r *http.Request) (any, error) {
 		wasDNSCfg, wasDNSCfgErr := a.kernel.configs()
 		by := byFrom(r)
 		// 产生副作用前登记回滚钩子：无论原状态为 on / off 还是 custom 均可完整复原
-		undo = append(undo, func() {
+		undo = append(undo, func() error {
 			if a.paths.configText() == origConfText {
-				return
+				return nil
 			}
 			if origGuard == "on" || origGuard == "off" {
-				_ = s.setDNSGuard(by, origGuard == "on")
-				return
+				return s.setDNSGuard(by, origGuard == "on")
 			}
-			_ = s.restoreConfigSnapshot(origConfText, wasDNSCfg, wasDNSCfgErr == nil)
+			return s.restoreConfigSnapshot(origConfText, wasDNSCfg, wasDNSCfgErr == nil)
 		})
 		if err := s.setDNSGuard(by, *in.DNSGuard); err != nil {
-			rollback()
-			return nil, err
+			return nil, rollback(err)
 		}
 	}
 	switch {
@@ -146,25 +201,18 @@ func (a *App) apiSwitchSet(r *http.Request) (any, error) {
 		prevSys, prevSysErr := s.sysGet()
 		prevCfg, prevCfgErr := a.kernel.configs()
 		prevDiskTun := parseConf(a.paths.configText()).scalarIn("tun", "enable")
-		undo = append(undo, func() {
-			restoreSysProxy(prevSys, prevSysErr)
+		undo = append(undo, func() error {
+			errs := []error{restoreSysProxy(prevSys, prevSysErr)}
 			if prevCfgErr == nil {
-				if c, e := a.kernel.configs(); e == nil {
-					if c.Tun.Enable != prevCfg.Tun.Enable {
-						_ = s.setTun(prevCfg.Tun.Enable)
-					}
-					if prevCfg.Mode != "" && !strings.EqualFold(c.Mode, prevCfg.Mode) {
-						_ = s.setMode(strings.ToLower(prevCfg.Mode))
-					}
-				}
+				errs = append(errs, restoreKernel(prevCfg))
 			} else if prevDiskTun != "" {
-				_ = s.keep("tun", "enable", prevDiskTun)
+				errs = append(errs, s.keep("tun", "enable", prevDiskTun))
 			}
+			return errors.Join(errs...)
 		})
 		pushSettingsUndo(prevSet)
 		if err := s.turn(*in.On, in.Way); err != nil {
-			rollback()
-			return nil, err
+			return nil, rollback(err)
 		}
 	case in.Way != "":
 		// 只换办法：开着就马上换过去，关着就记住下次用
@@ -172,30 +220,22 @@ func (a *App) apiSwitchSet(r *http.Request) (any, error) {
 			prevSet := a.settings.Get()
 			prevSys, prevSysErr := s.sysGet()
 			prevCfg, prevCfgErr := a.kernel.configs()
-			undo = append(undo, func() {
-				restoreSysProxy(prevSys, prevSysErr)
+			undo = append(undo, func() error {
+				errs := []error{restoreSysProxy(prevSys, prevSysErr)}
 				if prevCfgErr == nil {
-					if c, e := a.kernel.configs(); e == nil {
-						if c.Tun.Enable != prevCfg.Tun.Enable {
-							_ = s.setTun(prevCfg.Tun.Enable)
-						}
-						if prevCfg.Mode != "" && !strings.EqualFold(c.Mode, prevCfg.Mode) {
-							_ = s.setMode(strings.ToLower(prevCfg.Mode))
-						}
-					}
+					errs = append(errs, restoreKernel(prevCfg))
 				}
+				return errors.Join(errs...)
 			})
 			pushSettingsUndo(prevSet)
 			if err := s.turn(true, in.Way); err != nil {
-				rollback()
-				return nil, err
+				return nil, rollback(err)
 			}
 		} else {
 			prevSet := a.settings.Get()
 			pushSettingsUndo(prevSet)
 			if err := a.settings.Update(func(x *Settings) { x.Way = in.Way }); err != nil {
-				rollback()
-				return nil, err
+				return nil, rollback(err)
 			}
 		}
 	}
@@ -203,32 +243,32 @@ func (a *App) apiSwitchSet(r *http.Request) (any, error) {
 		prevSet := a.settings.Get()
 		prevCfg, prevCfgErr := a.kernel.configs()
 		prevDiskTun := parseConf(a.paths.configText()).scalarIn("tun", "enable")
-		undo = append(undo, func() {
+		undo = append(undo, func() error {
+			var errs []error
 			if prevCfgErr == nil {
-				if c, e := a.kernel.configs(); e == nil && c.Tun.Enable != prevCfg.Tun.Enable {
-					_ = s.setTun(prevCfg.Tun.Enable)
+				if c, e := a.kernel.configs(); e != nil {
+					errs = append(errs, fmt.Errorf("读不到内核设置，无法恢复 TUN（%v）", e))
+				} else if c.Tun.Enable != prevCfg.Tun.Enable {
+					errs = append(errs, s.setTun(prevCfg.Tun.Enable))
 				}
-				if prevDiskTun != "" && parseConf(a.paths.configText()).scalarIn("tun", "enable") != prevDiskTun {
-					_ = s.keep("tun", "enable", prevDiskTun)
-				}
-			} else if prevDiskTun != "" && parseConf(a.paths.configText()).scalarIn("tun", "enable") != prevDiskTun {
-				_ = s.keep("tun", "enable", prevDiskTun)
 			}
+			if prevDiskTun != "" && parseConf(a.paths.configText()).scalarIn("tun", "enable") != prevDiskTun {
+				errs = append(errs, s.keep("tun", "enable", prevDiskTun))
+			}
+			return errors.Join(errs...)
 		})
 		pushSettingsUndo(prevSet)
 		if err := s.toggleTun(*in.Tun); err != nil {
-			rollback()
-			return nil, err
+			return nil, rollback(err)
 		}
 	}
 	if in.SystemProxy != nil {
 		prevSet := a.settings.Get()
 		prevSys, prevSysErr := s.sysGet()
-		undo = append(undo, func() { restoreSysProxy(prevSys, prevSysErr) })
+		undo = append(undo, func() error { return restoreSysProxy(prevSys, prevSysErr) })
 		pushSettingsUndo(prevSet)
 		if err := s.toggleSystemProxy(*in.SystemProxy); err != nil {
-			rollback()
-			return nil, err
+			return nil, rollback(err)
 		}
 	}
 	return s.View(), nil

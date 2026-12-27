@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -260,6 +262,28 @@ func (s *Switcher) updateSettings(f func(*Settings)) error {
 	return s.app.settings.Update(f)
 }
 
+// withRollback 把回滚失败的原因附在原错误后面（保留原错误的状态码与 code），绝不静默吞掉
+func withRollback(err error, rb []error) error {
+	var msgs []string
+	for _, e := range rb {
+		if e != nil {
+			msgs = append(msgs, e.Error())
+		}
+	}
+	if err == nil || len(msgs) == 0 {
+		return err
+	}
+	note := "；回滚未完成：" + strings.Join(msgs, "；")
+	var ae *apiError
+	if errors.As(err, &ae) {
+		return &apiError{ae.Status, ae.Code, ae.Msg + note}
+	}
+	if errors.Is(err, errKernelDown) {
+		return &apiError{http.StatusServiceUnavailable, "kernel_down", "内核没在运行。先启动代理再试" + note}
+	}
+	return fmt.Errorf("%w%s", err, note)
+}
+
 func (s *Switcher) setTun(on bool) error {
 	k := s.app.kernel
 	c, err := k.configs()
@@ -275,17 +299,16 @@ func (s *Switcher) setTun(on bool) error {
 	}
 	c, err = k.configs()
 	if err != nil {
-		_ = k.call(20*time.Second, "PATCH", "/configs", map[string]any{"tun": map[string]bool{"enable": was}}, nil)
-		return err
+		return withRollback(err, []error{k.call(20*time.Second, "PATCH", "/configs", map[string]any{"tun": map[string]bool{"enable": was}}, nil)})
 	}
 	if c.Tun.Enable != on {
 		return fail(http.StatusConflict, "tun_failed", "内核没能%s全局接管，多半是没有以系统服务的方式运行", map[bool]string{true: "打开", false: "关掉"}[on])
 	}
 	s.flush()
 	if err := s.keep("tun", "enable", strconv.FormatBool(on)); err != nil {
-		_ = k.call(20*time.Second, "PATCH", "/configs", map[string]any{"tun": map[string]bool{"enable": was}}, nil)
+		rb := k.call(20*time.Second, "PATCH", "/configs", map[string]any{"tun": map[string]bool{"enable": was}}, nil)
 		s.flush()
-		return err
+		return withRollback(err, []error{rb})
 	}
 	return nil
 }
@@ -306,18 +329,29 @@ func (s *Switcher) setMode(mode string) error {
 	if err := k.call(10*time.Second, "PATCH", "/configs", map[string]string{"mode": mode}, nil); err != nil {
 		return err
 	}
+	// 改 GLOBAL 之前先记下原来选的是哪个，落盘失败时一并恢复
+	origGlobalNow, globalChanged := "", false
 	if mode == "global" { // 全局模式走的是内核自带的 GLOBAL 分组，让它跟着「默认出口」
 		if all, err := k.proxies(); err == nil {
-			if exit, err := s.exitGroup(all); err == nil {
-				_ = s.choose("GLOBAL", exit)
+			origGlobalNow = all["GLOBAL"].Now
+			if exit, err := s.exitGroup(all); err == nil && origGlobalNow != exit {
+				if s.choose("GLOBAL", exit) == nil {
+					globalChanged = origGlobalNow != ""
+				} else {
+					log.Printf("全局模式没能让 GLOBAL 跟上默认出口「%s」", exit)
+				}
 			}
 		}
 	}
 	if err := s.keep("", "mode", mode); err != nil {
-		if prevMode != "" && prevMode != mode {
-			_ = k.call(10*time.Second, "PATCH", "/configs", map[string]string{"mode": prevMode}, nil)
+		var rb []error
+		if globalChanged {
+			rb = append(rb, s.choose("GLOBAL", origGlobalNow))
 		}
-		return err
+		if prevMode != "" && prevMode != mode {
+			rb = append(rb, k.call(10*time.Second, "PATCH", "/configs", map[string]string{"mode": prevMode}, nil))
+		}
+		return withRollback(err, rb)
 	}
 	return nil
 }
@@ -355,8 +389,22 @@ func (s *Switcher) setSystemProxy(on bool) error {
 		return err
 	}
 	if err := s.updateSettings(func(x *Settings) { x.SystemProxy, x.SystemProxyPaused = on, false }); err != nil {
-		if changed {
-			_ = s.sysSet(cur)
+		if !changed {
+			return err
+		}
+		// 带归属复核的回滚：只有系统代理仍是本次写入的值才写回原值，中途被第三方接管的绝不触碰
+		wrote := ""
+		if on {
+			wrote = addr
+		}
+		now, rerr := s.sysGet()
+		switch {
+		case rerr != nil:
+			return withRollback(err, []error{fmt.Errorf("读不到系统代理，无法确认归属，未回滚（%v）", rerr)})
+		case now == wrote:
+			if werr := s.sysSet(cur); werr != nil {
+				return withRollback(err, []error{fmt.Errorf("系统代理没能恢复成原来的设置（%v）", werr)})
+			}
 		}
 		return err
 	}
@@ -395,11 +443,12 @@ func (s *Switcher) toggleTun(on bool) error {
 		return err
 	}
 	if err := s.updateSettings(func(x *Settings) { x.Way = wayTun }); err != nil {
+		var rb []error
 		if !prevTun {
-			_ = s.setTun(false)
+			rb = append(rb, s.setTun(false))
 		}
-		_ = s.app.settings.Update(func(x *Settings) { x.Way = prevWay })
-		return err
+		rb = append(rb, s.app.settings.Update(func(x *Settings) { x.Way = prevWay }))
+		return withRollback(err, rb)
 	}
 	return nil
 }
@@ -410,20 +459,38 @@ func (s *Switcher) restoreConfigSnapshot(origText string, prevCfg kernelConfigs,
 	}
 	s.changer.mu.Lock()
 	err := s.changer.write(origText)
+	var reloadErr error
 	if err == nil && s.app.kernel.version() != "" {
-		_ = s.changer.reload()
+		if reloadErr = s.changer.reload(); reloadErr != nil {
+			reloadErr = fmt.Errorf("原配置已写回，但内核没能重新加载（%v）", reloadErr)
+		}
 	}
 	s.changer.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	if hadRunning && s.app.kernel.version() != "" {
-		_ = s.app.kernel.call(20*time.Second, "PATCH", "/configs", map[string]any{
-			"tun": map[string]bool{"enable": prevCfg.Tun.Enable, "strict-route": prevCfg.Tun.StrictRoute},
-		}, nil)
-		s.flush()
+	var errs []error
+	if reloadErr != nil {
+		errs = append(errs, reloadErr)
 	}
-	return nil
+	if s.app.paths.configText() != origText {
+		errs = append(errs, errors.New("config.yaml 写回后内容与原配置不一致"))
+	}
+	if hadRunning && s.app.kernel.version() != "" {
+		if perr := s.app.kernel.call(20*time.Second, "PATCH", "/configs", map[string]any{
+			"tun": map[string]bool{"enable": prevCfg.Tun.Enable, "strict-route": prevCfg.Tun.StrictRoute},
+		}, nil); perr != nil {
+			errs = append(errs, fmt.Errorf("没能恢复网卡接管的 strict-route（%v）", perr))
+		}
+		s.flush()
+		// 恢复后核对：运行内核的 TUN 与 strict-route 必须回到原样
+		if now, cerr := s.app.kernel.configs(); cerr != nil {
+			errs = append(errs, fmt.Errorf("恢复后读不到内核设置，无法核对（%v）", cerr))
+		} else if now.Tun.Enable != prevCfg.Tun.Enable || now.Tun.StrictRoute != prevCfg.Tun.StrictRoute {
+			errs = append(errs, fmt.Errorf("恢复后内核 TUN=%v strict-route=%v，与原来 TUN=%v strict-route=%v 不一致", now.Tun.Enable, now.Tun.StrictRoute, prevCfg.Tun.Enable, prevCfg.Tun.StrictRoute))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // toggleSystemProxy 单独开关系统代理，不影响 TUN 状态

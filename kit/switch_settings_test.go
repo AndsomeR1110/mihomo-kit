@@ -565,3 +565,390 @@ func TestSwitchSecondReviewGuardsAndTransactions(t *testing.T) {
 		t.Fatalf("M6-c custom DNS 事务回滚不完整：strict=%v guard=%q text=%q", strictRoute, v.switcher.dnsGuard(), v.paths.configText())
 	}
 }
+
+// txKernel：带 GLOBAL / 默认出口分组、可注入失败的假内核，专测切换事务的回滚与归属复核
+type txKernel struct {
+	running     bool
+	tunOn       bool
+	strictRoute bool
+	mode        string
+	globalNow   string
+	started     int
+
+	failGlobalRestore bool // PUT /proxies/GLOBAL 想改回 DIRECT 时失败
+	failReload        bool // PUT /configs 失败
+	failStrictPatch   bool // 带 strict-route 的 PATCH 失败
+	ignoreStrict      bool // PATCH 成功但内核实际没换 strict-route
+}
+
+func resp(code int, body string) *http.Response {
+	return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}}
+}
+
+func boolStr(b bool) string { return map[bool]string{true: "true", false: "false"}[b] }
+
+func (k *txKernel) install(t *testing.T, v *v3Rig) {
+	t.Helper()
+	v.switcher.startSvc = func(Paths) error {
+		k.started++
+		k.running = true
+		k.tunOn = parseConf(v.paths.configText()).scalarIn("tun", "enable") == "true"
+		return nil
+	}
+	v.switcher.flush = func() {}
+	v.kernel.http.Transport = v3Transport(func(r *http.Request) (*http.Response, error) {
+		if !k.running {
+			return nil, errors.New("offline")
+		}
+		var body string
+		if r.Body != nil {
+			b, _ := io.ReadAll(r.Body)
+			r.Body.Close()
+			body = string(b)
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "GET /version":
+			return resp(200, `{"version":"v1.19"}`), nil
+		case "GET /configs":
+			return resp(200, `{"mode":"`+k.mode+`","mixed-port":7898,"tun":{"enable":`+boolStr(k.tunOn)+`,"strict-route":`+boolStr(k.strictRoute)+`}}`), nil
+		case "PATCH /configs":
+			var patch struct {
+				Mode string `json:"mode"`
+				Tun  *struct {
+					Enable      *bool `json:"enable"`
+					StrictRoute *bool `json:"strict-route"`
+				} `json:"tun"`
+			}
+			_ = json.Unmarshal([]byte(body), &patch)
+			if patch.Tun != nil && patch.Tun.StrictRoute != nil && k.failStrictPatch {
+				return resp(500, `{"message":"strict denied"}`), nil
+			}
+			if patch.Mode != "" {
+				k.mode = patch.Mode
+			}
+			if patch.Tun != nil {
+				if patch.Tun.Enable != nil {
+					k.tunOn = *patch.Tun.Enable
+				}
+				if patch.Tun.StrictRoute != nil && !k.ignoreStrict {
+					k.strictRoute = *patch.Tun.StrictRoute
+				}
+			}
+			return resp(204, ""), nil
+		case "PUT /configs":
+			if k.failReload {
+				return resp(500, `{"message":"reload denied"}`), nil
+			}
+			return resp(204, ""), nil
+		case "GET /rules":
+			return resp(200, `{"rules":[{"type":"Match","proxy":"默认出口"}]}`), nil
+		case "GET /providers/proxies":
+			return resp(200, `{"providers":{}}`), nil
+		case "GET /proxies":
+			return resp(200, `{"proxies":{"GLOBAL":{"type":"Selector","now":"`+k.globalNow+`","all":["DIRECT","默认出口"]},`+
+				`"默认出口":{"type":"Selector","now":"HK-1","all":["HK-1","DIRECT"]},"HK-1":{"type":"Vless"}}}`), nil
+		case "PUT /proxies/GLOBAL":
+			var in struct{ Name string }
+			_ = json.Unmarshal([]byte(body), &in)
+			if k.failGlobalRestore && in.Name == "DIRECT" {
+				return resp(500, `{"message":"global locked"}`), nil
+			}
+			k.globalNow = in.Name
+			return resp(204, ""), nil
+		default:
+			return resp(200, `{}`), nil
+		}
+	})
+}
+
+// B1：setSystemProxy 写入后 settings 落盘失败，回滚前必须复核归属，绝不清掉中途接管的第三方代理
+func TestSetSystemProxyRollbackRespectsTakeover(t *testing.T) {
+	v := newV3Rig(t)
+	write(t, v.paths.Root, "config/config.yaml", "mode: rule\nmixed-port: 7898\ntun:\n  enable: false\nrules:\n  - MATCH,DIRECT\n")
+	k := &txKernel{running: true, mode: "rule", globalNow: "DIRECT"}
+	k.install(t, v)
+
+	sysProxy := ""
+	sets := []string{}
+	v.switcher.sysGet = func() (string, error) { return sysProxy, nil }
+	v.switcher.sysSet = func(addr string) error { sysProxy = addr; sets = append(sets, addr); return nil }
+
+	// 1. 初始空 → 写入套件代理 → 第三方接管 → settings.Update 失败：第三方代理必须原样保留
+	v.switcher.settingsFn = func(func(*Settings)) error {
+		if sysProxy != "127.0.0.1:7898" {
+			t.Fatalf("settings 写入前系统代理应为套件代理，got=%q", sysProxy)
+		}
+		sysProxy = "127.0.0.1:10809" // 第三方代理在这一刻接管
+		return errors.New("settings locked")
+	}
+	err := v.switcher.setSystemProxy(true)
+	v.switcher.settingsFn = nil
+	if err == nil || !strings.Contains(err.Error(), "settings locked") {
+		t.Fatalf("settings 失败应原样上报：%v", err)
+	}
+	if sysProxy != "127.0.0.1:10809" {
+		t.Fatalf("B1 回滚误清了第三方代理：sys=%q sets=%v", sysProxy, sets)
+	}
+	if len(sets) != 1 {
+		t.Fatalf("B1 第三方接管后不应再写系统代理：sets=%v", sets)
+	}
+
+	// 2. 无人接管时仍正常回滚到写入前的空值
+	sysProxy, sets = "", nil
+	v.switcher.settingsFn = func(func(*Settings)) error { return errors.New("settings locked") }
+	err = v.switcher.setSystemProxy(true)
+	v.switcher.settingsFn = nil
+	if err == nil || sysProxy != "" || len(sets) != 2 {
+		t.Fatalf("无人接管时应回滚为空：err=%v sys=%q sets=%v", err, sysProxy, sets)
+	}
+
+	// 3. 关闭方向：写空后第三方接管 → 不得把套件代理写回去覆盖第三方
+	sysProxy, sets = "127.0.0.1:7898", nil
+	v.switcher.settingsFn = func(func(*Settings)) error {
+		sysProxy = "127.0.0.1:10809"
+		return errors.New("settings locked")
+	}
+	_ = v.switcher.setSystemProxy(false)
+	v.switcher.settingsFn = nil
+	if sysProxy != "127.0.0.1:10809" || len(sets) != 1 {
+		t.Fatalf("关闭方向回滚不得覆盖第三方：sys=%q sets=%v", sysProxy, sets)
+	}
+
+	// 4. 写回本身失败必须一并纳入返回错误
+	sysProxy, sets = "", nil
+	failWrite := false
+	v.switcher.sysSet = func(addr string) error {
+		if failWrite {
+			return errors.New("registry denied")
+		}
+		sysProxy = addr
+		return nil
+	}
+	v.switcher.settingsFn = func(func(*Settings)) error { failWrite = true; return errors.New("settings locked") }
+	err = v.switcher.setSystemProxy(true)
+	v.switcher.settingsFn = nil
+	if err == nil || !strings.Contains(err.Error(), "settings locked") || !strings.Contains(err.Error(), "registry denied") || !strings.Contains(err.Error(), "回滚未完成") {
+		t.Fatalf("写回失败必须纳入返回错误：%v", err)
+	}
+
+	// 5. 复核读取失败：不写回，并在错误里说明未回滚
+	sysProxy = ""
+	failWrite = false
+	readFail := false
+	v.switcher.sysGet = func() (string, error) {
+		if readFail {
+			return "", errors.New("registry read denied")
+		}
+		return sysProxy, nil
+	}
+	v.switcher.settingsFn = func(func(*Settings)) error { readFail = true; return errors.New("settings locked") }
+	err = v.switcher.setSystemProxy(true)
+	v.switcher.settingsFn = nil
+	if err == nil || !strings.Contains(err.Error(), "registry read denied") || sysProxy != "127.0.0.1:7898" {
+		t.Fatalf("复核读取失败时不应盲写并须上报：err=%v sys=%q", err, sysProxy)
+	}
+}
+
+// N3：内核停机且第三方代理接管时，明确要求开启系统代理的请求必须直接 409，绝不拉起内核
+func TestSwitchStoppedOtherProxyPrecheck(t *testing.T) {
+	v := newV3Rig(t)
+	write(t, v.paths.Root, "config/config.yaml", "mode: rule\nmixed-port: 7898\ntun:\n  enable: true\nrules:\n  - MATCH,DIRECT\n")
+	k := &txKernel{running: false, mode: "rule", globalNow: "DIRECT"}
+	k.install(t, v)
+	sysProxy := "127.0.0.1:10809"
+	v.switcher.sysGet = func() (string, error) { return sysProxy, nil }
+	v.switcher.sysSet = func(addr string) error { sysProxy = addr; return nil }
+
+	for _, body := range []string{
+		`{"system_proxy":true}`,
+		`{"on":true,"way":"system"}`,
+		`{"tun":false,"system_proxy":true}`,
+	} {
+		got := v.api(409, "POST", "/api/switch", body)
+		if !strings.Contains(got, `"code":"other_proxy"`) {
+			t.Fatalf("%s 应返回 other_proxy：%s", body, got)
+		}
+		if k.started != 0 || k.running || k.tunOn {
+			t.Fatalf("%s 停机预检失败却拉起了内核：started=%d running=%v tun=%v", body, k.started, k.running, k.tunOn)
+		}
+		if sysProxy != "127.0.0.1:10809" {
+			t.Fatalf("%s 不得触碰第三方代理：sys=%q", body, sysProxy)
+		}
+		if parseConf(v.paths.configText()).scalarIn("tun", "enable") != "true" {
+			t.Fatalf("%s 预检失败不得改写磁盘 tun.enable", body)
+		}
+	}
+
+	// settings 里 way=system，{"on":true} 同样要先预检
+	_ = v.settings.Update(func(x *Settings) { x.Way = waySystem })
+	v.api(409, "POST", "/api/switch", `{"on":true}`)
+	if k.started != 0 || k.running {
+		t.Fatalf("way=system 的 on:true 预检失败却拉起了内核：started=%d", k.started)
+	}
+
+	// 只是记住 way=system（代理没开）不做系统代理写入，不受预检影响
+	_ = v.settings.Update(func(x *Settings) { x.Way = wayTun })
+	v.api(200, "POST", "/api/switch", `{"way":"system"}`)
+	if k.started != 0 || v.settings.Get().Way != waySystem {
+		t.Fatalf("停机只换 way 不应启动内核且应记住：started=%d way=%q", k.started, v.settings.Get().Way)
+	}
+
+	// 在线且 TUN 开着时切 way:system：同样先 409，TUN 不被关、Way 不被改
+	_ = v.settings.Update(func(x *Settings) { x.Way = wayTun })
+	k.running, k.tunOn = true, true
+	v.api(409, "POST", "/api/switch", `{"way":"system"}`)
+	if !k.tunOn || v.settings.Get().Way != wayTun || sysProxy != "127.0.0.1:10809" {
+		t.Fatalf("在线切 way:system 预检失败后状态被改：tun=%v way=%q sys=%q", k.tunOn, v.settings.Get().Way, sysProxy)
+	}
+}
+
+// M6：setMode("global") 回滚恢复 GLOBAL 原选择；回滚失败要写进返回的错误里
+func TestSwitchModeGlobalRollbackAndErrors(t *testing.T) {
+	v := newV3Rig(t)
+	write(t, v.paths.Root, "config/config.yaml", "mode: rule\nmixed-port: 7898\ntun:\n  enable: false\nrules:\n  - MATCH,默认出口\n")
+	k := &txKernel{running: true, mode: "rule", globalNow: "DIRECT"}
+	k.install(t, v)
+	sysProxy := ""
+	failSysSet := false
+	v.switcher.sysGet = func() (string, error) { return sysProxy, nil }
+	v.switcher.sysSet = func(addr string) error {
+		if failSysSet {
+			return errors.New("sysproxy denied")
+		}
+		sysProxy = addr
+		return nil
+	}
+
+	// 1. setMode 自身落盘失败：模式和 GLOBAL 都退回
+	v.switcher.keepFn = func(section, key, value string) error { return errors.New("disk full") }
+	err := v.switcher.setMode("global")
+	v.switcher.keepFn = nil
+	if err == nil || k.mode != "rule" || k.globalNow != "DIRECT" {
+		t.Fatalf("setMode 落盘失败未回滚：err=%v mode=%q global=%q", err, k.mode, k.globalNow)
+	}
+
+	// 2. 组合请求下游失败：API 回滚栈把模式和 GLOBAL 一起退回
+	failSysSet = true
+	v.api(500, "POST", "/api/switch", `{"mode":"global","system_proxy":true}`)
+	failSysSet = false
+	if k.mode != "rule" || k.globalNow != "DIRECT" {
+		t.Fatalf("组合请求失败后 GLOBAL / 模式未恢复：mode=%q global=%q", k.mode, k.globalNow)
+	}
+
+	// 3. 成功路径：全局模式下 GLOBAL 跟着默认出口
+	v.api(200, "POST", "/api/switch", `{"mode":"global"}`)
+	if k.mode != "global" || k.globalNow != "默认出口" {
+		t.Fatalf("切全局后 GLOBAL 应指向默认出口：mode=%q global=%q", k.mode, k.globalNow)
+	}
+
+	// 4. 回滚自身失败：错误消息必须带上回滚失败原因，不再静默吞掉
+	v.api(200, "POST", "/api/switch", `{"mode":"rule"}`)
+	k.globalNow = "DIRECT"
+	k.failGlobalRestore = true
+	failSysSet = true
+	got := v.api(500, "POST", "/api/switch", `{"mode":"global","system_proxy":true}`)
+	failSysSet, k.failGlobalRestore = false, false
+	if !strings.Contains(got, "sysproxy denied") || !strings.Contains(got, "回滚未完成") || !strings.Contains(got, "GLOBAL") {
+		t.Fatalf("回滚失败必须上报：%s", got)
+	}
+	if k.mode != "rule" {
+		t.Fatalf("GLOBAL 回滚失败不应影响模式回滚：mode=%q", k.mode)
+	}
+
+	// 5. setMode 落盘失败且 GLOBAL 恢复失败：错误里同时带上两者
+	k.globalNow = "DIRECT"
+	k.failGlobalRestore = true
+	v.switcher.keepFn = func(section, key, value string) error { return errors.New("disk full") }
+	err = v.switcher.setMode("global")
+	v.switcher.keepFn, k.failGlobalRestore = nil, false
+	if err == nil || !strings.Contains(err.Error(), "disk full") || !strings.Contains(err.Error(), "global locked") {
+		t.Fatalf("setMode 回滚失败必须附在错误里：%v", err)
+	}
+}
+
+// M6：restoreConfigSnapshot 不得吞掉 reload / strict-route 恢复错误，并在恢复后核对结果
+func TestRestoreConfigSnapshotReportsErrors(t *testing.T) {
+	v := newV3Rig(t)
+	installTestChecker(t, v.App)
+	for _, f := range []string{"on.yaml", "off.yaml"} {
+		b, err := os.ReadFile("../config/dns/" + f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, v.paths.Root, "config/dns/"+f, string(b))
+	}
+	orig := "mode: rule\nmixed-port: 7898\ndns:\n  enable: true\n  nameserver:\n    - 9.9.9.9\ntun:\n  enable: true\n  strict-route: false\nrules:\n  - MATCH,DIRECT\n"
+	changed := strings.Replace(orig, "9.9.9.9", "1.1.1.1", 1)
+	k := &txKernel{running: true, mode: "rule", globalNow: "DIRECT", tunOn: true}
+	k.install(t, v)
+	prev := kernelConfigs{}
+	prev.Tun.Enable, prev.Tun.StrictRoute = true, false
+
+	// 1. 正常恢复：文件、TUN、strict-route 都回到原样
+	write(t, v.paths.Root, "config/config.yaml", changed)
+	k.strictRoute = true
+	if err := v.switcher.restoreConfigSnapshot(orig, prev, true); err != nil {
+		t.Fatalf("正常恢复不应报错：%v", err)
+	}
+	if v.paths.configText() != orig || k.strictRoute {
+		t.Fatalf("恢复不完整：strict=%v", k.strictRoute)
+	}
+
+	// 2. reload 失败必须上报
+	write(t, v.paths.Root, "config/config.yaml", changed)
+	k.failReload = true
+	err := v.switcher.restoreConfigSnapshot(orig, prev, true)
+	k.failReload = false
+	if err == nil || !strings.Contains(err.Error(), "重新加载") {
+		t.Fatalf("reload 失败被吞掉：%v", err)
+	}
+	if v.paths.configText() != orig {
+		t.Fatal("reload 失败时文件仍应写回原配置")
+	}
+
+	// 3. strict-route PATCH 失败必须上报
+	write(t, v.paths.Root, "config/config.yaml", changed)
+	k.strictRoute = true
+	k.failStrictPatch = true
+	err = v.switcher.restoreConfigSnapshot(orig, prev, true)
+	k.failStrictPatch = false
+	if err == nil || !strings.Contains(err.Error(), "strict-route") {
+		t.Fatalf("strict-route 恢复失败被吞掉：%v", err)
+	}
+
+	// 4. PATCH 返回成功但内核实际没换：恢复后核对发现不一致必须上报
+	write(t, v.paths.Root, "config/config.yaml", changed)
+	k.strictRoute = true
+	k.ignoreStrict = true
+	err = v.switcher.restoreConfigSnapshot(orig, prev, true)
+	k.ignoreStrict = false
+	if err == nil || !strings.Contains(err.Error(), "不一致") {
+		t.Fatalf("恢复后核对未发现 strict-route 不一致：%v", err)
+	}
+
+	// 5. API 层 custom DNS 回滚中 reload 失败：错误消息带上回滚失败
+	write(t, v.paths.Root, "config/config.yaml", orig)
+	k.strictRoute, k.tunOn = false, true
+	sysProxy := ""
+	v.switcher.sysGet = func() (string, error) { return sysProxy, nil }
+	v.switcher.sysSet = func(string) error { return errors.New("sysproxy denied") }
+	reloads := 0
+	base := v.kernel.http.Transport
+	v.kernel.http.Transport = v3Transport(func(r *http.Request) (*http.Response, error) {
+		if r.Method == "PUT" && r.URL.Path == "/configs" {
+			reloads++
+			if reloads > 1 { // 第一次是打开防泄露的热加载，之后的是回滚
+				return resp(500, `{"message":"reload denied"}`), nil
+			}
+		}
+		return base.RoundTrip(r)
+	})
+	got := v.api(500, "POST", "/api/switch", `{"dns_guard":true,"system_proxy":true}`)
+	v.kernel.http.Transport = base
+	if !strings.Contains(got, "sysproxy denied") || !strings.Contains(got, "回滚未完成") {
+		t.Fatalf("API 回滚中 reload 失败必须上报：%s", got)
+	}
+	if v.paths.configText() != orig {
+		t.Fatal("API 回滚仍应写回原自定义 DNS 配置")
+	}
+}

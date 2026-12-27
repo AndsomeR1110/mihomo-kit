@@ -1981,6 +1981,180 @@ Invoke-Test 'tray/MihomoTray.cs compiles cleanly with .NET Framework csc.exe (an
             [Exception]$weTo = New-Object System.Net.WebException('timeout', [System.Net.WebExceptionStatus]::Timeout)
             Assert-Equal (& $invokeOne $mihomoApi 'ClassifyError' $weTo).ToString() 'Timeout' 'WebException(Timeout) -> Timeout'
 
+            # M3 (round 3): concurrent switch writes are serialized, and only a write with no overlap may apply its own POST snapshot;
+            # any overlap (either finish order) falls back to a single authoritative refresh so stale POST replies never overwrite newer state
+            $beginWrite = $gateType.GetMethod('BeginWrite')
+            $finishWrite = $gateType.GetMethod('FinishWrite')
+            $g2 = [Activator]::CreateInstance($gateType)
+            $tSolo = [int]$beginWrite.Invoke($g2, $null)
+            Assert-Equal ([int]$gateType.GetProperty('ActiveMutations').GetValue($g2, $null)) 1 'ActiveMutations counts an in-flight write'
+            Assert-True ([bool]$finishWrite.Invoke($g2, @($tSolo))) 'Solo write (no overlap) may apply its own POST snapshot'
+            Assert-Equal ([int]$gateType.GetProperty('ActiveMutations').GetValue($g2, $null)) 0 'ActiveMutations back to 0 after FinishWrite'
+            $tA = [int]$beginWrite.Invoke($g2, $null)
+            $tB = [int]$beginWrite.Invoke($g2, $null)
+            Assert-True (-not [bool]$finishWrite.Invoke($g2, @($tB))) 'Newer write finishing while older is still in flight must NOT apply its snapshot'
+            Assert-True (-not [bool]$finishWrite.Invoke($g2, @($tA))) 'Older write finishing last (ActiveMutations==0) must NOT overwrite newer state with its stale snapshot'
+            $tC = [int]$beginWrite.Invoke($g2, $null)
+            $tD = [int]$beginWrite.Invoke($g2, $null)
+            Assert-True (-not [bool]$finishWrite.Invoke($g2, @($tC))) 'Overlap, older finishes first -> no snapshot apply'
+            Assert-True (-not [bool]$finishWrite.Invoke($g2, @($tD))) 'Overlap, newer finishes last -> still no snapshot apply (authoritative refresh instead)'
+            $tE = [int]$beginWrite.Invoke($g2, $null)
+            [void]$gateType.GetMethod('BeginMutation').Invoke($g2, $null)   # e.g. SelectNode overlapping a switch write
+            [void]$gateType.GetMethod('EndMutation').Invoke($g2, $null)
+            Assert-True (-not [bool]$finishWrite.Invoke($g2, @($tE))) 'Any other mutation overlapping a switch write taints its POST snapshot'
+            $tF = [int]$beginWrite.Invoke($g2, $null)
+            Assert-True ([bool]$finishWrite.Invoke($g2, @($tF))) 'After all writes settle, a fresh solo write applies cleanly again'
+            $genIdle = [int]$gateType.GetMethod('CaptureForRefresh').Invoke($g2, $null)
+            Assert-True ([bool]$gateType.GetMethod('CanApplyRefresh').Invoke($g2, @($genIdle))) 'Authoritative refresh after contention applies cleanly'
+            $trayType = $asm.GetType('MihomoTray.TrayApp', $true)
+            $npInst = [System.Reflection.BindingFlags]'NonPublic,Instance'
+            $lockField = $trayType.GetField('switchLock', $npInst)
+            Assert-True ($null -ne $lockField -and $lockField.FieldType -eq [object] -and $lockField.IsInitOnly) 'TrayApp has a readonly switchLock serializing switch writes'
+            Assert-True ($null -ne $trayType.GetMethod('RefreshNow', $npInst)) 'TrayApp exposes RefreshNow() authoritative refresh'
+            $traySrc = [IO.File]::ReadAllText((Join-Path $RepoRoot 'tray\MihomoTray.cs'), [Text.Encoding]::UTF8)
+            $methodBody = {
+                param([string]$Name)
+                $m = [regex]::Match($traySrc, '(?s)\r?\n        (?:static )?\w+ ' + [regex]::Escape($Name) + '\(.*?(?=\r?\n        [^ {}\r\n])')
+                Assert-True $m.Success "Could not locate TrayApp.$Name source"
+                return $m.Value
+            }
+            foreach ($mn in 'ToggleProxy', 'ToggleTun', 'ToggleSystemProxy', 'SetMode', 'ToggleDns') {
+                $body = & $methodBody $mn
+                Assert-True ($body.Contains('lock (switchLock)')) "$mn must run its write under switchLock"
+                Assert-True ($body.Contains('int ticket = gate.BeginWrite();') -and $body.Contains('bool exclusive = gate.FinishWrite(ticket);')) "$mn must use BeginWrite/FinishWrite"
+                Assert-True ($body.Contains('if (exclusive) ApplySwitchState(next);')) "$mn applies POST snapshot only when exclusive"
+                Assert-True ($body.Contains('RefreshNow();')) "$mn converges via RefreshNow()"
+                Assert-True (-not $body.Contains('gate.EndMutation()')) "$mn must not bypass FinishWrite"
+            }
+
+            # M5 (round 3): PostSwitch never returns null — a 2xx empty / stateless reply throws ApiAmbiguousException so callers only re-check state
+            $kitHelper = $asm.GetType('MihomoTray.KitHelper', $true)
+            $parseResp = $kitHelper.GetMethod('ParseSwitchResponse')
+            Assert-True ($null -ne $parseResp) 'KitHelper.ParseSwitchResponse exists'
+            $assertAmbiguous = {
+                param($Dict, [string]$Label)
+                $ra = New-Object object[] 1
+                $ra[0] = $Dict
+                $thrown = $null
+                try { [void]$parseResp.Invoke($null, $ra) } catch {
+                    $thrown = $_.Exception
+                    while ($null -ne $thrown -and $thrown.GetType().Namespace -ne 'MihomoTray') { $thrown = $thrown.InnerException }
+                }
+                Assert-True ($null -ne $thrown) "$Label must throw instead of returning null"
+                Assert-Equal $thrown.GetType().FullName 'MihomoTray.ApiAmbiguousException' "$Label throws ApiAmbiguousException"
+                Assert-Equal $thrown.Message '助手返回空响应，正在核对最新状态' "$Label message"
+                Assert-Equal (& $invokeOne $mihomoApi 'ClassifyError' $thrown).ToString() 'Ambiguous' "$Label classifies as Ambiguous (no offline fallback)"
+            }
+            & $assertAmbiguous $null 'null body'
+            foreach ($badJson in @('{}', '{"running":true}', '{"running":true,"on":true,"tun":false}', '{"running":"true","on":true,"tun":false,"system_proxy":false}', '{"error":{"message":"x"}}')) {
+                & $assertAmbiguous ($js.DeserializeObject($badJson)) "reply $badJson"
+            }
+            $okArgs = New-Object object[] 1
+            $okArgs[0] = $js.DeserializeObject('{"running":true,"on":true,"way":"system","tun":false,"system_proxy":true,"can_system_proxy":true,"mode":"rule"}')
+            $okState = $parseResp.Invoke($null, $okArgs)
+            Assert-True ($null -ne $okState -and $okState.Running -and $okState.On -and $okState.SystemProxy -and -not $okState.Tun) 'Complete state reply parses'
+            # End-to-end over a real socket: HTTP 200 with empty body / literal null -> SendAndRead null -> ParseSwitchResponse throws
+            if (-not ('KitTrayTestOneShotHttp' -as [type])) {
+                Add-Type -TypeDefinition @'
+using System; using System.Net; using System.Net.Sockets; using System.Text; using System.Threading;
+public sealed class KitTrayTestOneShotHttp
+{
+    readonly TcpListener listener;
+    readonly Thread worker;
+    public readonly int Port;
+    public KitTrayTestOneShotHttp(string body)
+    {
+        listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        Port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        worker = new Thread(delegate() { Serve(body); });
+        worker.IsBackground = true;
+        worker.Start();
+    }
+    void Serve(string body)
+    {
+        try
+        {
+            using (TcpClient c = listener.AcceptTcpClient())
+            {
+                NetworkStream s = c.GetStream();
+                s.ReadTimeout = 5000;
+                byte[] buf = new byte[65536];
+                int got = 0, headEnd = -1, need = -1;
+                while (got < buf.Length)
+                {
+                    int n = s.Read(buf, got, buf.Length - got);
+                    if (n <= 0) break;
+                    got += n;
+                    string text = Encoding.ASCII.GetString(buf, 0, got);
+                    if (headEnd < 0)
+                    {
+                        headEnd = text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+                        if (headEnd >= 0)
+                        {
+                            int cl = 0;
+                            foreach (string line in text.Substring(0, headEnd).Split('\n'))
+                                if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
+                                    int.TryParse(line.Substring(15).Trim(), out cl);
+                            need = headEnd + 4 + cl;
+                        }
+                    }
+                    if (need >= 0 && got >= need) break;
+                }
+                byte[] payload = Encoding.UTF8.GetBytes(body ?? "");
+                byte[] head = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + payload.Length + "\r\nConnection: close\r\n\r\n");
+                s.Write(head, 0, head.Length);
+                if (payload.Length > 0) s.Write(payload, 0, payload.Length);
+                s.Flush();
+            }
+        }
+        catch { }
+        finally { listener.Stop(); }
+    }
+    public void Join() { worker.Join(5000); }
+}
+'@
+            }
+            $sendAndRead = $mihomoApi.GetMethod('SendAndRead', [System.Reflection.BindingFlags]'NonPublic,Static')
+            foreach ($emptyBody in @('', '   ', 'null')) {
+                $srv = [KitTrayTestOneShotHttp]::new([string]$emptyBody)
+                try {
+                    $epT = [Activator]::CreateInstance($asm.GetType('MihomoTray.ApiEndpoint', $true))
+                    $epT.Base = 'http://127.0.0.1:' + $srv.Port
+                    $epT.Secret = ''
+                    $sArgs = New-Object object[] 5
+                    $sArgs[0] = $epT; $sArgs[1] = 'POST'; $sArgs[2] = '/api/switch'; $sArgs[3] = '{"on":true}'; $sArgs[4] = 5000
+                    $raw = $sendAndRead.Invoke($null, $sArgs)
+                    Assert-True ($null -eq $raw) "HTTP 200 body '$emptyBody' yields no state dictionary"
+                    & $assertAmbiguous $raw "HTTP 200 body '$emptyBody'"
+                } finally { $srv.Join() }
+            }
+            Assert-True (-not $traySrc.Contains('usedHelper = next != null')) 'Callers no longer infer helper success from a null snapshot'
+
+            # N4 (round 3): offline main-switch TUN->system-proxy fallback shares ToggleSystemProxy's live mixed-port verification
+            $checkPort = $mihomoApi.GetMethod('CheckLiveMixedPort')
+            $pArgs = New-Object object[] 3
+            $pArgs[0] = $false; $pArgs[1] = $js.DeserializeObject('{"mixed-port":17898}'); $pArgs[2] = 0
+            Assert-True (-not [string]::IsNullOrEmpty([string]$checkPort.Invoke($null, $pArgs))) 'Kernel not ready -> abort'
+            Assert-Equal ([int]$pArgs[2]) 0 'Kernel not ready -> no port (never default 7897)'
+            foreach ($badCfg in @('{"mode":"rule"}', '{"mixed-port":0}', '{"mixed-port":70000}', '{"mixed-port":"abc"}')) {
+                $pArgs[0] = $true; $pArgs[1] = $js.DeserializeObject($badCfg); $pArgs[2] = 0
+                Assert-True (-not [string]::IsNullOrEmpty([string]$checkPort.Invoke($null, $pArgs))) "Live configs $badCfg -> abort write"
+                Assert-Equal ([int]$pArgs[2]) 0 "Live configs $badCfg -> no fallback to config.yaml / 7897"
+            }
+            $pArgs[0] = $true; $pArgs[1] = $null; $pArgs[2] = 0
+            Assert-True (-not [string]::IsNullOrEmpty([string]$checkPort.Invoke($null, $pArgs))) 'Ready but null configs -> abort'
+            $pArgs[0] = $true; $pArgs[1] = $js.DeserializeObject('{"mixed-port":17898}'); $pArgs[2] = 0
+            Assert-Equal ($checkPort.Invoke($null, $pArgs)) $null 'Valid live mixed-port passes'
+            Assert-Equal ([int]$pArgs[2]) 17898 'Valid live mixed-port returned'
+            $tpBody = & $methodBody 'ToggleProxy'
+            $spBody = & $methodBody 'ToggleSystemProxy'
+            Assert-True ($tpBody.Contains('livePort = RequireLiveMixedPort();') -and $tpBody.Contains('WinSysProxy.ToggleSafe(true, livePort)')) 'ToggleProxy TUN fallback writes only the verified live port'
+            Assert-True (-not $tpBody.Contains('ToggleSafe(true, port)')) 'ToggleProxy no longer writes config/default port'
+            Assert-True ($spBody.Contains('RequireLiveMixedPort()')) 'ToggleSystemProxy uses the same RequireLiveMixedPort()'
+            $rlBody = & $methodBody 'RequireLiveMixedPort'
+            Assert-True ($rlBody.Contains('WaitKernelConfigs(out readyCfg)') -and $rlBody.Contains('CheckLiveMixedPort(')) 'RequireLiveMixedPort = WaitKernelConfigs + live mixed-port check'
+
             # M4: Low work-area height (720px @ 175% DPI) clamps expanded More drawer with zero overflow even with UpdateNotify+UpdateExpanded both set (enforces mutual exclusion)
             $popupType = $asm.GetType('MihomoTray.PopupMenu', $true)
             $modelType = $asm.GetType('MihomoTray.CockpitModel', $true)
