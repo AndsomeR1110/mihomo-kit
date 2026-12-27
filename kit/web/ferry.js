@@ -57,7 +57,8 @@ export const reducedMotion = () => globalThis.matchMedia?.('(prefers-reduced-mot
 export const isPhone = () => globalThis.matchMedia?.('(max-width: 839px)')?.matches;
 
 /** FLIP：记录旧位置 → 执行变更 → 从旧位置平滑过渡到新位置 */
-export function flip(root, selector, mutate, leadKey) {
+export async function flip(root, selector, mutate, leadKey) {
+  const animations = [];
   const first = new Map();
   for (const el of root.querySelectorAll(selector)) first.set(el.dataset.flip, el.getBoundingClientRect());
   mutate();
@@ -76,7 +77,9 @@ export function flip(root, selector, mutate, leadKey) {
       : [{ transform: from }, { transform: 'none' }];
     const anim = el.animate(frames, { duration: lead ? 520 : 360, easing: 'cubic-bezier(.2,.8,.2,1)' });
     if (lead) anim.onfinish = anim.oncancel = () => { el.style.zIndex = ''; };
+    animations.push(anim.finished);
   }
+  await Promise.allSettled(animations);
 }
 
 export const sigLevel = (d) => (!(d > 0) ? 0 : d < 80 ? 4 : d < 140 ? 3 : d < 200 ? 2 : 1);

@@ -290,7 +290,12 @@ async function mountConnections(body, ctx) {
           try {
             const result = await go('/api/routes/site', 'PUT', { match: c.host, to: item.key });
             if (!result) return;
-            if (!Array.isArray(result.sites)) throw new Error('写入状态不明确，请核对规则，旧连接未断开');
+            // cleanMatch 会去掉 www. 并把单个 IP 规范成主机前缀。
+            const match = host => host.trim().toLowerCase().replace(/^www\./, '').replace(/\.$|\/(?:32|128)$/, '');
+            if (!Array.isArray(result.sites) || !result.sites.some(site =>
+              typeof site.match === 'string' && match(site.match) === match(c.host) && site.to === item.key)) {
+              throw new Error('写入状态不明确，请核对规则，旧连接未断开');
+            }
             try {
               await closeConnection(id);
               toast('分流已写入，旧连接已断开，等待应用重连');

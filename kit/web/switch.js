@@ -320,10 +320,13 @@ export async function routes(page, opts = {}) {
     invalidateRoutes();
     const result = await go('/api/routes/service', 'PUT', { service: s.key, to });
     if (!result || !alive()) return;
+    // 写锁释放时触发的读请求不能抢先重建磁贴，否则会中断迁移动画。
+    invalidateRoutes();
     const after = result.services?.find(row => row.key === s.key);
     if (!after) { await drawAll(); throw new Error('请刷新列表核实分流状态'); }
     data = { ...data, services: data.services.map(row => row.key === s.key ? after : row) };
-    flip(board, '[data-flip]', render, s.key);
+    await flip(board, '[data-flip]', render, s.key);
+    if (!alive()) return;
     toast(s.label + (to ? ' → ' + portName(to) : ' 已恢复按规则走'), async () => {
       const latest = await api('GET', '/api/routes?all=1');
       const current = latest.services?.find(row => row.key === s.key);

@@ -71,6 +71,7 @@ button.times { padding-inline: 8px; }
 .flow-nums { grid-row: 1/3; grid-column: 2; }
 .flow-bar { grid-column: 1/-1; margin: 0; }
 .conn-table .act { width: auto; }
+.inspector .facts { margin: 8px 0; padding: 10px 14px; gap: 6px 12px; }
 .inspector .facts dd { font-size: 14px; overflow-wrap: anywhere; }
 .log-card { position: relative; }
 .log-scroll { background: var(--sc0); border-radius: 16px; max-height: min(58dvh,620px); overscroll-behavior: contain; }

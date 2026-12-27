@@ -241,7 +241,10 @@
   .update-strip > summary { padding-inline: 10px; }
 }
 
-.strip { grid-auto-columns: minmax(154px,1fr); }
+@media (min-width: 840px) {
+  .strip { grid-auto-columns: minmax(138px,1fr); }
+  .g-chip { padding-inline: 10px; }
+}
 @media (max-width:839px) {
   .hero-ctrl .seg button { flex: 1; }
   .now .hero-exit { font-size: clamp(34px,9vw,44px); }

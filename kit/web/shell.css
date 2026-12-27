@@ -7,10 +7,13 @@ ul, ol { list-style: none; }
 .i { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 /* —— L0 光景舞台 —— */
 .stage { position: fixed; inset: 0; z-index: -1; overflow: hidden; background: var(--stage-bg); }
-.stage .aurora-fold { position: absolute; inset: 0; width: 100%; height: 100%; opacity: .8; transition: opacity .7s var(--out), transform .7s var(--out); }
+.stage .aurora-fold { position: absolute; inset: 0; width: 100%; height: 100%; opacity: .66; transition: opacity .7s var(--out), transform .7s var(--out); }
+/* 夜景压低光褶峰值，保证直接落在舞台上的小字也有足够反差。 */
+:root[data-scheme="dark"] .stage .aurora-fold { opacity: .48; }
 .stage::after { content: ""; position: absolute; inset: 0; background: var(--veil); opacity: 0; transition: opacity .7s var(--out); }
 [data-proxy="off"] .stage::after { opacity: var(--veil-k); }
 [data-proxy="off"] .stage .aurora-fold { opacity: .42; }
+:root[data-scheme="dark"][data-proxy="off"] .stage .aurora-fold { opacity: .28; }
 [data-proxy="off"] .fold-left { transform: translate(-26px, 20px); }
 [data-proxy="off"] .fold-right { transform: translate(24px, -18px); }
 
@@ -119,7 +122,14 @@ input::placeholder { color: var(--onv); opacity: 1; }
 .with-ins { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap); align-items: start; }
 @media (min-width: 1200px) {
   .with-ins.open { grid-template-columns: minmax(0, 1fr) 340px; }
-  .with-ins > .inspector { position: sticky; top: 88px; max-height: calc(100dvh - 108px); overflow: auto; animation: slide-in .3s var(--out); }
+  .with-ins > .inspector { position: sticky; top: 88px; max-height: max(300px, calc(100dvh - 238px)); overflow: auto; overscroll-behavior: contain; animation: slide-in .3s var(--out); }
+}
+@media (min-width: 1200px) {
+  .inspector { padding: 16px 18px; }
+  .ins-head { margin-bottom: 6px; }
+  .steps li { padding-bottom: 8px; }
+  .ins-acts { margin-top: 10px; gap: 6px; }
+  .inspector .note { margin: 8px 0; padding: 8px 12px; }
 }
 @media (max-width: 1199px) {
   .with-ins > .inspector { position: fixed; z-index: 50; right: 16px; top: 84px; bottom: 16px; width: 340px; overflow: auto; box-shadow: 0 24px 60px -16px var(--lg-drop); animation: slide-in .3s var(--out); }
