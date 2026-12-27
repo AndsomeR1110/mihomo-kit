@@ -20,10 +20,10 @@ import (
 // 切换：开 / 关代理、选国家和地区、单独给某个服务或网站指定出口。
 // 能用内核接口马上改的就马上改；要改分组和规则的走 Changer（先检查、能撤销）。
 type Switcher struct {
-	app      *App
-	changer  *Changer
-	explain  *Explainer
-	mu       sync.Mutex // 一次只做一个切换
+	app        *App
+	changer    *Changer
+	explain    *Explainer
+	mu         sync.Mutex // 一次只做一个切换
 	sysGet     func() (string, error)
 	sysSet     func(string) error
 	startSvc   func(Paths) error
