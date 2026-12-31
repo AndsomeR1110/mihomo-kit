@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime/debug"
 	"strings"
 	"syscall"
@@ -195,7 +196,7 @@ type command struct {
 
 func commands() []command {
 	return []command{
-		{"open", "打开首页（不带任何参数也是这个）", (*cli).open},
+		{"open", "打开首页（不带任何参数也是这个）；kit open updates 直接到更新中心", (*cli).open},
 		{"status", "代理开没开、走哪个节点、有没有新版", (*cli).status},
 		{"on", "打开代理", (*cli).turnOn},
 		{"off", "关掉代理（直连）", (*cli).turnOff},
@@ -284,12 +285,20 @@ func (c *cli) call(method, path string, body, out any) (done bool, err error) {
 
 func (c *cli) say(format string, a ...any) { fmt.Fprintf(c.out, format+"\n", a...) }
 
-func (c *cli) open([]string) error {
+// open 打开首页；带上页面名字就直接到那一页，如 kit open updates
+func (c *cli) open(args []string) error {
+	page := ""
+	for _, a := range args {
+		if !regexp.MustCompile("^[a-z]{1,20}$").MatchString(a) {
+			return fmt.Errorf("没有这个页面：%s", a)
+		}
+		page = "&go=" + a
+	}
 	var t struct{ URL string }
 	if done, err := c.call("POST", "/api/ticket", nil, &t); done || err != nil {
 		return err
 	}
-	return openBrowser(t.URL)
+	return openBrowser(t.URL + page)
 }
 
 func (c *cli) status([]string) error {

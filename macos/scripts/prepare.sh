@@ -78,8 +78,13 @@ else
     failed=$((failed + 1))
 fi
 if [ -x "$MIHOMO_BIN" ]; then
-    verify_asset "$ASSET_MANIFEST" "mihomo-darwin-$ARCH" "$MIHOMO_BIN" 2>/dev/null \
-        || warn "现有 bin/mihomo 与 ${KERNEL_VER} 官方版本的 SHA-256 不一致（旧版本或自行替换过）。想换回官方版本：prepare.command --force"
+    # 更新中心换过内核时，会把新内核的摘要记在 data/kernel.json
+    updated="$(sed -n 's/.*"sha256": *"\([0-9a-f]\{64\}\)".*/\1/p' "$ROOT/data/kernel.json" 2>/dev/null || true)"
+    actual="$(sha256_of "$MIHOMO_BIN")"
+    if verify_asset "$ASSET_MANIFEST" "mihomo-darwin-$ARCH" "$MIHOMO_BIN" 2>/dev/null; then :
+    elif [ -n "$updated" ] && [ "${actual%% *}" = "$updated" ]; then ok '内核是更新中心装的，保留。想退回上一版：打开助手的「更新中心」'
+    else warn "现有 bin/mihomo 与 ${KERNEL_VER} 官方版本的 SHA-256 不一致（旧版本或自行替换过）。想换回官方版本：prepare.command --force"
+    fi
     info "$("$MIHOMO_BIN" -v 2>/dev/null | head -n 1)"
 fi
 

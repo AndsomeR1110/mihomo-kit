@@ -218,7 +218,8 @@ namespace MihomoTray
         readonly PopupMenu menu = new PopupMenu();
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
 
-        KitUpdate kitUpdate;     // 助手查到的新版；助手没在运行为 null
+        KitUpdate kitUpdate;     // 更新中心现在的情况；助手没在运行为 null
+        int helperMisses;        // 更新途中连着几次没问到助手
         DateTime helperAt = DateTime.MinValue;
         DateTime quotaAt = DateTime.MinValue;
 
@@ -308,20 +309,13 @@ namespace MihomoTray
             menu.OnRestart = DoRestart;
             menu.OnOpenImport = OpenImport;
             menu.OnOpenCustomNodes = OpenCustomNodes;
-            menu.OnUpdatePanel = UpdatePanel;
+            menu.OnOpenUpdates = OpenUpdates;
             menu.OnOpenReport = OpenReport;
             menu.OnExitApp = ExitApp;
             menu.OnToggleUpdate = ToggleUpdateExpanded;
-            menu.OnUpdateApply = delegate { HelperPost("/api/update/apply", null, "正在更新", "一般一两分钟，好了托盘会自己换成新的"); };
-            menu.OnUpdateSnooze = delegate { updateExpanded = false; HelperPost("/api/update/snooze", "{}", null, null); };
-            menu.OnUpdateSkip = delegate
-            {
-                if (kitUpdate != null && !string.IsNullOrEmpty(kitUpdate.Latest))
-                {
-                    updateExpanded = false;
-                    HelperPost("/api/update/skip", KitHelper.SkipBody(kitUpdate.Latest), null, null);
-                }
-            };
+            menu.OnUpdateApply = ApplyUpdate;
+            menu.OnUpdateSnooze = delegate { PutOffUpdates("/api/updates/snooze"); };
+            menu.OnUpdateSkip = delegate { PutOffUpdates("/api/updates/skip"); };
             menu.OnMenuClosed = delegate
             {
                 // 下次打开恢复简洁主视图，避免停留在展开抽屉或深层列表
@@ -342,7 +336,8 @@ namespace MihomoTray
             }
             if ((DateTime.UtcNow - exitAt).TotalSeconds >= Config.ExitRefreshSec)
                 RefreshState(false);
-            if ((DateTime.UtcNow - helperAt).TotalSeconds >= Config.HelperRefreshSec)
+            // 正在更新时勤看一眼，换好了马上告诉用户
+            if ((DateTime.UtcNow - helperAt).TotalSeconds >= (kitUpdate != null && kitUpdate.Busy ? 3 : Config.HelperRefreshSec))
                 RefreshHelperUpdate();
         }
 
@@ -360,11 +355,40 @@ namespace MihomoTray
 
         void SetKitUpdate(KitUpdate u)
         {
-            bool now = u != null && u.Notify;
+            bool now = u != null && (u.Notify || u.Busy || u.Restore);
+            KitUpdate was = kitUpdate;
+            // 换内核时助手可能忙得没来得及回：别当成更新结束了
+            if (u == null && was != null && was.Busy && helperMisses++ < 10) return;
+            helperMisses = 0;
             kitUpdate = u;
+            if (u != null && was != null && was.Busy && !u.Busy)
+            {
+                string title, text;
+                if (u.Result(was.Component, out title, out text)) Balloon(title, text, u.LastOk(was.Component) ? ToolTipIcon.Info : ToolTipIcon.Warning);
+            }
             // 新版提示严格保持在操控舱单窗内联展示，不弹外部气泡
             if (!now) updateExpanded = false;
             UpdateUi();
+        }
+
+        // 只有一样要更新就直接更新；好几样一起来就打开更新中心，让用户看清楚再逐个点
+        void ApplyUpdate()
+        {
+            KitUpdate u = kitUpdate;
+            if (u == null || u.Restore || u.Items.Count != 1) { OpenUpdates(); return; }
+            string text = u.Component == "kernel"
+                ? "下载和预检时照常上网。随后 Windows 会问一次要不要允许，点「是」；换的几秒会断一下网，起不来会自动换回旧内核"
+                : u.Component == "kit" ? "一般一两分钟，好了托盘会自己换成新的" : "上网不受影响";
+            HelperPost("/api/updates/apply", KitUpdate.Ask(u.Component, u.Component == "kernel" ? u.Latest : null), "正在更新" + u.Name, text);
+        }
+
+        void PutOffUpdates(string path)
+        {
+            KitUpdate u = kitUpdate;
+            if (u == null) return;
+            updateExpanded = false;
+            foreach (KeyValuePair<string, string> it in u.Items)
+                HelperPost(path, KitUpdate.Ask(it.Key, path.EndsWith("skip", StringComparison.Ordinal) ? it.Value : null), null, null);
         }
 
         void HelperPost(string path, string json, string title, string text)
@@ -740,11 +764,12 @@ namespace MihomoTray
             }
 
             // 新版提示（单窗内联展开，不弹外部飘窗）
-            if (kitUpdate != null && kitUpdate.Notify)
+            if (kitUpdate != null && (kitUpdate.Notify || kitUpdate.Busy || kitUpdate.Restore))
             {
                 m.UpdateNotify = true;
-                m.UpdateLatest = kitUpdate.Latest;
-                m.UpdateCurrent = kitUpdate.Current;
+                m.UpdateText = kitUpdate.Text;
+                m.UpdateMany = kitUpdate.Restore || kitUpdate.Items.Count > 1;
+                m.UpdateCanSkip = kitUpdate.Items.Count > 0;
                 m.UpdateBusy = kitUpdate.Busy;
                 m.UpdateExpanded = updateExpanded;
             }
@@ -1514,11 +1539,20 @@ namespace MihomoTray
             else OpenPanel();
         }
 
-        void OpenHome()
+        void OpenHome() { OpenHelperPage(null); }
+
+        // 更新中心在助手的页面里；没装助手的老用户还是用脚本更新面板
+        void OpenUpdates()
+        {
+            if (File.Exists(Config.HelperCli)) OpenHelperPage("updates");
+            else RunScriptWindow(Config.UpdatePanelScript, null);
+        }
+
+        void OpenHelperPage(string page)
         {
             try
             {
-                ProcessStartInfo psi = new ProcessStartInfo(Config.HelperCli, "open");
+                ProcessStartInfo psi = new ProcessStartInfo(Config.HelperCli, page == null ? "open" : "open " + page);
                 psi.UseShellExecute = false;
                 psi.CreateNoWindow = true;
                 psi.WorkingDirectory = Config.RootDir;
@@ -1542,7 +1576,6 @@ namespace MihomoTray
         }
 
         void OpenImport() { RunScriptWindow(Config.ImportScript, null); }
-        void UpdatePanel() { RunScriptWindow(Config.UpdatePanelScript, null); }
 
         void OpenCustomNodes()
         {
@@ -2769,21 +2802,114 @@ namespace MihomoTray
     }
 
     // ═══════════════════════════ 本机助手（bin\kit.exe）的接口 ═══════════════════════════
+    // GET /api/updates：套件、内核、面板、规则集四样的情况。托盘只关心：该提示哪几样、正在更新哪一样、上次成没成
     sealed class KitUpdate
     {
-        public string Current, Latest;
-        public bool Notify, Busy;
+        public string Component = "", Name = "", Latest = "", Text = "";
+        public bool Notify, Busy, Restore;
+        public List<KeyValuePair<string, string>> Items = new List<KeyValuePair<string, string>>(); // 要提示的：组件 → 新版本
+        readonly Dictionary<string, Dictionary<string, object>> all = new Dictionary<string, Dictionary<string, object>>();
+
+        static string Short(string id)
+        {
+            return id == "kernel" ? "内核" : id == "panel" ? "面板" : id == "rules" ? "规则集" : "套件";
+        }
 
         public static KitUpdate Parse(Dictionary<string, object> d)
         {
-            if (d == null) return null;
+            object co;
+            object[] list = d != null && d.TryGetValue("components", out co) ? co as object[] : null;
+            if (list == null) return null;
             KitUpdate u = new KitUpdate();
-            u.Current = MihomoApi.Str(d, "current");
-            u.Latest = MihomoApi.Str(d, "latest");
-            u.Notify = MihomoApi.Bool(d, "notify") && u.Latest.Length > 0;
-            string state = MihomoApi.Str(d, "state");
-            u.Busy = state == "downloading" || state == "applying";
+            List<string> say = new List<string>();
+            foreach (object o in list)
+            {
+                Dictionary<string, object> c = o as Dictionary<string, object>;
+                string id = c == null ? "" : MihomoApi.Str(c, "id");
+                if (id.Length == 0) continue;
+                u.all[id] = c;
+                string latest = MihomoApi.Str(c, "latest"), state = MihomoApi.Str(c, "state");
+                if (!u.Busy && state != "idle" && state != "checking" && state.Length > 0)
+                {
+                    u.Busy = true;
+                    u.Component = id;
+                    u.Text = Doing(id, state, MihomoApi.Str(c, "phase"), MihomoApi.Int(c, "progress", 0));
+                }
+                Dictionary<string, object> last = Last(c);
+                if (last != null && MihomoApi.Bool(last, "needs_restore")) u.Restore = true;
+                if (MihomoApi.Bool(c, "notify") && latest.Length > 0)
+                {
+                    u.Items.Add(new KeyValuePair<string, string>(id, latest));
+                    say.Add(Short(id) + " " + latest);
+                }
+            }
+            u.Notify = u.Items.Count > 0;
+            if (u.Busy) return u;
+            if (u.Notify)
+            {
+                u.Component = u.Items[0].Key;
+                u.Latest = u.Items[0].Value;
+                u.Name = Short(u.Component);
+                u.Text = "有新版：" + string.Join("、", say.ToArray());
+            }
+            if (u.Restore) u.Text = "上次更新没换好，点开恢复";
             return u;
+        }
+
+        static string Doing(string id, string state, string phase, int progress)
+        {
+            string n = Short(id);
+            switch (state)
+            {
+                case "downloading": return id == "rules" ? "正在更新规则集…" : "正在下载" + n + " " + progress + "%";
+                case "testing": return "正在预检新内核…";
+                case "confirming": return "等你在系统窗口里点「是」";
+                case "switching": return phase == "back" ? "正在换回旧内核…" : phase == "verify" ? "正在确认新内核…" : "正在换上新" + n + "…";
+                default: return "正在更新" + n + "…";
+            }
+        }
+
+        static Dictionary<string, object> Last(Dictionary<string, object> c)
+        {
+            object v;
+            return c != null && c.TryGetValue("last", out v) ? v as Dictionary<string, object> : null;
+        }
+
+        public bool LastOk(string id)
+        {
+            Dictionary<string, object> c;
+            Dictionary<string, object> last = all.TryGetValue(id, out c) ? Last(c) : null;
+            return last != null && MihomoApi.Bool(last, "ok") && MihomoApi.Str(c, "error").Length == 0;
+        }
+
+        // 刚更新完的那一样结果怎样，给气泡用
+        public bool Result(string id, out string title, out string text)
+        {
+            title = text = null;
+            Dictionary<string, object> c;
+            if (!all.TryGetValue(id, out c)) return false;
+            string n = Short(id), error = MihomoApi.Str(c, "error");
+            if (error.Length > 0) { title = n + "没有更新"; text = error; return true; }
+            Dictionary<string, object> last = Last(c);
+            if (last == null) return false;
+            string to = MihomoApi.Str(last, "to");
+            if (MihomoApi.Bool(last, "ok"))
+            {
+                title = n + (MihomoApi.Str(last, "kind") == "rollback" ? "已退回" : "已更新");
+                text = to.Length > 0 ? "现在是 " + to : "";
+                return true;
+            }
+            title = n + (MihomoApi.Bool(last, "rolled_back") ? "没更新成，已自动换回原来的" : "没更新成");
+            text = MihomoApi.Str(last, "error");
+            return true;
+        }
+
+        public static string Ask(string component, string version)
+        {
+            Dictionary<string, object> d = new Dictionary<string, object>();
+            d["component"] = component;
+            if (version != null) d["version"] = version;
+            return new JavaScriptSerializer().Serialize(d);
         }
     }
 
@@ -2838,7 +2964,7 @@ namespace MihomoTray
             return ep;
         }
 
-        public static KitUpdate GetUpdate() { return KitUpdate.Parse(MihomoApi.GetWithTimeout(Endpoint(), "/api/update", 1500)); }
+        public static KitUpdate GetUpdate() { return KitUpdate.Parse(MihomoApi.GetWithTimeout(Endpoint(), "/api/updates", 2500)); }
 
         public static KitSwitchState GetSwitch() { return KitSwitchState.Parse(MihomoApi.GetWithTimeout(Endpoint(), "/api/switch", 1400)); }
 
@@ -2914,13 +3040,6 @@ namespace MihomoTray
         }
 
         public static void Post(string path, string json) { MihomoApi.Send(Endpoint(), "POST", path, json, 10000); }
-
-        public static string SkipBody(string version)
-        {
-            Dictionary<string, object> d = new Dictionary<string, object>();
-            d["version"] = version;
-            return new JavaScriptSerializer().Serialize(d);
-        }
 
         // 每次弹出前读取 data\settings.json 中的 palette / theme（失败回退默认 mist-atlas + auto）
         public static void ReadAppearance(out string palette, out string theme)
@@ -4176,7 +4295,8 @@ namespace MihomoTray
         public Tone QuotaTone = Tone.Dim;
 
         public bool UpdateNotify, UpdateBusy, UpdateExpanded;
-        public string UpdateLatest, UpdateCurrent;
+        public bool UpdateMany, UpdateCanSkip; // 不止一样：按钮改成打开更新中心
+        public string UpdateText;
 
         public bool MoreExpanded;
         public string DnsState;
@@ -4228,7 +4348,7 @@ namespace MihomoTray
         // 回调动作
         public Action OnToggleProxy, OnToggleTun, OnToggleSysProxy, OnOpenHome, OnOpenPanel;
         public Action OnToggleMore, OnOpenNodes, OnBackToMain, OnToggleDns, OnRestart;
-        public Action OnOpenImport, OnOpenCustomNodes, OnUpdatePanel, OnOpenReport, OnExitApp;
+        public Action OnOpenImport, OnOpenCustomNodes, OnOpenUpdates, OnOpenReport, OnExitApp;
         public Action OnToggleUpdate, OnUpdateApply, OnUpdateSnooze, OnUpdateSkip, OnMenuClosed;
         public Action<string> OnSetMode, OnPickGroup, OnTestGroup;
         public Action<string, string> OnSelectNode;
@@ -4607,9 +4727,9 @@ namespace MihomoTray
                     Rectangle r3 = new Rectangle(px + upPad, r1.Bottom + S(4), btnW, btnH);
                     Rectangle r4 = new Rectangle(r3.Right + colGap, r1.Bottom + S(4), cw - upPad * 2 - colGap - btnW, btnH);
                     AddZone("update-apply", r1, !model.UpdateBusy, false, false, OnUpdateApply);
-                    AddZone("update-notes", r2, true, false, false, OnOpenHome);
-                    AddZone("update-snooze", r3, !model.UpdateBusy, true, false, OnUpdateSnooze);
-                    AddZone("update-skip", r4, !model.UpdateBusy, true, false, OnUpdateSkip);
+                    AddZone("update-notes", r2, true, false, false, OnOpenUpdates);
+                    AddZone("update-snooze", r3, !model.UpdateBusy && model.UpdateCanSkip, true, false, OnUpdateSnooze);
+                    AddZone("update-skip", r4, !model.UpdateBusy && model.UpdateCanSkip, true, false, OnUpdateSkip);
                     y = updateBoxRc.Bottom + gap;
                 }
                 else
@@ -4686,7 +4806,7 @@ namespace MihomoTray
                 my += S(MoreRowH);
                 AddMoreItem("more-custom", "server", "自建节点", null, new Rectangle(mx, my, mw, S(MoreRowH)), model.ActionsEnabled, 0, false, false, OnOpenCustomNodes);
                 my += S(MoreRowH);
-                AddMoreItem("more-update-panel", "update", "更新面板", "zashboard", new Rectangle(mx, my, mw, S(MoreRowH)), model.ActionsEnabled, 0, false, false, OnUpdatePanel);
+                AddMoreItem("more-updates", "update", "更新中心", "套件、内核等", new Rectangle(mx, my, mw, S(MoreRowH)), true, 0, false, false, OnOpenUpdates);
                 my += S(MoreRowH);
                 AddMoreItem("more-report", "report", "详细状态报告", null, new Rectangle(mx, my, mw, S(MoreRowH)), true, 0, false, false, OnOpenReport);
                 my += S(MoreRowH);
@@ -4938,7 +5058,7 @@ namespace MihomoTray
             TrayArt.StrokeRound(g, updateBarRc, S(9), Color.FromArgb(140, theme.Rim), Math.Max(1f, 1f * scale));
 
             TrayArt.Glyph(g, "update", new RectangleF(updateBarRc.Left + S(9), updateBarRc.Top + S(7), S(14), S(14)), theme.OnPc);
-            string label = model.UpdateBusy ? "正在更新至 " + model.UpdateLatest + "…" : "有新版 " + model.UpdateLatest;
+            string label = model.UpdateText ?? "";
             TrayArt.DrawText(g, label, smallBold,
                 Rectangle.FromLTRB(updateBarRc.Left + S(27), updateBarRc.Top, updateBarRc.Right - S(24), updateBarRc.Bottom),
                 theme.OnPc, StringAlignment.Near);
@@ -4949,7 +5069,7 @@ namespace MihomoTray
             {
                 KitArt.FillRound(g, updateBoxRc, S(10), theme.Sc1);
                 TrayArt.StrokeRound(g, updateBoxRc, S(10), theme.SubtleBorder(), Math.Max(1f, 1f * scale));
-                PaintMiniActionButton(g, "update-apply", "立即更新", true);
+                PaintMiniActionButton(g, "update-apply", model.UpdateMany ? "去处理" : "立即更新", true);
                 PaintMiniActionButton(g, "update-notes", "查看详情", false);
                 PaintMiniActionButton(g, "update-snooze", "三天后提醒", false);
                 PaintMiniActionButton(g, "update-skip", "跳过此版", false);

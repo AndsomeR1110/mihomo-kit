@@ -697,3 +697,89 @@ esac
 	run(func() error { return k.Apply("") }, to)
 	run(k.Rollback, from)
 }
+
+// 装着系统服务的真机器上换内核（Windows 服务 / launchd）：换成新的、退回来、换一个起不来的看它自己换回来。
+// KIT_TEST_SERVICE = 已经装好服务的套件目录，MIHOMO_BIN_NEW = 新内核。见 .github/ci/kernel-update-smoke.*
+func TestInstalledKernelUpdate(t *testing.T) {
+	root, next := os.Getenv("KIT_TEST_SERVICE"), os.Getenv("MIHOMO_BIN_NEW")
+	if root == "" || next == "" {
+		t.Skip("没设 KIT_TEST_SERVICE")
+	}
+	p := Paths{root}
+	to, err := kernelVersionOf(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, ok := files[filepath.Base(r.URL.Path)]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(b)
+	}))
+	defer srv.Close()
+	recommend := func(version, bin string) {
+		pkg := packCore(t, bin)
+		files[kernelAssetName(version)] = pkg
+		b, err := signManifest(testSeed, Manifest{Version: "1.0.0", File: "none.zip", Size: 1, SHA256: strings.Repeat("0", 64),
+			Kernel: &KernelRelease{Version: version, Assets: map[string]KernelAsset{kernelPlatform(): {File: kernelAssetName(version), Size: int64(len(pkg)), SHA256: sumOf(pkg)}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[manifestName] = b
+	}
+	flags := "-X main.buildVersion=1.0.0 -X main.updateKey=" + publicKeyOf(testSeed) + " -X main.updateBase=" + srv.URL + "/ -X main.kernelBase=" + srv.URL + "/"
+	for f, extra := range map[string]string{p.CLIExe(): "", p.DaemonExe(): map[bool]string{true: " -H=windowsgui"}[runtime.GOOS == "windows"]} {
+		if out, err := exec.Command("go", "build", "-ldflags", flags+extra, "-o", f, ".").CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+	}
+	run := func(args ...string) (string, error) {
+		out, err := exec.Command(p.CLIExe(), append([]string{"--root", root}, args...)...).CombinedOutput()
+		t.Logf("kit %s\n%s", strings.Join(args, " "), out)
+		return string(out), err
+	}
+	defer func() {
+		_, _ = run("uninstall")
+		if t.Failed() {
+			b, _ := os.ReadFile(p.join("logs", "helper.log"))
+			t.Logf("%s", b)
+		}
+	}()
+	sys := systemKernel(p)
+	running := func() string {
+		return trimV(newKernel(p).version())
+	}
+	from := running()
+	if from == "" || !sys.Running() {
+		t.Fatalf("服务还没跑起来：%q", from)
+	}
+	expect := func(want string) {
+		t.Helper()
+		if got := running(); got != want || !sys.Running() {
+			t.Fatalf("应该在跑 %s，现在是 %q（服务在跑：%v）", want, got, sys.Running())
+		}
+	}
+
+	recommend(to, next)
+	if out, err := run("update", "kernel"); err != nil {
+		t.Fatalf("更新：%v %s", err, out)
+	}
+	expect(to)
+	if out, err := run("rollback", "kernel"); err != nil {
+		t.Fatalf("退回：%v %s", err, out)
+	}
+	expect(from)
+	recommend("1.99.0", fakeCore(t, "1.99.0", "crash"))
+	if out, err := run("update", "kernel"); err == nil || !strings.Contains(out, "已自动换回") {
+		t.Fatalf("起不来的内核应该自动换回来：%v %s", err, out)
+	}
+	expect(from)
+	recommend("1.99.1", fakeCore(t, "1.99.1", "strict"))
+	if out, err := run("update", "kernel"); err == nil || !strings.Contains(out, "不认现在的") {
+		t.Fatalf("预检没过不该换：%v %s", err, out)
+	}
+	expect(from)
+}

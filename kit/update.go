@@ -62,17 +62,19 @@ type Updater struct {
 	checked  time.Time
 }
 
+// withMirror：先直连，不通再走镜像
+func withMirror(u string) []string {
+	if !strings.HasPrefix(u, "https://github.com/") { // 自动测试用的本机地址
+		return []string{u}
+	}
+	return []string{u, githubMirror + u}
+}
+
 func newUpdater(a *App) *Updater {
 	rel := updateBase
-	both := func(u string) []string {
-		if !strings.HasPrefix(u, "https://github.com/") { // 自动测试用的本机地址
-			return []string{u}
-		}
-		return []string{u, githubMirror + u}
-	}
 	return &Updater{app: a, key: updateKey, state: "idle",
-		manifestURLs: func() []string { return both(rel + "latest/download/" + manifestName) },
-		fileURLs:     func(m *Manifest) []string { return both(rel + "download/v" + m.Version + "/" + m.File) }}
+		manifestURLs: func() []string { return withMirror(rel + "latest/download/" + manifestName) },
+		fileURLs:     func(m *Manifest) []string { return withMirror(rel + "download/v" + m.Version + "/" + m.File) }}
 }
 
 func (u *Updater) View() *UpdateView {

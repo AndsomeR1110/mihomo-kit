@@ -26,7 +26,7 @@ import (
 //	下：旧内核照常上网。直连不通走镜像，对不上 SHA-256 的一律丢弃
 //	试：新内核 -v 报的版本要对，再用它检查一遍现在的 config.yaml（-t）。过不了就到此为止，旧内核一下都没碰
 //	换：见 kernel_swap.go。备份、停、换、起、看它是不是真的好了，不好就自动换回来
-const kernelRepo = "https://github.com/MetaCubeX/mihomo/releases/"
+var kernelBase = "https://github.com/MetaCubeX/mihomo/releases/" // 自动测试编译时换成本机地址
 
 type KernelUpdater struct {
 	app *App
@@ -53,8 +53,7 @@ func newKernelUpdater(a *App) *KernelUpdater {
 	return &KernelUpdater{app: a, progressState: progressState{state: "idle"},
 		latestURL: "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest",
 		fileURLs: func(v, file string) []string {
-			u := kernelRepo + "download/v" + v + "/" + file
-			return []string{u, githubMirror + u}
+			return withMirror(kernelBase + "download/v" + v + "/" + file)
 		},
 		launch: launchSwap, service: systemKernel}
 }

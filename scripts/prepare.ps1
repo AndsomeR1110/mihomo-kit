@@ -64,7 +64,10 @@ try {
         }
     }
     if (Test-Path $MihomoExe) {
-        if (-not (Test-TrustedAsset $MihomoExe 'mihomo-windows-amd64.exe')) {
+        $updated = Get-UpdatedKernelVersion
+        if (Test-TrustedAsset $MihomoExe 'mihomo-windows-amd64.exe') { }
+        elseif ($updated) { Write-Ok "内核是更新中心装的 $updated，保留。想退回上一版：打开助手的「更新中心」" }
+        else {
             Write-Warn2 '现有 bin\mihomo.exe 与 v1.19.32 官方版本的 SHA-256 不一致（旧版本或自行替换过）。想换回官方版本：prepare.cmd -Force'
         }
         $v = Invoke-Native $MihomoExe @('-v')

@@ -43,6 +43,16 @@ function Test-TrustedAsset([string]$File, [string]$Name) {
     return ($hash -ieq $pin)
 }
 
+# 更新中心换过内核时，会把新内核的摘要记在 data\kernel.json。现在的 mihomo.exe 就是它装的那个才返回版本号
+function Get-UpdatedKernelVersion {
+    try {
+        $j = [IO.File]::ReadAllText((Join-Path $Root 'data\kernel.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json
+        if ([string]$j.sha256 -match '^[0-9a-f]{64}$' -and
+            (Get-FileHash -LiteralPath $MihomoExe -Algorithm SHA256 -ErrorAction Stop).Hash -ieq $j.sha256) { return [string]$j.version }
+    } catch { }
+    return $null
+}
+
 function Assert-TrustedAsset([string]$File, [string]$Name) {
     if (-not (Test-TrustedAsset $File $Name)) {
         throw "SHA-256 校验失败：$Name（文件可能被篡改或下载不完整），未使用该文件"

@@ -2155,6 +2155,23 @@ public sealed class KitTrayTestOneShotHttp
             $rlBody = & $methodBody 'RequireLiveMixedPort'
             Assert-True ($rlBody.Contains('WaitKernelConfigs(out readyCfg)') -and $rlBody.Contains('CheckLiveMixedPort(')) 'RequireLiveMixedPort = WaitKernelConfigs + live mixed-port check'
 
+            # 更新中心：提示、进度、失败自动换回、需要恢复，托盘都认得
+            $kuType = $asm.GetType('MihomoTray.KitUpdate', $true)
+            $jsT = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+            $parseUp = { param($json) $kuType.GetMethod('Parse').Invoke($null, @(,$jsT.DeserializeObject($json))) }
+            $ku = & $parseUp '{"components":[{"id":"kit","latest":"1.3.0","notify":true,"state":"idle"},{"id":"kernel","latest":"1.19.36","notify":true,"state":"idle"}]}'
+            Assert-True ($ku.Notify -and -not $ku.Busy -and $ku.Items.Count -eq 2) 'two updates to offer'
+            Assert-Equal $ku.Text '有新版：套件 1.3.0、内核 1.19.36' 'update bar text'
+            $ku = & $parseUp '{"components":[{"id":"kernel","latest":"1.19.36","notify":true,"state":"switching","phase":"back"}]}'
+            Assert-True ($ku.Busy -and $ku.Text -match '换回旧内核') 'switching phase is shown'
+            $ku = & $parseUp '{"components":[{"id":"kernel","notify":false,"state":"idle","last":{"ok":false,"rolled_back":true,"to":"1.19.36","error":"x"}}]}'
+            $ra = New-Object object[] 3; $ra[0] = 'kernel'
+            Assert-True ([bool]$kuType.GetMethod('Result').Invoke($ku, $ra) -and $ra[1] -match '已自动换回') 'rolled back result'
+            Assert-True (-not $ku.LastOk('kernel') -and -not $ku.Restore) 'rolled back is not ok, needs no restore'
+            $ku = & $parseUp '{"components":[{"id":"kernel","notify":false,"state":"idle","last":{"ok":false,"needs_restore":true}}]}'
+            Assert-True ($ku.Restore -and $ku.Text -match '恢复') 'needs restore is shown'
+            Assert-Equal $kuType.GetMethod('Ask').Invoke($null, @('kernel', '1.19.36')) '{"component":"kernel","version":"1.19.36"}' 'request body'
+
             # M4: Low work-area height (720px @ 175% DPI) clamps expanded More drawer with zero overflow even with UpdateNotify+UpdateExpanded both set (enforces mutual exclusion)
             $popupType = $asm.GetType('MihomoTray.PopupMenu', $true)
             $modelType = $asm.GetType('MihomoTray.CockpitModel', $true)
@@ -2165,12 +2182,12 @@ public sealed class KitTrayTestOneShotHttp
                 $modelType.GetField('Live').SetValue($cm, $true)
                 $modelType.GetField('ProxyOn').SetValue($cm, $true)
                 $modelType.GetField('UpdateNotify').SetValue($cm, $true)
-                $modelType.GetField('UpdateLatest').SetValue($cm, '1.9.0')
+                $modelType.GetField('UpdateText').SetValue($cm, '有新版：套件 1.9.0、内核 1.19.99')
                 $modelType.GetField('UpdateExpanded').SetValue($cm, $true)
                 $modelType.GetField('MoreExpanded').SetValue($cm, $true)
                 $modelType.GetField('DnsState').SetValue($cm, 'on')
                 $noop = [Action]{ }
-                foreach ($cb in 'OnToggleDns', 'OnRestart', 'OnOpenImport', 'OnOpenCustomNodes', 'OnUpdatePanel', 'OnOpenReport', 'OnExitApp', 'OnToggleUpdate', 'OnUpdateApply', 'OnOpenHome', 'OnUpdateSnooze', 'OnUpdateSkip') {
+                foreach ($cb in 'OnToggleDns', 'OnRestart', 'OnOpenImport', 'OnOpenCustomNodes', 'OnOpenUpdates', 'OnOpenReport', 'OnExitApp', 'OnToggleUpdate', 'OnUpdateApply', 'OnOpenHome', 'OnUpdateSnooze', 'OnUpdateSkip') {
                     $popupType.GetField($cb).SetValue($pm, $noop)
                 }
                 $maxAllowed = 720 - [int][Math]::Round(16.0 * 168 / 96.0)

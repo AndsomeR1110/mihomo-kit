@@ -5,6 +5,7 @@
 #   dist/SHA256SUMS.txt
 #   dist/update.json  签过名的更新说明，装好的套件靠它发现并核对新版（设了 KIT_SIGNING_KEY 才生成，见 docs/RELEASE.md）
 # 两个 zip 里都带着编译好的本机助手（bin/kit*，源码在 kit/，需要 Go）。
+# 选项：--lite 只打精简包；--ci 自动检查用，允许拿临时私钥签名（正式发版绝不能带）
 # 下载地址与 scripts/prepare.ps1 保持一致（改版本时两边一起改）。
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -17,6 +18,11 @@ KERNEL_VER=$(grep -oE "mihomo/releases/download/v[0-9.]+" scripts/prepare.ps1 | 
 WINSW_URL=$(grep -oE "https://github.com/winsw/[^']+" scripts/prepare.ps1 | head -1)
 UI_URL='https://github.com/Zephyruso/zashboard/releases/latest/download/dist.zip'
 RULE_BASE='https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo'
+
+LITE=''; CI_KEY=''
+for a in "$@"; do
+    case "$a" in --lite) LITE=1 ;; --ci) CI_KEY=1 ;; *) echo "不认识的选项：$a"; exit 1 ;; esac
+done
 
 DIST=$ROOT/dist; WORK=$(mktemp -d)
 rm -rf "$DIST"; mkdir -p "$DIST"
@@ -35,9 +41,12 @@ KEY=''
 if [ -n "${KIT_SIGNING_KEY:-}" ]; then
     KEY="$(cd kit && go run . __sign pub)"
     # 发过第一版后把公钥存进 kit/release-key.pub：私钥要是换错了，这里就拦下来，不然老用户会永远收不到更新
-    if [ -f kit/release-key.pub ] && [ "$(tr -d ' \r\n' < kit/release-key.pub)" != "$KEY" ]; then
+    if [ -z "$CI_KEY" ] && [ -f kit/release-key.pub ] && [ "$(tr -d ' \r\n' < kit/release-key.pub)" != "$KEY" ]; then
         echo "::error::KIT_SIGNING_KEY 和已经发布过的公钥（kit/release-key.pub）对不上，用它发版会让所有老用户收不到更新"; exit 1
     fi
+elif [ -f kit/release-key.pub ]; then
+    # 没有私钥（拉取请求里的试装包）：认正式的公钥，装了试装包的人以后照样收得到正式更新，只是不生成 update.json
+    KEY="$(tr -d ' \r\n' < kit/release-key.pub)"
 fi
 build_kit() {
     ( cd "$ROOT/kit" && CGO_ENABLED=0 GOOS="$1" GOARCH="$2" go build -trimpath \
@@ -51,11 +60,11 @@ build_kit darwin amd64 kit-darwin-amd64
 
 ( cd "$WORK" && zip -qr9 "$DIST/mihomo-kit-$VER-lite.zip" mihomo-kit )
 
-if [ -n "$KEY" ]; then
+if [ -n "${KIT_SIGNING_KEY:-}" ]; then
     awk -v v="$VER" '$0 ~ "^## "v"( |$)" {f=1; next} /^## / {f=0} f' CHANGELOG.md > "$WORK/notes.md"
-    ( cd kit && go run . __sign "$DIST/mihomo-kit-$VER-lite.zip" "$VER" "$(date -u +%F)" "$WORK/notes.md" "$DIST/update.json" )
+    ( cd kit && go run . __sign "$DIST/mihomo-kit-$VER-lite.zip" "$VER" "$(date -u +%F)" "$WORK/notes.md" "$DIST/update.json" "$KERNEL_VER" "$MANIFEST" )
 fi
-[ "${1:-}" = --lite ] && { rm -rf "$WORK"; ls -l "$DIST"; exit 0; }   # 自动检查用：只打精简包
+[ -n "$LITE" ] && { rm -rf "$WORK"; ls -l "$DIST"; exit 0; }   # 自动检查用：只打精简包
 
 # 2) 离线包：补齐二进制与规则集
 dl "https://github.com/MetaCubeX/mihomo/releases/download/v$KERNEL_VER/mihomo-windows-amd64-v$KERNEL_VER.zip" "$WORK/kernel.zip"
@@ -72,6 +81,9 @@ unzip -qo "$WORK/ui.zip" -d "$WORK/ui"
 UI_SRC=$WORK/ui; [ -d "$WORK/ui/dist" ] && UI_SRC=$WORK/ui/dist
 mkdir -p "$STAGE/config/ui"; cp -r "$UI_SRC"/. "$STAGE/config/ui/"
 test -f "$STAGE/config/ui/index.html"
+# 发布包里没有版本文件：从跳转地址里取，更新中心靠它知道现在是哪一版
+UI_VER="$(curl -fsSI --retry 3 "${UI_URL%%/latest/*}/latest" | sed -n 's#^[Ll]ocation:.*/tag/\(v[0-9.]*\).*#\1#p' | tr -d '\r')" || UI_VER=''
+[ -z "$UI_VER" ] || echo "$UI_VER" > "$STAGE/config/ui/.kit-version"
 
 RS=$STAGE/config/ruleset; mkdir -p "$RS"
 dl "$RULE_BASE/geosite/private.mrs"            "$RS/private-domain.mrs"
