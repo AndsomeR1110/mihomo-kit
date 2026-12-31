@@ -517,6 +517,7 @@ begin
     DelTree(ExpandConstant('{app}\*.md'), False, True, False);
     DelTree(ExpandConstant('{app}\doctor-report-*.txt'), False, True, False);
     DeleteFile(ExpandConstant('{app}\VERSION'));
+    DeleteFile(ExpandConstant('{app}\.welcome'));
     RemoveDir(ExpandConstant('{app}\config'));
     RemoveDir(ExpandConstant('{app}'));
   end;

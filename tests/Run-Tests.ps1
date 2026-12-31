@@ -2233,6 +2233,40 @@ Invoke-Test 'Get-ReleaseSha256 picks the exact file line; update.ps1 and kit.cmd
     Assert-True ($u -notmatch 'archive/refs/heads/main') 'update.ps1 must not install unsigned main.zip any more'
 }
 
+Invoke-Test 'setup: inspect.ps1 reports the machine; setup.ps1 keeps TUN off without nodes; installer keeps user files' {
+    $out = Join-Path $env:TEMP ('kit-inspect-' + [guid]::NewGuid().ToString('N') + '.txt')
+    try {
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $RepoRoot 'setup\inspect.ps1') -Out $out -Root $RepoRoot | Out-Null
+        $lines = @([IO.File]::ReadAllLines($out, [Text.Encoding]::UTF8))
+        foreach ($key in 'kit', 'foreign', 'version', 'verge', 'ports') { Assert-True (@($lines | Where-Object { $_ -like "$key=*" }).Count -eq 1) "inspect.ps1 writes $key=" }
+        Assert-True ($lines -contains "kit=$RepoRoot") 'an existing kit folder is recognised'
+        Assert-True ($lines -contains 'verge=0') 'no Clash Verge here'
+    } finally { Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue }
+
+    # 只取 setup.ps1 里的函数来测，不真的跑安装
+    $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'scripts\setup.ps1'), [ref]$null, [ref]$null)
+    $fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Set-TunOff' }, $true)
+    Assert-True ($null -ne $fn) 'Set-TunOff exists'
+    $tpl = [IO.File]::ReadAllText((Join-Path $RepoRoot 'config\config.template.yaml'), [Text.Encoding]::UTF8)
+    $got = & {
+        $script:written = $null
+        function Get-ConfigText { return $tpl }
+        function Write-ConfigTextSafely([string]$t) { $script:written = $t }
+        . ([scriptblock]::Create($fn.Extent.Text))
+        Set-TunOff
+        $script:written
+    }
+    Assert-True ($tpl -match '(?m)^tun:\r?\n  enable: true') 'factory config takes over by default'
+    Assert-True ($got -match '(?m)^tun:\r?\n  enable: false') 'TUN is off until there are nodes'
+    Assert-Equal ($got.Length - $tpl.Length) 1 'only that one word changes'
+
+    $iss = [IO.File]::ReadAllText((Join-Path $RepoRoot 'setup\mihomo-kit.iss'), [Text.Encoding]::UTF8)
+    foreach ($f in 'bin\mihomo.exe', 'bin\mihomo-service.exe', 'config\ruleset\*', 'config\dns\*') {
+        Assert-True ($iss -match ('(?m)^Source: "\{#Source\}\\' + [regex]::Escape($f) + '".*onlyifdoesntexist')) "installer never replaces an existing $f"
+    }
+    Assert-True ($iss -notmatch 'config\\config\.yaml"') 'installer does not ship a config.yaml'
+}
+
 Write-Host ''
 Write-Host ("== Summary: {0} passed, {1} failed" -f $script:Passed, $script:Failed) -ForegroundColor $(if ($script:Failed -eq 0) { 'Green' } else { 'Red' })
 if ($script:Failed -gt 0) {
