@@ -5676,6 +5676,16 @@ namespace MihomoTray
 
                 // 06: 其余无绿配色对比条（赤陶松烟 / 紫藤樱雾 / 晚照藕荷 / 银杏桂月 / 晨沙暖岩 / 螺钿微霞 / 炭黑线路）
                 RenderPalettesStrip(menu, Path.Combine(outDir, "06-palettes-strip.png"));
+
+                // 07 / 08: 有新版（两样一起）与正在换内核
+                CockpitModel up = MakeMainModel(true, true, false, false);
+                up.UpdateNotify = up.UpdateExpanded = up.UpdateMany = up.UpdateCanSkip = true;
+                up.UpdateText = "有新版：套件 1.3.0、内核 1.19.36";
+                Save(menu.RenderPreviewBitmap(up, TrayTheme.Create("mist-atlas", true), 168, true), Path.Combine(outDir, "07-updates-dark.png"));
+                CockpitModel now = MakeMainModel(true, true, false, false);
+                now.UpdateNotify = now.UpdateBusy = true;
+                now.UpdateText = "正在确认新内核…";
+                Save(menu.RenderPreviewBitmap(now, TrayTheme.Create("mist-atlas", false), 168, true), Path.Combine(outDir, "08-switching-light.png"));
             }
         }
 
