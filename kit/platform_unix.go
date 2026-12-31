@@ -261,3 +261,5 @@ func flushDNS() {
 func startKernel(Paths) error { return errors.New("需要管理员") }
 
 func system32(name string) string { return name } // 只有 Windows 用得到
+
+func alert(string) {}

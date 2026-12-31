@@ -2,12 +2,13 @@ import { h, api, act, toast, toggle, live, refresh, hashQuery, currentRoute, isR
 import { lookPicker } from './theme.js';
 import { seg } from './charts.js';
 import { drawUpdates } from './update.js';
+import { drawRescue } from './rescue.js';
 import { advanced } from './switch.js';
 import { openPanel } from './proxies.js';
 import { renderAgent } from './agent.js';
 import { writes, exclusive, onExternalWrite } from './ops.js';
 
-const TABS = [['general', '常规与外观'], ['updates', '更新中心'], ['kernel', '内核与规则集'], ['agent', 'Agent 与 MCP']];
+const TABS = [['general', '常规与外观'], ['updates', '更新中心'], ['rescue', '急救与体检'], ['kernel', '内核与规则集'], ['agent', 'Agent 与 MCP']];
 const setting = (title, text, control) => h('.setting', null, h('div', null, h('h3', null, title), text && h('p.quiet.small', null, text)), control);
 
 async function drawKernel(body, alive, scope) {
@@ -202,6 +203,8 @@ export async function settings(page, opts = {}) {
         await renderAgent(body, alive);
       } else if (tab === 'updates') {
         await drawUpdates(body, alive, (ms, fn) => live(ms, fn, { rt, sub: st }));
+      } else if (tab === 'rescue') {
+        await drawRescue(body, alive);
       } else if (tab === 'kernel') {
         await drawKernel(body, alive, { rt, sub: st });
       } else {
@@ -227,12 +230,13 @@ export async function settings(page, opts = {}) {
       tabBar.append(h('span.quiet.small', null, {
         agent: '通过自然语言、CLI 或 MCP 协议让 AI Agent 安全接管配置',
         updates: '套件、内核、面板和规则集都在这里更新和退回，不用再跑命令',
+        rescue: '上不了网、打不开网页时先来这里',
       }[tab] || '代理接管方式、助手运维与外观配色'));
     }
   };
 
   const showTab = (query, alias) => {
-    const requested = alias === 'agent' || alias === 'updates' ? alias : query.get('tab');
+    const requested = ['agent', 'updates', 'rescue'].includes(alias) ? alias : query.get('tab');
     const next = TABS.some(([key]) => key === requested) ? requested : 'general';
     if (next !== tab) return switchTab(next);
   };

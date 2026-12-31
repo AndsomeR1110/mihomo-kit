@@ -201,3 +201,15 @@ func startKernel(Paths) error {
 	hideWindow(cmd)
 	return cmd.Run()
 }
+
+// alert：后台版的程序（mihomo-kit.exe）没有命令行窗口。用户双击快捷方式却打不开时，弹个窗说清楚；
+// 登录自启和换装的内部命令不弹，它们写日志
+func alert(msg string) {
+	if hwnd, _, _ := syscall.NewLazyDLL(system32("kernel32.dll")).NewProc("GetConsoleWindow").Call(); hwnd != 0 || len(os.Args) < 2 || os.Args[1] != "open" {
+		return
+	}
+	text, _ := syscall.UTF16PtrFromString(hideLinks(msg) + "\n\n可以试试开始菜单里的「一键诊断修复」，或重新运行一次安装程序。")
+	title, _ := syscall.UTF16PtrFromString("渡光面板没有打开")
+	const iconWarning, setForeground = 0x30, 0x10000
+	_, _, _ = syscall.NewLazyDLL(system32("user32.dll")).NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(title)), iconWarning|setForeground)
+}

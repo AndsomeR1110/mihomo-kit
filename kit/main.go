@@ -48,6 +48,14 @@ func main() {
 		}
 		return
 	}
+	if len(args) == 2 && args[0] == "__service" { // 启停内核的系统服务，见 rescue.go
+		logToFile(p)
+		if err := runService(systemKernel(p), args[1]); err != nil {
+			log.Print(err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(args) > 0 && (args[0] == "serve" || args[0] == "__apply") {
 		logToFile(p)
 		if args[0] == "serve" {
@@ -73,6 +81,7 @@ func main() {
 }
 
 func die(err error) {
+	alert(err.Error()) // 从快捷方式打开时没有命令行窗口，出错得让人看得见
 	fmt.Fprintln(os.Stderr, "[失败] "+err.Error())
 	os.Exit(1)
 }

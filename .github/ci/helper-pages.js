@@ -6,7 +6,7 @@ const out = path.resolve(process.argv[2] || 'shots'), chrome = process.argv[3] |
 const kit = path.join(__dirname, '../../kit'), web = path.join(kit, 'web');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
-const PAGES = fs.readFileSync(path.join(web, 'main.js'), 'utf8').match(/const PAGES = \[([\s\S]*?)\];/)[1].match(/\['([a-z]*)', '/g).map((s) => s.slice(2, -4)).concat('updates');
+const PAGES = fs.readFileSync(path.join(web, 'main.js'), 'utf8').match(/const PAGES = \[([\s\S]*?)\];/)[1].match(/\['([a-z]*)', '/g).map((s) => s.slice(2, -4)).concat('updates', 'rescue', 'welcome');
 
 // 在页面里量：溢出的、被切掉的
 const MEASURE = `(() => {
@@ -57,7 +57,7 @@ const MEASURE = `(() => {
     for (const [size, w, h] of [['pc', 1100, 800], ['phone', 390, 844]]) for (const p of PAGES) {
       errors = [];
       await cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1.5, mobile: size === 'phone' });
-      await cdp('Page.navigate', { url: base + '?' + scheme + size + p + '#/' + p });
+      await cdp('Page.navigate', { url: base + '?' + scheme + size + p + '#/' + (p === 'welcome' ? '' : p) }); // welcome：没有节点时的首页，演示数据看地址里有没有这个词
       await sleep(1300);
       // 折叠起来的也打开量一遍
       await js("document.querySelectorAll('details').forEach((d) => { d.open = true; })"); await sleep(150);

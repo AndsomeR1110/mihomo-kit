@@ -364,6 +364,19 @@ rules:
     Object.assign(c, { state: 'downloading', progress: 0 });
     const t = setInterval(() => { c.progress += 12; if (c.progress >= 100) { clearInterval(t); next(); } }, 250);
   };
+  // 地址里带 welcome：演示刚装好、还没有节点的样子
+  const fresh = { show: /welcome/.test(location.search), sources: 0, nodes: 0, on: false, os: 'windows' };
+  const checkup = () => ({ state: 'bad', summary: '2 处要看看：系统代理、外国网站', suggest: 'repair', at: new Date(), items: [
+    { id: 'kernel', title: '代理内核', state: 'ok', detail: '正在运行，版本 1.19.32' }, { id: 'config', title: '配置文件', state: 'ok', detail: '内核检查通过' },
+    { id: 'nodes', title: '节点', state: 'ok', detail: '14 个节点' }, { id: 'system', title: '系统代理', state: 'warn', detail: '指向另一个代理软件（127.0.0.1:7890）。那个软件要是没开着，浏览器会打不开网页' },
+    { id: 'rivals', title: '别的代理软件', state: 'ok', detail: '没有发现冲突' }, { id: 'direct', title: '国内网站', state: 'ok', detail: '打得开' },
+    { id: 'proxy', title: '外国网站', state: 'bad', fix: 'repair', detail: '经代理打不开外国网站。换个节点或国家再试' }] });
+  R['GET /api/welcome'] = () => fresh;
+  R['POST /api/welcome/done'] = () => { fresh.show = false; return { ok: true }; };
+  R['GET /api/egress'] = () => ({ ok: true, region: 'JP', label: '日本', ms: 312 });
+  R['GET /api/checkup'] = checkup;
+  R['POST /api/rescue'] = (q, b) => ({ did: b.action === 'direct' ? ['代理已关，现在直连', 'DNS 缓存已清空'] : ['代理服务已重启'], checkup: { ...checkup(), state: 'ok', summary: '都正常', suggest: '', items: checkup().items.map((i) => ({ ...i, state: 'ok', detail: '正常' })) } });
+  R['GET /api/report'] = () => ({ name: 'mihomo-kit-report.txt', text: 'mihomo-kit 体检报告（节点、网站、地址和密钥都已隐藏，可以发给别人看）\n系统：windows amd64\n套件：1.2.0\n\n== 体检：2 处要看看\n[正常] 代理内核：正在运行，版本 1.19.32\n[有问题] 外国网站：打不开' });
   R['GET /api/updates'] = R['POST /api/updates/check'] = () => parts();
   R['POST /api/updates/apply'] = (q, b) => { if (b.component === 'kit') R['POST /api/update/apply'](); else { const c = part(b.component); walk(c, b.version || c.latest, 'update'); } return parts(); };
   R['POST /api/updates/rollback'] = (q, b) => { const c = part(b.component); if (c) walk(c, c.previous, 'rollback'); return parts(); };

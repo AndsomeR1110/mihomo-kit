@@ -1563,6 +1563,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var panelItem = NSMenuItem(), reportItem = NSMenuItem(), quitItem = NSMenuItem()
     var subItem = NSMenuItem()
     var nodesLabel = NSMenuItem(), testAllItem = NSMenuItem(), nodesSep = NSMenuItem.separator()
+    var rescueItem = NSMenuItem()
     var importItem = NSMenuItem(), customItem = NSMenuItem(), updatePanelItem = NSMenuItem()
     var homeItem = NSMenuItem(), newVersionItem = NSMenuItem()
     var kitUpdate: KitUpdate?       // 助手查到的新版；助手没在运行为 nil
@@ -1629,13 +1630,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         restartItem = item("重启代理", nil, #selector(doRestart), "arrow.clockwise")
         updatePanelItem = helper ? item("更新中心", "套件、内核等", #selector(openUpdates), "arrow.up.circle")
                                  : item("更新面板", "zashboard 最新版", #selector(openUpdatePanel), "arrow.up.circle")
+        rescueItem = item("急救与体检", "一键修复", #selector(openRescue), "cross.case")
+        rescueItem.isHidden = !helper
         reportItem = item("详细状态报告", nil, #selector(openReport), "doc.text")
         quitItem = item("退出菜单栏图标", "内核不受影响", #selector(quit), "power")
         moreItem = NSMenuItem(title: "更多", action: nil, keyEquivalent: "")
         moreItem.image = Icons.symbol("ellipsis.circle")
         let more = NSMenu()
         more.autoenablesItems = false
-        for it in (helper ? [panelItem] : []) + [restartItem, updatePanelItem, reportItem] { more.addItem(it) }
+        for it in (helper ? [panelItem] : []) + [restartItem, updatePanelItem, rescueItem, reportItem] { more.addItem(it) }
         moreItem.submenu = more
         subItem = NSMenuItem(title: "订阅", action: nil, keyEquivalent: "")
         subItem.image = Icons.symbol("cloud")
@@ -1925,6 +1928,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // 首页由助手提供；kit open 会先把助手叫起来，再用一次性的链接打开浏览器
     @objc func openHome() { openHelperPage(["open"]) }
+    @objc func openRescue() { openHelperPage(["open", "rescue"]) }
     @objc func openUpdates() { openHelperPage(["open", "updates"]) }
     func openHelperPage(_ args: [String]) {
         DispatchQueue.global(qos: .userInitiated).async {

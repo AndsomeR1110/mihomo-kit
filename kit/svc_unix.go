@@ -126,9 +126,9 @@ func canServiceQuietly() bool {
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-// launchSwap 启动换内核的进程。装了守护进程、又没有免密授权时，由系统弹一次密码框
-func launchSwap(p Paths, sum string) (func() error, error) {
-	args := []string{"--root", p.Root, "__kernel", sum}
+// runPrivileged 以管理员身份跑本程序自己的一条内部命令。装了守护进程、又没有免密授权时，由系统弹一次密码框
+func runPrivileged(p Paths, why string, args ...string) (func() error, error) {
+	args = append([]string{"--root", p.Root}, args...)
 	exe := p.DaemonExe()
 	if _, err := os.Stat(exe); err != nil {
 		if exe, err = os.Executable(); err != nil {
@@ -142,7 +142,7 @@ func launchSwap(p Paths, sum string) (func() error, error) {
 			line += " " + shellQuote(a)
 		}
 		quoted := `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(line+" >/dev/null 2>&1") + `"`
-		cmd = exec.Command("/usr/bin/osascript", "-e", "do shell script "+quoted+` with prompt "mihomo-kit 要更换 mihomo 内核" with administrator privileges`)
+		cmd = exec.Command("/usr/bin/osascript", "-e", "do shell script "+quoted+` with prompt "mihomo-kit 要`+why+`" with administrator privileges`)
 	}
 	cmd.Dir = p.Root
 	var out strings.Builder
@@ -173,4 +173,12 @@ func giveBack(p Paths, names ...string) {
 			_ = os.Lchown(filepath.Clean(n), int(st.Uid), int(st.Gid))
 		}
 	}
+}
+
+func processNames() []string {
+	out, err := exec.Command("/bin/ps", "-axo", "comm=").Output()
+	if err != nil {
+		return nil
+	}
+	return strings.Split(string(out), "\n")
 }

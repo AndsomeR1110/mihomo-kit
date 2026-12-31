@@ -47,6 +47,7 @@ kit help                       全部命令
 
 ## 常见的事怎么做
 
+- **「上不了网」**：先 `kit_checkup` 看哪里不对 → 告诉用户 → 用户同意后 `kit_rescue`（急着上网用 `direct`，要修好代理用 `repair`）→ 还不行就用 `kit_report` 导出脱敏报告。
 - **「某网站打不开」**：`kit_explain` 查它走哪 → `kit_test` 测那个出口通不通 → 不通就换节点或换国家 → 通但还打不开，看 `kit_connections`、`kit_log`（`grep` 写域名）→ 该直连的（学校、公司内网）用 `kit_route_site` 设成 `direct`。
 - **「ChatGPT / Claude 说地区不支持」**：`kit_explain` 看出口在哪个国家 → `kit_route_service` 换到支持的国家。香港、澳门不在 OpenAI 和 Anthropic 的支持名单里。
 - **「流量怎么用这么快」**：`kit_quota` 看剩余 → `kit_usage`（`range=7d`）看花在哪 → `kit_timeline` 看是哪天哪个小时、哪个程序。
@@ -94,6 +95,9 @@ kit help                       全部命令
 | `kit_import` | `POST /api/import` | 导入订阅或节点 | `text` `replace`? |
 | `kit_changes` | `GET /api/changes` | 看配置改过什么 |  |
 | `kit_undo` | `POST /api/undo` | 撤销最近一次改配置 |  |
+| `kit_checkup` | `GET /api/checkup` | 体检 |  |
+| `kit_rescue` | `POST /api/rescue` | 一键急救 | `action` |
+| `kit_report` | `GET /api/report` | 脱敏排查报告 |  |
 | `kit_updates` | `GET /api/updates` | 更新中心：四样东西的版本 |  |
 | `kit_updates_check` | `POST /api/updates/check` | 马上查一次新版 |  |
 | `kit_updates_apply` | `POST /api/updates/apply` | 更新其中一样 | `component` `version`? |
@@ -103,6 +107,9 @@ kit help                       全部命令
 | — | `POST /api/quota/refresh` | 马上问一次剩余流量 |  |
 | — | `DELETE /api/usage` | 清除用量记录 | `before`? |
 | — | `GET /api/live` | 此刻的网速和在用流量的服务 |  |
+| — | `GET /api/egress` | 经代理看出口在哪个国家、多少毫秒 |  |
+| — | `GET /api/welcome` | 新手引导该不该出现 |  |
+| — | `POST /api/welcome/done` | 新手引导看完了 |  |
 | — | `POST /api/updates/skip` | 跳过某一样的这一版 | `component` `version`? |
 | — | `POST /api/updates/snooze` | 过几天再提醒某一样 | `component` `days`? |
 | — | `POST /api/update/check` | 马上查一次套件的新版 |  |
@@ -122,7 +129,7 @@ kit help                       全部命令
 
 ## 改代码
 
-- 目录：`kit/`（助手，Go，只用标准库）、`scripts/`（Windows，PowerShell 5.1）、`macos/`（bash 3.2 + Swift）、`tray/`（Windows 托盘，C# 5）、`config/`（出厂配置）、`assets/`（配色和图标）。
+- 目录：`kit/`（助手，Go，只用标准库）、`scripts/`（Windows，PowerShell 5.1）、`macos/`（bash 3.2 + Swift）、`tray/`（Windows 托盘，C# 5）、`setup/`（Windows 图形安装包，Inno Setup；放好文件以后的活在 `scripts/setup.ps1`）、`config/`（出厂配置）、`assets/`（配色和图标）。
 - 颜色只改 `assets/palette.json`，再跑 `python3 assets/palette.py`。
 - 检查：`cd kit && go vet . && go test ./...`；接真内核测：`MIHOMO_BIN=<内核> go test -run RealKernel .`，再加 `MIHOMO_BIN_NEW=<新内核>` 会真的换一次内核；页面：`node .github/ci/helper-pages.js shots`。
 - 加接口要同时在 `kit/apidoc.go` 写说明，再跑 `KIT_WRITE_DOCS=1 go test -run DocsCoverRoutes .` 更新上面的表。

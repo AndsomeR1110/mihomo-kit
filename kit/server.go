@@ -43,6 +43,7 @@ type App struct {
 	kernelUp  *KernelUpdater
 	panelUp   *PanelUpdater
 	rulesUp   *RulesUpdater
+	rescue    *rescuer
 	gate      *updateGate
 	usage     *UsageStore
 	collector *Collector
@@ -82,6 +83,7 @@ func newApp(p Paths) (*App, error) {
 	a.collector = newCollector(a)
 	a.quota = newQuota(a)
 	a.switcher = newSwitcher(a)
+	a.rescue = newRescuer(a)
 	return a, nil
 }
 
@@ -116,6 +118,13 @@ func (a *App) routes() map[string]handler {
 		"POST /api/updates/rollback": a.apiUpdatesRollback,
 		"POST /api/updates/skip":     a.apiUpdatesSkip,
 		"POST /api/updates/snooze":   a.apiUpdatesSnooze,
+
+		"GET /api/welcome":       a.apiWelcome,
+		"POST /api/welcome/done": a.apiWelcomeDone,
+		"GET /api/egress":        a.apiEgress,
+		"GET /api/checkup":       a.apiCheckup,
+		"POST /api/rescue":       a.apiRescue,
+		"GET /api/report":        a.apiReport,
 
 		"GET /api/live":           a.apiLive,
 		"GET /api/quota":          a.apiQuota,

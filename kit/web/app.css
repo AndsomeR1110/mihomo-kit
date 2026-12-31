@@ -173,6 +173,26 @@ a.small:hover { background: var(--primary-subtle); }
 .update-strip[open] > summary .ico.chevron { transform: rotate(180deg); }
 .update-strip-body { display: grid; gap: 12px; padding: 14px 16px 16px; border-top: 1px solid var(--line); }
 
+/* ---------- 新手引导、急救与体检 ---------- */
+.welcome { display: grid; gap: 18px; max-width: 760px; margin: 0 auto; }
+.wel-head h1 { font-size: 26px; }
+.wel-head p { margin-top: 4px; }
+.wel-grid { display: grid; gap: 14px; }
+.wel-step > header { justify-content: flex-start; gap: 12px; margin-bottom: 0; }
+.wel-step:not(.now) { opacity: .72; }
+.wel-num { flex: none; display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: var(--r-full); font-weight: 600; background: var(--surface-muted); color: var(--dim); }
+.wel-step.now .wel-num, .wel-step.done .wel-num { background: var(--primary); color: var(--on-primary); }
+.wel-ok { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-size: 17px; }
+.wel-tips { display: grid; gap: 8px; margin: 0; padding-left: 18px; }
+.wel-skip { justify-self: center; }
+.res-head > header { margin-bottom: 0; }
+.res-item { display: grid; grid-template-columns: 58px minmax(0, 1fr) auto; gap: 4px 12px; align-items: baseline; padding: 11px 0; border-top: 1px solid var(--line); }
+.res-list > header + .res-item { border-top: 0; padding-top: 0; }
+.res-item p { margin-top: 2px; overflow-wrap: anywhere; }
+.res-mark { font-size: 13px; font-weight: 600; }
+.res-mark.good { color: var(--good); }
+.res-report { max-height: 340px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+
 /* ---------- 更新中心 ---------- */
 .up-head > header { margin-bottom: 0; }
 .up-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); gap: 18px; align-items: start; }
