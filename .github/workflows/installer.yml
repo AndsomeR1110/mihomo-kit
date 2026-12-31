@@ -1,0 +1,66 @@
+# Windows 图形安装包：在自动检查里编译出来，真的装、升级、卸载一遍，再存成附件给人下载试装。不发布。
+name: Installer
+
+on:
+  pull_request:
+    paths: ['setup/**', 'scripts/**', 'tray/**', 'kit/**', 'config/**', 'bin/**', 'VERSION', 'panel-icon*', '.github/release/**', '.github/ci/setup-smoke.ps1', '.github/workflows/installer.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: kit/go.mod
+          cache: false
+      - name: 打离线包和精简包（没有签名私钥，认正式的公钥，以后收得到正式更新）
+        run: bash .github/release/build.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: zips, path: dist/*.zip, retention-days: 3, compression-level: 0 }
+
+  build:
+    needs: package
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: zips, path: dist }
+      - name: 编译托盘和安装包
+        shell: powershell
+        run: .github\release\build-setup.ps1
+      - uses: actions/upload-artifact@v4
+        with: { name: mihomo-kit-setup, path: dist/mihomo-kit-setup.exe, retention-days: 30, compression-level: 0, if-no-files-found: error }
+      - uses: actions/upload-artifact@v4
+        with: { name: mihomo-kit-setup-lite, path: dist/mihomo-kit-setup-lite.exe, retention-days: 30, compression-level: 0, if-no-files-found: error }
+
+  smoke:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: mihomo-kit-setup, args: '-Shots shots' }
+          - { name: mihomo-kit-setup-lite, args: '-Quick' }
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: '${{ matrix.name }}', path: pkg }
+      - name: 静默安装、升级、卸载
+        shell: powershell
+        run: .github\ci\setup-smoke.ps1 -Setup pkg\${{ matrix.name }}.exe ${{ matrix.args }}
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.name == 'mihomo-kit-setup'
+        with: { name: setup-shots, path: shots, retention-days: 14 }

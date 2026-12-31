@@ -1,6 +1,7 @@
 ﻿# 阶段 2：切换。注册并启动 mihomo 服务（TUN 接管全部流量）。
 # 前提：已运行 prepare、填好 private 文件、test-config 通过、Clash Verge 已完全退出。
-param([switch]$Force, [switch]$NoPause)
+# -KeepSystemProxy 不动系统代理；-SkipProbe 不测出口（图形安装包用：没有节点时没什么可测的）
+param([switch]$Force, [switch]$KeepSystemProxy, [switch]$SkipProbe, [switch]$NoPause)
 . "$PSScriptRoot\common.ps1"
 Invoke-SelfElevate -ScriptPath $PSCommandPath -BoundParams $PSBoundParameters
 Start-RunLog 'install-service'
@@ -26,7 +27,8 @@ try {
     Write-Ok '配置检查通过'
 
     Write-Title '2/5 关闭系统代理'
-    if (Disable-SystemProxy) { Write-Ok '已关闭 Windows 系统代理（改由 TUN 接管）' }
+    if ($KeepSystemProxy) { Write-Ok '还没有节点，先不动系统代理' }
+    elseif (Disable-SystemProxy) { Write-Ok '已关闭 Windows 系统代理（改由 TUN 接管）' }
     else { Write-Ok '系统代理本来就是关闭的' }
 
     Write-Title '3/5 注册服务'
@@ -91,15 +93,17 @@ try {
     Save-Snapshot $AppliedDir
     Write-Ok '当前配置已保存为“最近一次成功应用”'
 
-    Write-Title '5/5 出口实测（经 TUN）'
-    Start-Sleep -Seconds 3
-    $d = Invoke-Probe $ProbeDirect
-    Write-Info ("国内直连：{0}" -f ($d.Body -replace '\s+', ' '))
-    $h = Get-Trace $ProbeDefault
-    Write-Info ("默认出口：ip={0} loc={1}" -f $h.Ip, $h.Loc)
-    $u = Get-Trace $ProbeAI
-    if ($u.Loc -eq 'US') { Write-Ok ("AI 出口：ip={0} loc=US" -f $u.Ip) }
-    else { Write-Warn2 ("AI 出口：ip={0} loc={1}（应为 US，请在面板检查美国组）" -f $u.Ip, $u.Loc) }
+    if (-not $SkipProbe) {
+        Write-Title '5/5 出口实测（经 TUN）'
+        Start-Sleep -Seconds 3
+        $d = Invoke-Probe $ProbeDirect
+        Write-Info ("国内直连：{0}" -f ($d.Body -replace '\s+', ' '))
+        $h = Get-Trace $ProbeDefault
+        Write-Info ("默认出口：ip={0} loc={1}" -f $h.Ip, $h.Loc)
+        $u = Get-Trace $ProbeAI
+        if ($u.Loc -eq 'US') { Write-Ok ("AI 出口：ip={0} loc=US" -f $u.Ip) }
+        else { Write-Warn2 ("AI 出口：ip={0} loc={1}（应为 US，请在面板检查美国组）" -f $u.Ip, $u.Loc) }
+    }
 
     Write-Host ''
     Write-Ok "完成。面板：$(Get-ApiBase)/ui （后端地址 $(Get-ApiBase)，密钥见 config.yaml 的 secret）"
