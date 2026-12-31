@@ -5,7 +5,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    paths: ['kit/**', 'scripts/install-helper.ps1', 'scripts/update.ps1', 'kit.cmd', 'macos/scripts/*helper*', 'macos/scripts/kit.sh', 'macos/scripts/update.sh', '.github/release/**', '.github/workflows/helper.yml', '.github/ci/helper-*', 'CHANGELOG.md', 'VERSION']
+    paths: ['kit/**', 'scripts/*.ps1', 'scripts/trusted-assets.sha256', 'config/**', 'kit.cmd', 'macos/scripts/**', '.github/release/**', '.github/workflows/helper.yml', '.github/ci/helper-*', '.github/ci/kernel-*', 'CHANGELOG.md', 'VERSION']
   workflow_dispatch:
 
 permissions:
@@ -56,6 +56,8 @@ jobs:
             gunzip -c "$RUNNER_TEMP/$f" > "$RUNNER_TEMP/mihomo" && chmod +x "$RUNNER_TEMP/mihomo"
             echo "MIHOMO_BIN=$RUNNER_TEMP/mihomo" >> "$GITHUB_ENV"
           fi
+      - name: 再准备一个新一点的内核，用来试内核热更新（摘要见 .github/ci/kernel-next.sha256）
+        run: bash ../.github/ci/kernel-next.sh "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: 接上真的内核：对账、换国家、单独指定、撤销（本机假网站、假节点、假订阅，不连外网）
         run: go test -count=1 -run RealKernel -v . 2>&1 | grep -v 'level=info'; exit "${PIPESTATUS[0]}"
       - name: 真的开关一次 TUN（在隔开的网络空间里）
@@ -73,6 +75,31 @@ jobs:
         env:
           KIT_TEST_AUTOSTART: '1'
         run: go test -count=1 -run EndToEnd ./...
+
+  # 真的装上系统服务，再热更新内核：换新、退回、换一个起不来的看它自己换回来
+  kernel-update:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: kit/go.mod
+          cache: false
+      - name: 新内核
+        shell: bash
+        run: bash .github/ci/kernel-next.sh "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Windows 服务
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: .github\ci\kernel-update-smoke.ps1
+      - name: launchd 守护进程
+        if: runner.os == 'macOS'
+        run: bash .github/ci/kernel-update-smoke.sh
 
   # 每个页面用真的 Chrome 打开一遍：不报错、不溢出、字不被切掉；截图在 Artifacts 里
   pages:
@@ -98,7 +125,7 @@ jobs:
         run: |
           KIT_SIGNING_KEY="$(bash .github/release/new-signing-key.sh)"
           export KIT_SIGNING_KEY
-          bash .github/release/build.sh --lite
+          bash .github/release/build.sh --lite --ci
           test -s dist/update.json
           unzip -l dist/*-lite.zip | grep -E 'bin/(kit.exe|mihomo-kit.exe|kit-darwin-arm64|kit-darwin-amd64)$' | wc -l | grep -qx 4
       - uses: actions/upload-artifact@v4

@@ -517,9 +517,50 @@ struct ProxySnapshot {
 // 流量和到期是内核每次拉订阅时从响应头 subscription-userinfo 读的（GET /providers/proxies 里各订阅的 subscriptionInfo）；
 // 订阅名称、成员页、更新间隔由 import.command 存在 config/private/<订阅名>.meta.json（import-lib.js）。
 // ═══════════════════════════ 本机助手（bin/kit）的接口 ═══════════════════════════
+// GET /api/updates：套件、内核、面板、规则集。菜单栏只关心：该提示哪几样、正在更新哪一样、上次成没成
 struct KitUpdate {
-    var current = "", latest = "", state = "", notify = false
-    var busy: Bool { return state == "downloading" || state == "applying" }
+    var items: [(id: String, latest: String)] = []   // 要提示的
+    var working = ""        // 正在更新的那一样
+    var doing = ""          // 它走到哪一步
+    var needsRestore = false
+    var parts: [String: [String: Any]] = [:]
+    var busy: Bool { return !working.isEmpty }
+    var text: String { return items.map { KitUpdate.short($0.id) + " " + $0.latest }.joined(separator: "、") }
+
+    static func short(_ id: String) -> String {
+        switch id { case "kernel": return "内核"; case "panel": return "面板"; case "rules": return "规则集"; default: return "套件" }
+    }
+
+    init(_ j: [String: Any]) {
+        for c in j["components"] as? [[String: Any]] ?? [] {
+            guard let id = c["id"] as? String else { continue }
+            parts[id] = c
+            let state = c["state"] as? String ?? "idle", latest = c["latest"] as? String ?? ""
+            if working.isEmpty && state != "idle" && state != "checking" {
+                working = id
+                switch state {
+                case "downloading": doing = "正在下载" + KitUpdate.short(id) + " \(c["progress"] as? Int ?? 0)%"
+                case "testing": doing = "正在预检新内核…"
+                case "confirming": doing = "等你在系统窗口里输密码"
+                default: doing = (c["phase"] as? String) == "back" ? "正在换回旧内核…" : "正在换上新" + KitUpdate.short(id) + "…"
+                }
+            }
+            if (c["last"] as? [String: Any])?["needs_restore"] as? Bool ?? false { needsRestore = true }
+            if (c["notify"] as? Bool ?? false) && !latest.isEmpty { items.append((id, latest)) }
+        }
+    }
+
+    // 刚更新完的那一样结果怎样，给通知用
+    func result(_ id: String) -> (String, String)? {
+        guard let c = parts[id] else { return nil }
+        let n = KitUpdate.short(id)
+        if let e = c["error"] as? String, !e.isEmpty { return (n + "没有更新", e) }
+        guard let l = c["last"] as? [String: Any] else { return nil }
+        if l["ok"] as? Bool ?? false {
+            return (n + ((l["kind"] as? String) == "rollback" ? "已退回" : "已更新"), "现在是 " + (l["to"] as? String ?? ""))
+        }
+        return (n + ((l["rolled_back"] as? Bool ?? false) ? "没更新成，已自动换回原来的" : "没更新成"), l["error"] as? String ?? "")
+    }
 }
 
 enum KitHelper {
@@ -556,15 +597,7 @@ enum KitHelper {
         return (out, err)
     }
 
-    static func update() -> KitUpdate? {
-        guard let j = call("GET", "/api/update").0 else { return nil }
-        var u = KitUpdate()
-        u.current = j["current"] as? String ?? ""
-        u.latest = j["latest"] as? String ?? ""
-        u.state = j["state"] as? String ?? ""
-        u.notify = (j["notify"] as? Bool ?? false) && !u.latest.isEmpty
-        return u
-    }
+    static func update() -> KitUpdate? { return call("GET", "/api/updates").0.map { KitUpdate($0) } }
 }
 
 struct SubInfo {
@@ -1594,7 +1627,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         importItem = item("导入订阅 / 节点…", nil, #selector(openImport), "square.and.arrow.down")
         customItem = item("自建节点…", nil, #selector(openCustomNodes), "server.rack")
         restartItem = item("重启代理", nil, #selector(doRestart), "arrow.clockwise")
-        updatePanelItem = item("更新面板", "zashboard 最新版", #selector(openUpdatePanel), "arrow.up.circle")
+        updatePanelItem = helper ? item("更新中心", "套件、内核等", #selector(openUpdates), "arrow.up.circle")
+                                 : item("更新面板", "zashboard 最新版", #selector(openUpdatePanel), "arrow.up.circle")
         reportItem = item("详细状态报告", nil, #selector(openReport), "doc.text")
         quitItem = item("退出菜单栏图标", "内核不受影响", #selector(quit), "power")
         moreItem = NSMenuItem(title: "更多", action: nil, keyEquivalent: "")
@@ -1844,22 +1878,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func showUpdate(_ u: KitUpdate?) {
+        let was = kitUpdate
         kitUpdate = u
-        guard let u = u, u.notify else { newVersionItem.isHidden = true; return }
+        guard let u = u else { newVersionItem.isHidden = true; return }
+        if let w = was, w.busy, !u.busy, let (t, d) = u.result(w.working) { Notifier.shared.post(t, d) }
+        if u.items.isEmpty && !u.busy && !u.needsRestore { newVersionItem.isHidden = true; return }
         newVersionItem.isHidden = false
-        setHint(newVersionItem, "有新版 " + u.latest, u.busy ? "正在更新…" : "现在是 " + u.current)
+        setHint(newVersionItem, u.busy ? u.doing : u.needsRestore ? "上次更新没换好" : "有新版：" + u.text, nil)
         if let m = newVersionItem.submenu {
             m.removeAllItems()
-            let go = item("现在更新", "上网不会断", #selector(updateNow), "arrow.up.circle")
-            let see = item("看看改了什么", nil, #selector(openHome), "doc.text")
+            let one = u.items.count == 1 && !u.needsRestore
+            let go = one ? item("现在更新", u.items[0].id == "kernel" ? "会断网几秒" : "上网不会断", #selector(updateNow), "arrow.up.circle")
+                         : item(u.needsRestore ? "去恢复…" : "去更新中心逐个更新…", nil, #selector(openUpdates), "arrow.up.circle")
+            let see = item("看看改了什么", nil, #selector(openUpdates), "doc.text")
             let later = item("三天后再提醒", nil, #selector(updateLater), "clock")
             let skip = item("跳过这一版", nil, #selector(updateSkip), "forward.end")
-            for it in [go, later, skip] { it.isEnabled = !u.busy }
+            go.isEnabled = !u.busy
+            for it in [later, skip] { it.isEnabled = !u.busy && !u.items.isEmpty }
             for it in [go, see, NSMenuItem.separator(), later, skip] { m.addItem(it) }
         }
-        if toldVersion != u.latest {
-            toldVersion = u.latest
-            Notifier.shared.post("mihomo-kit 有新版 " + u.latest, "点菜单栏图标看改了什么，更不更新由你选。更新时上网不会断")
+        if !u.items.isEmpty && toldVersion != u.text {
+            toldVersion = u.text
+            Notifier.shared.post("mihomo-kit 有新版", u.text + "。点菜单栏图标看改了什么，更不更新由你选")
         }
     }
 
@@ -1874,20 +1914,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc func updateNow() { helperPost("/api/update/apply", done: "一般一两分钟，好了菜单栏图标会自己换成新的") }
-    @objc func updateLater() { helperPost("/api/update/snooze", [:]) }
-    @objc func updateSkip() { helperPost("/api/update/skip", ["version": kitUpdate?.latest ?? ""]) }
+    @objc func updateNow() {
+        guard let it = kitUpdate?.items.first else { return }
+        let kernel = it.id == "kernel"
+        helperPost("/api/updates/apply", kernel ? ["component": it.id, "version": it.latest] : ["component": it.id],
+                   done: kernel ? "下载和预检时照常上网，换的几秒会断一下；起不来会自动换回旧内核" : "一般一两分钟，上网不受影响")
+    }
+    @objc func updateLater() { for it in kitUpdate?.items ?? [] { helperPost("/api/updates/snooze", ["component": it.id]) } }
+    @objc func updateSkip() { for it in kitUpdate?.items ?? [] { helperPost("/api/updates/skip", ["component": it.id, "version": it.latest]) } }
 
     // 首页由助手提供；kit open 会先把助手叫起来，再用一次性的链接打开浏览器
-    @objc func openHome() {
+    @objc func openHome() { openHelperPage(["open"]) }
+    @objc func openUpdates() { openHelperPage(["open", "updates"]) }
+    func openHelperPage(_ args: [String]) {
         DispatchQueue.global(qos: .userInitiated).async {
-            let r = Shell.run(Config.helperBin, ["open"])
+            let r = Shell.run(Config.helperBin, args)
             if r.status != 0 { DispatchQueue.main.async { Notifier.shared.post("打不开首页", r.err) } }
         }
     }
 
     func poll() {
-        if Date().timeIntervalSince(helperAt) >= Config.helperRefreshSec { refreshHelper() }
+        // 正在更新时勤看一眼，换好了马上告诉用户
+        if Date().timeIntervalSince(helperAt) >= (kitUpdate?.busy ?? false ? 3 : Config.helperRefreshSec) { refreshHelper() }
         if polling { return }
         polling = true
         DispatchQueue.global(qos: .utility).async {

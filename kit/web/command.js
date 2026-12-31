@@ -4,6 +4,7 @@ import { PALETTES, MODES, choose } from './theme.js';
 import { cc, latency, testAll, openPanel } from './proxies.js';
 import { regionCode } from './parse.js';
 import { go } from './switch.js';
+import { checkAll } from './update.js';
 import {
   setProxySwitch,
   selectGroup,
@@ -34,7 +35,8 @@ const NAV_COMMANDS = [
   ['#/traffic?tab=usage', '流量分析', '按时间、分类、应用与出口统计', 'liuliang ll usage traffic stats'],
   ['#/traffic?tab=connections', '实时连接', '查看活跃连接与一键断开', 'lianjie lj connections active'],
   ['#/traffic?tab=logs', '实时日志', '内核与助手运行日志', 'rizhi rz logs kernel helper'],
-  ['#/settings?tab=general', '常规与外观', '代理方式、助手、更新与配色', 'shezhi sz settings general'],
+  ['#/settings?tab=general', '常规与外观', '代理方式、助手与配色', 'shezhi sz settings general'],
+  ['#/updates', '更新中心', '套件、内核、面板与规则集的更新和退回', 'gengxin gx updates upgrade kernel rollback'],
   ['#/settings?tab=kernel', '内核与规则集', '局域网共享、重载、Fake-IP 与规则集', 'neihe nh kernel rule providers'],
   ['#/settings?tab=agent', 'Agent 与 MCP', 'AI 助手与 CLI 接入指南', 'agent mcp cli'],
 ];
@@ -203,6 +205,14 @@ export function mountCommand(bar, { show } = {}) {
         sub: '刷新全部远程 HTTP 规则集',
         alias: 'gengxin gx guizeji gzj update rules providers',
         run: async () => { const r = await updateRuleProviders(); toast(r.text); },
+      },
+      {
+        id: 'op:updates',
+        group: 'ops',
+        title: '检查更新',
+        sub: '套件、内核、面板和规则集，打开更新中心',
+        alias: 'gengxin gx jiancha jc shengji sj update upgrade kernel neihe center',
+        run: async () => { location.hash = '#/updates'; await checkAll(); },
       },
       {
         id: 'op:reload',

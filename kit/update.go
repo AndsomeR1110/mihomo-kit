@@ -23,7 +23,7 @@ import (
 
 // 热更新：内核不停、网不断。
 //
-//	查：每 12 小时拿一次签过名的更新说明，比现在新就记下来，由托盘 / 网页提示，用户自己选更不更新
+//	查：每 12 小时拿一次签过名的更新说明（四个组件一起查，见 updates.go），比现在新就记下来，由托盘 / 网页提示，用户自己选更不更新
 //	换：下载 → 核对摘要 → 解压到 data/update → 试跑新程序 → 由单独的换装进程（apply.go）停助手、换文件、启新助手
 //	退：新助手 40 秒内没正常起来，或换到一半断电，都整套换回旧文件
 const (
@@ -62,17 +62,19 @@ type Updater struct {
 	checked  time.Time
 }
 
+// withMirror：先直连，不通再走镜像
+func withMirror(u string) []string {
+	if !strings.HasPrefix(u, "https://github.com/") { // 自动测试用的本机地址
+		return []string{u}
+	}
+	return []string{u, githubMirror + u}
+}
+
 func newUpdater(a *App) *Updater {
 	rel := updateBase
-	both := func(u string) []string {
-		if !strings.HasPrefix(u, "https://github.com/") { // 自动测试用的本机地址
-			return []string{u}
-		}
-		return []string{u, githubMirror + u}
-	}
 	return &Updater{app: a, key: updateKey, state: "idle",
-		manifestURLs: func() []string { return both(rel + "latest/download/" + manifestName) },
-		fileURLs:     func(m *Manifest) []string { return both(rel + "download/v" + m.Version + "/" + m.File) }}
+		manifestURLs: func() []string { return withMirror(rel + "latest/download/" + manifestName) },
+		fileURLs:     func(m *Manifest) []string { return withMirror(rel + "download/v" + m.Version + "/" + m.File) }}
 }
 
 func (u *Updater) View() *UpdateView {
@@ -100,30 +102,8 @@ func (u *Updater) set(state string, progress int, err error) {
 	u.mu.Unlock()
 }
 
-func (u *Updater) loop(ctx context.Context) {
-	if u.key == "" {
-		return
-	}
-	wait := 3 * time.Minute // 刚开机网络还没好，等等再查
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(wait):
-		}
-		wait = updateEvery
-		if u.app.settings.Get().UpdateCheckOff {
-			continue
-		}
-		if err := u.Check(ctx); err != nil {
-			log.Printf("查新版：%v", err)
-			wait = time.Hour
-		}
-	}
-}
-
 // clients：先经内核的本机端口（用户多半就靠它上 GitHub），再按系统路由直接连
-func (u *Updater) clients() []*http.Client {
+func (a *App) clients() []*http.Client {
 	mk := func(proxy *url.URL) *http.Client {
 		t := &http.Transport{TLSHandshakeTimeout: 15 * time.Second, ResponseHeaderTimeout: 30 * time.Second}
 		if proxy != nil {
@@ -132,19 +112,30 @@ func (u *Updater) clients() []*http.Client {
 		return &http.Client{Transport: t}
 	}
 	out := []*http.Client{}
-	if u.app.kernel.version() != "" {
-		out = append(out, mk(&url.URL{Scheme: "http", Host: "127.0.0.1:" + strconv.Itoa(u.app.kernel.mixedPort())}))
+	if a.kernel.version() != "" {
+		out = append(out, mk(&url.URL{Scheme: "http", Host: "127.0.0.1:" + strconv.Itoa(a.kernel.mixedPort())}))
 	}
 	return append(out, mk(nil))
 }
 
+var stallLimit = 30 * time.Second
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(b []byte) (int, error) { return f(b) }
+
 // tryAll 按「线路 × 地址」挨个试，use 返回 nil 才算成功
-func (u *Updater) tryAll(ctx context.Context, urls []string, use func(io.Reader) error) error {
+func (a *App) tryAll(ctx context.Context, urls []string, use func(io.Reader) error) error {
 	var last error
 	for _, addr := range urls {
-		for _, c := range u.clients() {
+		for _, c := range a.clients() {
 			err := func() error {
-				req, err := http.NewRequestWithContext(ctx, "GET", addr, nil)
+				// 连上了却一直不来数据的，30 秒就换下一条线路
+				one, cancel := context.WithCancel(ctx)
+				defer cancel()
+				idle := time.AfterFunc(stallLimit, cancel)
+				defer idle.Stop()
+				req, err := http.NewRequestWithContext(one, "GET", addr, nil)
 				if err != nil {
 					return err
 				}
@@ -157,7 +148,14 @@ func (u *Updater) tryAll(ctx context.Context, urls []string, use func(io.Reader)
 				if resp.StatusCode != 200 {
 					return fmt.Errorf("%s 返回 %d", req.URL.Host, resp.StatusCode)
 				}
-				return use(resp.Body)
+				err = use(readerFunc(func(b []byte) (int, error) {
+					idle.Reset(stallLimit)
+					return resp.Body.Read(b)
+				}))
+				if err != nil && one.Err() != nil && ctx.Err() == nil {
+					return fmt.Errorf("%s 半天没有数据", req.URL.Host)
+				}
+				return err
 			}()
 			c.CloseIdleConnections()
 			if err == nil {
@@ -183,9 +181,16 @@ func (u *Updater) Check(ctx context.Context) error {
 	}
 	u.state = "checking"
 	u.mu.Unlock()
+	defer func() { // 出错也别卡在「正在查」
+		u.mu.Lock()
+		if u.state == "checking" {
+			u.state = "idle"
+		}
+		u.mu.Unlock()
+	}()
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	err := u.tryAll(ctx, u.manifestURLs(), func(r io.Reader) error {
+	err := u.app.tryAll(ctx, u.manifestURLs(), func(r io.Reader) error {
 		b, err := io.ReadAll(io.LimitReader(r, 1<<20))
 		if err != nil {
 			return err
@@ -220,10 +225,16 @@ func (u *Updater) Apply() error {
 		u.mu.Unlock()
 		return fail(http.StatusConflict, "busy", "正在更新或正在查新版，稍等")
 	}
+	u.mu.Unlock()
+	if err := u.app.gate.take(compKit); err != nil {
+		return err
+	}
+	u.mu.Lock()
 	u.state, u.err, u.progress = "downloading", "", 0
 	m := *u.manifest
 	u.mu.Unlock()
 	go func() {
+		defer u.app.gate.free(compKit)
 		if err := u.prepareAndSwap(&m); err != nil {
 			log.Printf("更新到 %s 没成功：%v", m.Version, err)
 			u.set("idle", 0, fmt.Errorf("更新没成功，现在的版本没动：%w", err))
@@ -244,7 +255,7 @@ func (u *Updater) prepareAndSwap(m *Manifest) error {
 	pkg := filepath.Join(dir, "package.zip")
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
-	err := u.tryAll(ctx, u.fileURLs(m), func(r io.Reader) error { return u.save(r, pkg, m) })
+	err := u.app.tryAll(ctx, u.fileURLs(m), func(r io.Reader) error { return u.save(r, pkg, m) })
 	if err != nil {
 		return fmt.Errorf("下载没成功：%w", err)
 	}
@@ -263,11 +274,26 @@ func (u *Updater) prepareAndSwap(m *Manifest) error {
 }
 
 func (u *Updater) save(r io.Reader, dst string, m *Manifest) error {
+	return saveVerified(r, dst, m.Size, m.SHA256, func(p int) {
+		u.mu.Lock()
+		u.progress = p
+		u.mu.Unlock()
+	})
+}
+
+const maxDownload = 300 << 20 // 没写大小时的上限
+
+// saveVerified 边下边算摘要，对得上才算数。size = 0 表示说明里没写大小（那就不报进度）
+func saveVerified(r io.Reader, dst string, size int64, sum string, progress func(int)) error {
 	f, err := os.Create(dst)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
+	limit := size
+	if limit <= 0 {
+		limit = maxDownload
+	}
 	h := sha256.New()
 	var got int64
 	buf := make([]byte, 64<<10)
@@ -275,16 +301,16 @@ func (u *Updater) save(r io.Reader, dst string, m *Manifest) error {
 		n, rerr := r.Read(buf)
 		if n > 0 {
 			got += int64(n)
-			if got > m.Size {
+			if got > limit {
 				return errors.New("下载到的文件比说明里的大，已丢弃")
 			}
 			h.Write(buf[:n])
 			if _, err := f.Write(buf[:n]); err != nil {
 				return err
 			}
-			u.mu.Lock()
-			u.progress = int(got * 100 / m.Size)
-			u.mu.Unlock()
+			if size > 0 {
+				progress(int(got * 100 / size))
+			}
 		}
 		if rerr == io.EOF {
 			break
@@ -293,7 +319,7 @@ func (u *Updater) save(r io.Reader, dst string, m *Manifest) error {
 			return rerr
 		}
 	}
-	if got != m.Size || hex.EncodeToString(h.Sum(nil)) != strings.ToLower(m.SHA256) {
+	if size > 0 && got != size || !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), sum) {
 		return errors.New("下载到的文件和说明里的摘要对不上，已丢弃")
 	}
 	return f.Close()

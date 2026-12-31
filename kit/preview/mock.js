@@ -62,6 +62,12 @@
   const st = window.kitMock = {
     kernel: { running: true, version: 'v1.19.32', mode: 'rule', tun: true, mixed_port: 7897, chain: ['默认出口', '香港组', '🇭🇰 香港 01'], delay: 86 },
     update: { current: '1.2.0', latest: '1.3.0', available: true, notify: true, date: '2026-12-22', size: 14e6, state: 'idle', supported: true, checked_at: new Date(), notes: '- 新增：节点网格专页、一键测速与订阅导入\n- 改进：首页内置代理模式、接管方式与策略组快捷选线\n- 修复：换网后偶尔要等半分钟才能上网' },
+    parts: [
+      { id: 'kernel', name: 'mihomo 内核', current: '1.19.32', latest: '1.19.36', available: true, notify: true, source: 'signed', date: '2026-12-24', size: 16e6, state: 'idle', checked_at: new Date(), notes: '- 修复：Windows 上换网络后偶尔要等很久\n- 改进：DNS 缓存', previous: '1.19.30',
+        last: { ok: false, from: '1.19.32', to: '1.19.35', rolled_back: true, error: '新内核 30 秒内没有就绪', at: new Date(Date.now() - 2 * 864e5) } },
+      { id: 'panel', name: '网页面板 zashboard', current: '3.2.0', latest: '3.2.0', available: false, notify: false, state: 'idle', checked_at: new Date(), previous: '3.1.0', last: { ok: true, from: '3.1.0', to: '3.2.0', at: new Date(Date.now() - 5 * 864e5) } },
+      { id: 'rules', name: '规则集', current: '2026-12-29 06:10', latest: '2026-12-31 06:12', available: true, notify: false, state: 'idle', checked_at: new Date() },
+    ],
     settings: { update_check: true, autostart: true, usage_record: true, usage_sites: true, usage_days: 90, port: 9098 },
     quota: { subscriptions: [
       { id: 'nodes', title: '星云专线 · 主订阅', used: 37.6 * GB, total: 100 * GB, left: 62.4 * GB, expire: new Date(Date.now() + 14 * 864e5), estimated: true, at: new Date(Date.now() - 2e4), page: 'https://panel.example.com/', level: 'ok' },
@@ -338,6 +344,31 @@ rules:
   R['POST /api/update/apply'] = () => { const u = st.update; u.state = 'downloading'; u.progress = 0; const t = setInterval(() => { u.progress += 9; if (u.progress >= 100) { clearInterval(t); u.state = 'applying'; setTimeout(() => { Object.assign(u, { state: 'idle', available: false, notify: false, last: { ok: true, from: '1.2.0', to: '1.3.0', at: new Date() } }); }, 2500); } }, 300); return u; };
   R['POST /api/update/skip'] = (q, b) => { st.update.skipped = !!b.version; st.update.notify = !b.version; return st.update; };
   R['POST /api/update/snooze'] = () => { st.update.notify = false; return st.update; };
+  const parts = () => {
+    const kit = { id: 'kit', name: '套件', previous: '1.1.2', ...st.update };
+    const list = [kit, ...st.parts], notify = list.filter((c) => c.notify).map((c) => c.id);
+    return { components: list, notify, auto_check: st.settings.update_check, auto_rules: !!st.settings.rules_auto, busy: list.some((c) => c.state !== 'idle'),
+      summary: notify.length ? '有新版：' + list.filter((c) => c.notify).map((c) => ({ kit: '套件', kernel: '内核', panel: '面板', rules: '规则集' })[c.id] + ' ' + c.latest).join('、') : '' };
+  };
+  const part = (id) => st.parts.find((c) => c.id === id);
+  // 演示换内核的每一步：下载 → 预检 → 等授权 → 停、换、起、确认
+  const walk = (c, to, kind) => {
+    const from = c.current, path = c.id === 'kernel' ? [['testing'], ['confirming'], ['switching', 'stop'], ['switching', 'start'], ['switching', 'verify']] : [['switching']];
+    const next = () => {
+      const s = path.shift();
+      if (s) { Object.assign(c, { state: s[0], phase: s[1] }); setTimeout(next, 900); return; }
+      Object.assign(c, { state: 'idle', phase: '', current: to, previous: from, available: false, notify: false, last: { ok: true, kind, from, to, at: new Date() } });
+      if (c.id === 'kernel') st.kernel.version = 'v' + to;
+    };
+    if (kind === 'rollback') return next();
+    Object.assign(c, { state: 'downloading', progress: 0 });
+    const t = setInterval(() => { c.progress += 12; if (c.progress >= 100) { clearInterval(t); next(); } }, 250);
+  };
+  R['GET /api/updates'] = R['POST /api/updates/check'] = () => parts();
+  R['POST /api/updates/apply'] = (q, b) => { if (b.component === 'kit') R['POST /api/update/apply'](); else { const c = part(b.component); walk(c, b.version || c.latest, 'update'); } return parts(); };
+  R['POST /api/updates/rollback'] = (q, b) => { const c = part(b.component); if (c) walk(c, c.previous, 'rollback'); return parts(); };
+  R['POST /api/updates/skip'] = (q, b) => { const c = part(b.component) || st.update; c.skipped = !!b.version; c.notify = !b.version; return parts(); };
+  R['POST /api/updates/snooze'] = (q, b) => { (part(b.component) || st.update).notify = false; return parts(); };
   const LEGACY_PALETTES = { 'celadon-bamboo': 'wisteria-sakura', 'tundra-sand': 'amber-sand' };
   const VALID_PALETTES = new Set(['mist-atlas', 'terracotta-pine', 'wisteria-sakura', 'sunset-lotus', 'ginkgo-osmanthus', 'amber-sand', 'mother-of-pearl', 'transit-classic']);
   const VALID_THEMES = new Set(['auto', 'light', 'dark']);

@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime/debug"
 	"strings"
 	"syscall"
@@ -38,6 +39,14 @@ func main() {
 	p, err := findRoot(root)
 	if err != nil {
 		die(err)
+	}
+	if len(args) == 2 && args[0] == "__kernel" { // 换内核的进程，见 kernel_swap.go
+		logToFile(p)
+		if err := runKernelSwap(p, args[1]); err != nil {
+			log.Print(err)
+			os.Exit(1)
+		}
+		return
 	}
 	if len(args) > 0 && (args[0] == "serve" || args[0] == "__apply") {
 		logToFile(p)
@@ -111,7 +120,7 @@ func logToFile(p Paths) {
 	_ = debug.SetCrashOutput(f, debug.CrashOptions{}) // 崩溃的原因也写进日志，不然后台没人看得到
 }
 
-// signCommand 只在发布流程里用：kit __sign <包.zip> <版本> <日期> <说明.md> <输出>；私钥从环境变量 KIT_SIGNING_KEY 读
+// signCommand 只在发布流程里用：kit __sign <包.zip> <版本> <日期> <说明.md> <输出> [推荐的内核版本 摘要清单]；私钥从环境变量 KIT_SIGNING_KEY 读
 func signCommand(args []string) error {
 	seed, err := parseSeed(os.Getenv("KIT_SIGNING_KEY"))
 	if err != nil {
@@ -121,8 +130,8 @@ func signCommand(args []string) error {
 		fmt.Println(publicKeyOf(seed))
 		return nil
 	}
-	if len(args) != 5 {
-		return errors.New("用法：kit __sign pub | kit __sign <包.zip> <版本> <日期> <说明.md> <输出>")
+	if len(args) != 5 && len(args) != 7 {
+		return errors.New("用法：kit __sign pub | kit __sign <包.zip> <版本> <日期> <说明.md> <输出> [<内核版本> <trusted-assets.sha256>]")
 	}
 	sum, size, err := hashFile(args[0])
 	if err != nil {
@@ -132,8 +141,18 @@ func signCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	out, err := signManifest(seed, Manifest{Version: args[1], Date: args[2], Notes: strings.TrimSpace(string(notes)),
-		File: filepath.Base(args[0]), Size: size, SHA256: sum})
+	m := Manifest{Version: args[1], Date: args[2], Notes: strings.TrimSpace(string(notes)),
+		File: filepath.Base(args[0]), Size: size, SHA256: sum}
+	if len(args) == 7 {
+		pins, err := os.ReadFile(args[6])
+		if err != nil {
+			return err
+		}
+		if m.Kernel, err = pinnedKernel(args[5], string(pins)); err != nil {
+			return err
+		}
+	}
+	out, err := signManifest(seed, m)
 	if err != nil {
 		return err
 	}
@@ -177,7 +196,7 @@ type command struct {
 
 func commands() []command {
 	return []command{
-		{"open", "打开首页（不带任何参数也是这个）", (*cli).open},
+		{"open", "打开首页（不带任何参数也是这个）；kit open updates 直接到更新中心", (*cli).open},
 		{"status", "代理开没开、走哪个节点、有没有新版", (*cli).status},
 		{"on", "打开代理", (*cli).turnOn},
 		{"off", "关掉代理（直连）", (*cli).turnOff},
@@ -190,7 +209,9 @@ func commands() []command {
 		{"quota", "订阅还剩多少流量、哪天到期", (*cli).quota},
 		{"usage [范围] [--all|--direct]", "流量花在哪：today、yesterday、7d、30d、month、2026-12-01、2026-12-01..2026-12-07", (*cli).usage},
 		{"timeline [哪天]", "某天每个小时干了什么", (*cli).timeline},
-		{"update [--check]", "更新套件到最新版；--check 只查不更", (*cli).update},
+		{"updates [--check]", "更新中心：套件、内核、面板、规则集各是什么版本；--check 先查一遍新版", (*cli).updates},
+		{"update [kernel|panel|rules]", "更新；不写哪一样就是更新套件，--check 只查不更", (*cli).update},
+		{"rollback <kit|kernel|panel|rules>", "退回上一版", (*cli).rollback},
 		{"autostart on|off", "助手要不要随登录启动", (*cli).autostart},
 		{"stop", "停掉助手（不影响上网）", (*cli).stopHelper},
 		{"ping", "助手在不在运行（退出码 0 = 在）", (*cli).ping},
@@ -264,12 +285,20 @@ func (c *cli) call(method, path string, body, out any) (done bool, err error) {
 
 func (c *cli) say(format string, a ...any) { fmt.Fprintf(c.out, format+"\n", a...) }
 
-func (c *cli) open([]string) error {
+// open 打开首页；带上页面名字就直接到那一页，如 kit open updates
+func (c *cli) open(args []string) error {
+	page := ""
+	for _, a := range args {
+		if !regexp.MustCompile("^[a-z]{1,20}$").MatchString(a) {
+			return fmt.Errorf("没有这个页面：%s", a)
+		}
+		page = "&go=" + a
+	}
 	var t struct{ URL string }
 	if done, err := c.call("POST", "/api/ticket", nil, &t); done || err != nil {
 		return err
 	}
-	return openBrowser(t.URL)
+	return openBrowser(t.URL + page)
 }
 
 func (c *cli) status([]string) error {
@@ -385,7 +414,130 @@ func (c *cli) timeline(args []string) error {
 	return nil
 }
 
+func (c *cli) updates(args []string) error {
+	method, path := "GET", "/api/updates"
+	if hasFlag(args, "--check") {
+		method, path = "POST", "/api/updates/check"
+	}
+	var v updatesView
+	if done, err := c.call(method, path, nil, &v); done || err != nil {
+		return err
+	}
+	for _, x := range v.Components {
+		line := x.Name + "：" + x.Current
+		switch {
+		case x.State == "switching" || x.State == "downloading" || x.State == "testing" || x.State == "confirming" || x.State == "applying":
+			line += "，正在更新"
+		case x.Last != nil && x.Last.NeedsRestore:
+			line += "，上次没换成功，运行 kit rollback " + x.ID + " 恢复"
+		case x.Available:
+			line += " → 有新版 " + x.Latest + "（kit update" + map[bool]string{true: "", false: " " + x.ID}[x.ID == compKit] + "）"
+		case x.Latest != "":
+			line += "，已经是最新"
+		}
+		if x.Previous != "" {
+			line += "，可退回 " + x.Previous
+		}
+		c.say("%s", line)
+		if x.Error != "" {
+			c.say("    %s", x.Error)
+		}
+	}
+	return nil
+}
+
+func componentArg(args []string) string {
+	for _, a := range args {
+		if compName[a] != "" {
+			return a
+		}
+	}
+	return ""
+}
+
+// changeComponent 更新或退回内核、面板、规则集，等到有结果
+func (c *cli) changeComponent(action, id string) error {
+	find := func(v updatesView) componentView {
+		for _, x := range v.Components {
+			if x.ID == id {
+				return x
+			}
+		}
+		return componentView{}
+	}
+	quiet := c.json
+	c.json = false
+	defer func() { c.json = quiet }()
+	var v updatesView
+	if action == "apply" {
+		if _, err := c.call("POST", "/api/updates/check", nil, &v); err != nil {
+			return err
+		}
+		if x := find(v); !x.Available && id != compRules {
+			if x.Latest == "" && x.Error != "" {
+				return errors.New(x.Error)
+			}
+			if !quiet {
+				c.say("%s 已经是最新：%s", x.Name, x.Current)
+			}
+			return nil
+		}
+	}
+	begun := time.Now()
+	if _, err := c.call("POST", "/api/updates/"+action, map[string]string{"component": id}, &v); err != nil {
+		return err
+	}
+	if id == compKernel && !quiet {
+		c.say("开始换内核：先检查配置，切换时断网几秒；系统要是弹出确认框，请点「是」")
+	}
+	for time.Since(begun) < 20*time.Minute {
+		time.Sleep(500 * time.Millisecond)
+		if _, err := c.call("GET", "/api/updates", nil, &v); err != nil {
+			continue // 助手可能在重启
+		}
+		x := find(v)
+		if x.State != "idle" {
+			continue
+		}
+		if x.Last == nil || x.Last.At.Before(begun) {
+			if x.Error != "" {
+				return errors.New(x.Error)
+			}
+			continue
+		}
+		if quiet {
+			_ = json.NewEncoder(c.out).Encode(x.Last)
+		}
+		if !x.Last.OK {
+			return errors.New(x.Last.Error + map[bool]string{true: "。已自动换回原来的", false: ""}[x.Last.RolledBack])
+		}
+		if !quiet {
+			c.say("%s：%s → %s %s", x.Name, x.Last.From, x.Last.To, x.Last.Note)
+		}
+		return nil
+	}
+	return errors.New("等了很久还没好，日志在 logs/helper.log")
+}
+
+func (c *cli) rollback(args []string) error {
+	id := componentArg(args)
+	if id == "" {
+		return errors.New("用法：kit rollback <kit|kernel|panel|rules>")
+	}
+	if id != compKit {
+		return c.changeComponent("rollback", id)
+	}
+	begun := time.Now()
+	if done, err := c.call("POST", "/api/updates/rollback", map[string]string{"component": id}, nil); done || err != nil {
+		return err
+	}
+	return c.waitKit(begun, false, "退回")
+}
+
 func (c *cli) update(args []string) error {
+	if id := componentArg(args); id != "" && id != compKit {
+		return c.changeComponent("apply", id)
+	}
 	var v UpdateView
 	if hasFlag(args, "--check") || hasFlag(args, "-CheckOnly") {
 		if done, err := c.call("POST", "/api/update/check", nil, &v); done || err != nil {
@@ -415,10 +567,15 @@ func (c *cli) update(args []string) error {
 	if !quiet {
 		c.say("更新 %s → %s，上网不会断", v.Current, v.Latest)
 	}
+	begun := time.Now()
 	if _, err := c.call("POST", "/api/update/apply", nil, nil); err != nil {
 		return err
 	}
-	begun := time.Now()
+	return c.waitKit(begun, quiet, "更新")
+}
+
+// waitKit 等套件自己换好（助手中途会重启）
+func (c *cli) waitKit(begun time.Time, quiet bool, what string) error {
 	for time.Since(begun) < 20*time.Minute {
 		time.Sleep(500 * time.Millisecond)
 		if r := readApplyRecord(c.p); r != nil && r.At.After(begun) {
@@ -427,10 +584,10 @@ func (c *cli) update(args []string) error {
 				fmt.Fprintln(c.out, string(b))
 			}
 			if !r.OK {
-				return fmt.Errorf("更新没成功，已退回 %s：%s", r.From, r.Error)
+				return fmt.Errorf("%s没成功，已退回 %s：%s", what, r.From, r.Error)
 			}
 			if !quiet {
-				c.say("已更新到 %s", r.To)
+				c.say("已%s到 %s", what, r.To)
 				if r.Note != "" {
 					c.say("%s", r.Note)
 				}
@@ -445,7 +602,7 @@ func (c *cli) update(args []string) error {
 			}
 		}
 	}
-	return errors.New("等了很久还没更新完，日志在 logs/helper.log")
+	return errors.New("等了很久还没好，日志在 logs/helper.log")
 }
 
 func (c *cli) autostart(args []string) error {

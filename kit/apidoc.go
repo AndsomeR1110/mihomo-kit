@@ -24,6 +24,7 @@ type endpoint struct {
 const toHelp = `去哪：地区代码或中文名（US、JP、日本）、auto（自动选最快）、direct（直连），或 kit_groups 里的分组 / 节点名`
 
 var forceArg = param{"force", "boolean", "目标的节点都测不通时也切过去。默认不切，并返回 region_down；先问用户", nil, false}
+var components = []string{compKit, compKernel, compPanel, compRules}
 var viaArg = param{"via", "string", "只看走代理的（默认）、直连的，或全部", []string{"proxy", "direct", "all"}, false}
 
 var endpoints = []endpoint{
@@ -93,14 +94,23 @@ var endpoints = []endpoint{
 		{"text", "string", "要导入的内容", nil, true}, {"replace", "boolean", "替换现在的主订阅；默认是追加", nil, false}}},
 	{"GET", "/api/changes", "kit_changes", "看配置改过什么", "谁在什么时候改了什么，新的在前。", nil},
 	{"POST", "/api/undo", "kit_undo", "撤销最近一次改配置", "可以连着撤销多次。", nil},
-	{"GET", "/api/update", "kit_update_check", "看有没有新版", "", nil},
-	{"POST", "/api/update/check", "", "马上查一次新版", "", nil},
+	{"GET", "/api/updates", "kit_updates", "更新中心：四样东西的版本", "套件、mihomo 内核、网页面板、规则集各自的当前版本、最新版本、更新说明、进度、上次结果和能退回到哪一版。", nil},
+	{"POST", "/api/updates/check", "kit_updates_check", "马上查一次新版", "四样一起查，只查不装。", nil},
+	{"POST", "/api/updates/apply", "kit_updates_apply", "更新其中一样", "更不更新由用户决定，用户明确说了再用。马上返回，进度看 kit_updates。换内核前会先检查配置，切换时断网几秒，Windows 会弹一次系统确认框；没起来会自动换回旧内核。", []param{
+		{"component", "string", "更新哪一样", components, true},
+		{"version", "string", "只对内核有用：装哪一版，要在 kit_updates 列出来的里面；不写 = 推荐的那一版", nil, false}}},
+	{"POST", "/api/updates/rollback", "kit_updates_rollback", "退回上一版", "换回更新前留着的那一份。用户要求时再用。", []param{
+		{"component", "string", "退回哪一样", components, true}}},
+	{"POST", "/api/updates/skip", "", "跳过某一样的这一版", "", []param{{"component", "string", "哪一样", components, true}, {"version", "string", "版本号；空 = 恢复提示", nil, false}}},
+	{"POST", "/api/updates/snooze", "", "过几天再提醒某一样", "", []param{{"component", "string", "哪一样", components, true}, {"days", "integer", "几天，默认 3", nil, false}}},
+	{"GET", "/api/update", "kit_update_check", "只看套件自己有没有新版", "", nil},
+	{"POST", "/api/update/check", "", "马上查一次套件的新版", "", nil},
 	{"POST", "/api/update/apply", "kit_update_apply", "更新套件", "要不要更新由用户决定，用户明确说了再用。上网不会断，装不上自动退回。", nil},
 	{"POST", "/api/update/skip", "", "跳过这一版", "", []param{{"version", "string", "版本号；空 = 恢复提示", nil, true}}},
 	{"POST", "/api/update/snooze", "", "过几天再提醒", "", []param{{"days", "integer", "几天，默认 3", nil, false}}},
 	{"GET", "/api/settings", "", "助手自己的设置", "", nil},
 	{"PATCH", "/api/settings", "", "改助手自己的设置", "只写要改的项。", []param{
-		{"update_check", "boolean", "自动查新版", nil, false}, {"autostart", "boolean", "随登录启动", nil, false}, {"usage_record", "boolean", "记录用量", nil, false},
+		{"update_check", "boolean", "自动查新版（四样一起）", nil, false}, {"rules_auto", "boolean", "规则集每天自动静默更新", nil, false}, {"autostart", "boolean", "随登录启动", nil, false}, {"usage_record", "boolean", "记录用量", nil, false},
 		{"usage_sites", "boolean", "记到主域名", nil, false}, {"usage_days", "integer", "明细留多少天", nil, false},
 		{"palette", "string", "外观配色 ID（8 套无绿配色）", []string{"mist-atlas", "terracotta-pine", "wisteria-sakura", "sunset-lotus", "ginkgo-osmanthus", "amber-sand", "mother-of-pearl", "transit-classic"}, false},
 		{"theme", "string", "外观明暗", []string{"auto", "light", "dark"}, false}}},

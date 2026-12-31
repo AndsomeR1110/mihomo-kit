@@ -634,3 +634,152 @@ func TestRealKernelImport(t *testing.T) {
 		return err == nil && len(regionNodes(all)["TW"]) == 1
 	})
 }
+
+// 真的把一个内核换成另一个：真下载、真解压、真 -t、真的由单独的进程停启和探活。
+// MIHOMO_BIN 是旧的，MIHOMO_BIN_NEW 是新的；系统服务用一个脚本代替（Windows 上真的服务见 .github/ci/kernel-update-smoke.ps1）
+func TestRealKernelSwap(t *testing.T) {
+	old, next := os.Getenv("MIHOMO_BIN"), os.Getenv("MIHOMO_BIN_NEW")
+	if old == "" || next == "" || runtime.GOOS == "windows" {
+		t.Skip("没设 MIHOMO_BIN 和 MIHOMO_BIN_NEW")
+	}
+	a := testApp(t)
+	p := a.paths
+	root := p.Root
+	write(t, root, "config/config.yaml", fmt.Sprintf("mixed-port: %d\nexternal-controller: 127.0.0.1:%d\nsecret: s\nmode: rule\nproxies: [{name: a, type: socks5, server: 127.0.0.1, port: 1}]\nproxy-groups: [{name: 默认出口, type: select, proxies: [a]}]\nrules: ['MATCH,默认出口']\n", freePort(t), freePort(t)))
+	svc := filepath.Join(root, "svc.sh")
+	write(t, root, "svc.sh", `#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+alive() { [ -f svc.pid ] && kill -0 "$(cat svc.pid)" 2>/dev/null; }
+case "$1" in
+  running) alive ;;
+  stop) alive && kill "$(cat svc.pid)"; i=0; while alive && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; ! alive ;;
+  start) alive || { nohup ./bin/mihomo -d ./config >core.log 2>&1 & echo $! > svc.pid; } ;;
+esac
+`)
+	_ = os.Chmod(svc, 0o755)
+	if out, err := exec.Command("go", "build", "-ldflags", "-X main.testService="+svc+" -X main.kernelSettle=1s", "-o", p.DaemonExe(), ".").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if err := copyFile(old, p.Kernel(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sys := scriptKernel(svc)
+	if err := sys.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sys.Stop() })
+	waitUntil(t, "旧内核", 20*time.Second, func() bool { return a.kernel.version() != "" })
+	from, to := trimV(a.kernel.version()), ""
+	if v, err := kernelVersionOf(next); err != nil {
+		t.Fatal(err)
+	} else {
+		to = v
+	}
+	srv := httptest.NewServer(http.FileServer(http.Dir(filepath.Join(root, "pkg"))))
+	t.Cleanup(srv.Close)
+	pkg := packCore(t, next)
+	write(t, root, "pkg/"+kernelAssetName(to), string(pkg))
+	k := a.kernelUp
+	k.fileURLs = func(_, f string) []string { return []string{srv.URL + "/" + f} }
+	k.service = func(Paths) kernelService { return sys }
+	k.upstream = &KernelRelease{Version: to, Assets: map[string]KernelAsset{kernelPlatform(): {File: kernelAssetName(to), Size: int64(len(pkg)), SHA256: sumOf(pkg)}}}
+	run := func(do func() error, want string) {
+		t.Helper()
+		if err := do(); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, "换完", 60*time.Second, func() bool { return k.component().State == "idle" })
+		v := k.component()
+		if v.Last == nil || !v.Last.OK || v.Current != want || trimV(a.kernel.version()) != want {
+			t.Fatalf("应该是 %s：%+v %+v，跑的是 %s\n%s", want, v, v.Last, a.kernel.version(), read(t, root, "logs/helper.log"))
+		}
+	}
+	run(func() error { return k.Apply("") }, to)
+	run(k.Rollback, from)
+}
+
+// 装着系统服务的真机器上换内核（Windows 服务 / launchd）：换成新的、退回来、换一个起不来的看它自己换回来。
+// KIT_TEST_SERVICE = 已经装好服务的套件目录，MIHOMO_BIN_NEW = 新内核。见 .github/ci/kernel-update-smoke.*
+func TestInstalledKernelUpdate(t *testing.T) {
+	root, next := os.Getenv("KIT_TEST_SERVICE"), os.Getenv("MIHOMO_BIN_NEW")
+	if root == "" || next == "" {
+		t.Skip("没设 KIT_TEST_SERVICE")
+	}
+	p := Paths{root}
+	to, err := kernelVersionOf(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, ok := files[filepath.Base(r.URL.Path)]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(b)
+	}))
+	defer srv.Close()
+	recommend := func(version, bin string) {
+		pkg := packCore(t, bin)
+		files[kernelAssetName(version)] = pkg
+		b, err := signManifest(testSeed, Manifest{Version: "1.0.0", File: "none.zip", Size: 1, SHA256: strings.Repeat("0", 64),
+			Kernel: &KernelRelease{Version: version, Assets: map[string]KernelAsset{kernelPlatform(): {File: kernelAssetName(version), Size: int64(len(pkg)), SHA256: sumOf(pkg)}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[manifestName] = b
+	}
+	flags := "-X main.buildVersion=1.0.0 -X main.updateKey=" + publicKeyOf(testSeed) + " -X main.updateBase=" + srv.URL + "/ -X main.kernelBase=" + srv.URL + "/"
+	for f, extra := range map[string]string{p.CLIExe(): "", p.DaemonExe(): map[bool]string{true: " -H=windowsgui"}[runtime.GOOS == "windows"]} {
+		if out, err := exec.Command("go", "build", "-ldflags", flags+extra, "-o", f, ".").CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+	}
+	run := func(args ...string) (string, error) {
+		out, err := exec.Command(p.CLIExe(), append([]string{"--root", root}, args...)...).CombinedOutput()
+		t.Logf("kit %s\n%s", strings.Join(args, " "), out)
+		return string(out), err
+	}
+	defer func() {
+		_, _ = run("uninstall")
+		if t.Failed() {
+			b, _ := os.ReadFile(p.join("logs", "helper.log"))
+			t.Logf("%s", b)
+		}
+	}()
+	sys := systemKernel(p)
+	running := func() string {
+		return trimV(newKernel(p).version())
+	}
+	from := running()
+	if from == "" || !sys.Running() {
+		t.Fatalf("服务还没跑起来：%q", from)
+	}
+	expect := func(want string) {
+		t.Helper()
+		if got := running(); got != want || !sys.Running() {
+			t.Fatalf("应该在跑 %s，现在是 %q（服务在跑：%v）", want, got, sys.Running())
+		}
+	}
+
+	recommend(to, next)
+	if out, err := run("update", "kernel"); err != nil {
+		t.Fatalf("更新：%v %s", err, out)
+	}
+	expect(to)
+	if out, err := run("rollback", "kernel"); err != nil {
+		t.Fatalf("退回：%v %s", err, out)
+	}
+	expect(from)
+	recommend("1.99.0", fakeCore(t, "1.99.0", "crash"))
+	if out, err := run("update", "kernel"); err == nil || !strings.Contains(out, "已自动换回") {
+		t.Fatalf("起不来的内核应该自动换回来：%v %s", err, out)
+	}
+	expect(from)
+	recommend("1.99.1", fakeCore(t, "1.99.1", "strict"))
+	if out, err := run("update", "kernel"); err == nil || !strings.Contains(out, "不认现在的") {
+		t.Fatalf("预检没过不该换：%v %s", err, out)
+	}
+	expect(from)
+}

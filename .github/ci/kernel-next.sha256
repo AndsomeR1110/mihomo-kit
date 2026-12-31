@@ -1,0 +1,6 @@
+# 只给自动检查用的「新内核」官方摘要（GitHub 发布接口给的 digest）；套件自带哪一版看 scripts/trusted-assets.sha256
+# 版本 1.19.36
+d6a4947b68651be583b503eac1e7bd1f5e3e735e338c373738c6673a423cac95  mihomo-darwin-amd64-v1.19.36.gz
+49ef7ee8877093f645c1c3b233af7846411591fca2c02c95e9626ae558536acb  mihomo-darwin-arm64-v1.19.36.gz
+05b3d60ccfd828ce62f5b70e1e24f15b8e4cda312e4795d82775ed3ce0c0ffcf  mihomo-linux-amd64-v1.19.36.gz
+be7d4d65be38412824e1e2b0a416ca05ddacaaf74153756b4f0b7285c678cde7  mihomo-windows-amd64-v1.19.36.zip

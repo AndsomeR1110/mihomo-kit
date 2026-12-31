@@ -22,7 +22,7 @@ let samePageHandler = null;
 
 export async function show() {
   const raw = location.hash.replace(/^#\/?/, '').split('?')[0];
-  const key = raw === 'agent' ? 'settings' : raw;
+  const key = raw === 'agent' || raw === 'updates' ? 'settings' : raw;
   const [path, title, draw] = PAGES.find((p) => p[0] === key) || PAGES[0];
   const query = hashQuery();
   if (path === activePath && samePageHandler) return samePageHandler(query, raw);

@@ -10,13 +10,14 @@ $Out = (Resolve-Path $Out).Path
 
 if (-not $SkipTray) {
     $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-    $exe = Join-Path $env:TEMP 'TrayPreview.exe'
-    & $csc /nologo /target:exe /codepage:65001 "/out:$exe" /main:MihomoTray.TrayPreview "/win32manifest:$Kit\tray\MihomoTray.manifest" `
+    $exe = Join-Path $env:TEMP 'MihomoTray-preview.exe'
+    & $csc /nologo /target:winexe /codepage:65001 "/out:$exe" "/win32manifest:$Kit\tray\MihomoTray.manifest" `
         /reference:System.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll `
-        /reference:System.ServiceProcess.dll /reference:System.Web.Extensions.dll "$Kit\tray\MihomoTray.cs" (Join-Path $here 'TrayPreview.cs')
-    if ($LASTEXITCODE -ne 0) { throw 'TrayPreview 编译失败' }
-    & $exe $Out 192
-    if ($LASTEXITCODE -ne 0) { throw 'TrayPreview 运行失败' }
+        /reference:System.ServiceProcess.dll /reference:System.Web.Extensions.dll "$Kit\tray\MihomoTray.cs"
+    if ($LASTEXITCODE -ne 0) { throw '托盘编译失败' }
+    # 托盘自带的离线画图：假的节点和流量，不连内核、不碰服务
+    $r = Start-Process -FilePath $exe -ArgumentList ('--render-preview="' + $Out + '"') -PassThru -Wait
+    if ($r.ExitCode -ne 0 -or @(Get-ChildItem $Out -Filter '0*.png').Count -lt 8) { throw '托盘画图失败' }
 }
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
