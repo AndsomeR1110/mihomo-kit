@@ -25,7 +25,9 @@
 2. 改 `VERSION`（要和标签一致）
 3. 合进 `main`，推送标签 `v1.2.0`（或在 Actions 页手动运行 Release）
 
-`release.yml` 会编译助手（Windows、macOS 两种芯片）、打两个 zip、生成 `SHA256SUMS.txt` 和签过名的 `update.json`，一起放进 Release。
+`release.yml` 会编译助手（Windows、macOS 两种芯片）、打两个 zip、签 `update.json`，再在 Windows 上编译托盘和两个图形安装包（装一遍、卸一遍没问题才继续），连同 `SHA256SUMS.txt` 一起放进 Release。
+
+图形安装包的向导在 `setup/`，用 Inno Setup 编译，版本和摘要固定在 `.github/release/build-setup.ps1`；放好文件以后的活（补齐、写节点、装服务、卸载）由 `scripts/setup.ps1` 做，和命令行安装共用同一套脚本。拉取请求里的 Installer 检查会存一份能下载试装的安装包，留 30 天。已经装好的套件更新时用的还是 lite 包，不用安装包。
 
 注意：1.1.1 及更早版本的 `update.cmd` 看的是 `main` 上的 `VERSION`，所以 **`main` 上的 `VERSION` 一改，老用户就能更新到**，改它和打标签要一起做。这些老版本更新后还没有助手，再双击一次 `update.cmd` 或 `kit.cmd` 就会装上。
 

@@ -17,6 +17,8 @@ Windows 服务方式常驻（TUN 模式接管流量），配本地 zashboard 面
 
 ### 1. 获取本仓库
 
+> 用户自己动手的话，让他下载发布页的 `mihomo-kit-setup.exe` 双击安装更省事。下面是你代为安装时的做法。
+
 - 首选 `git clone https://github.com/AndsomeR1110/mihomo-kit <目录>`
 - 用户网络连不上 GitHub 时：`git clone https://gh-proxy.com/https://github.com/AndsomeR1110/mihomo-kit <目录>`
 - 目标目录必须是**无空格的纯英文路径**（如 `C:\mihomo`、`D:\mihomo`）。

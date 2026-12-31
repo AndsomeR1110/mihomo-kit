@@ -47,6 +47,7 @@ kit help                       全部命令
 
 ## 常见的事怎么做
 
+- **「上不了网」**：先 `kit_checkup` 看哪里不对 → 告诉用户 → 用户同意后 `kit_rescue`（急着上网用 `direct`，要修好代理用 `repair`）→ 还不行就用 `kit_report` 导出脱敏报告。
 - **「某网站打不开」**：`kit_explain` 查它走哪 → `kit_test` 测那个出口通不通 → 不通就换节点或换国家 → 通但还打不开，看 `kit_connections`、`kit_log`（`grep` 写域名）→ 该直连的（学校、公司内网）用 `kit_route_site` 设成 `direct`。
 - **「ChatGPT / Claude 说地区不支持」**：`kit_explain` 看出口在哪个国家 → `kit_route_service` 换到支持的国家。香港、澳门不在 OpenAI 和 Anthropic 的支持名单里。
 - **「流量怎么用这么快」**：`kit_quota` 看剩余 → `kit_usage`（`range=7d`）看花在哪 → `kit_timeline` 看是哪天哪个小时、哪个程序。
@@ -128,7 +129,7 @@ kit help                       全部命令
 
 ## 改代码
 
-- 目录：`kit/`（助手，Go，只用标准库）、`scripts/`（Windows，PowerShell 5.1）、`macos/`（bash 3.2 + Swift）、`tray/`（Windows 托盘，C# 5）、`config/`（出厂配置）、`assets/`（配色和图标）。
+- 目录：`kit/`（助手，Go，只用标准库）、`scripts/`（Windows，PowerShell 5.1）、`macos/`（bash 3.2 + Swift）、`tray/`（Windows 托盘，C# 5）、`setup/`（Windows 图形安装包，Inno Setup；放好文件以后的活在 `scripts/setup.ps1`）、`config/`（出厂配置）、`assets/`（配色和图标）。
 - 颜色只改 `assets/palette.json`，再跑 `python3 assets/palette.py`。
 - 检查：`cd kit && go vet . && go test ./...`；接真内核测：`MIHOMO_BIN=<内核> go test -run RealKernel .`，再加 `MIHOMO_BIN_NEW=<新内核>` 会真的换一次内核；页面：`node .github/ci/helper-pages.js shots`。
 - 加接口要同时在 `kit/apidoc.go` 写说明，再跑 `KIT_WRITE_DOCS=1 go test -run DocsCoverRoutes .` 更新上面的表。

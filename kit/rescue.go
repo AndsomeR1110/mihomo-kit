@@ -381,7 +381,7 @@ var (
 	uuidRe   = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
 	ipv4Re   = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
 	ipv6Re   = regexp.MustCompile(`\[?\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F:]*\]?`)
-	hostRe = regexp.MustCompile(`(?i)\b(?:[a-z0-9_-]+\.)+[a-z][a-z0-9-]+\b`)
+	hostRe   = regexp.MustCompile(`(?i)\b(?:[a-z0-9_-]+\.)+[a-z][a-z0-9-]+\b`)
 	secretRe = regexp.MustCompile(`\b[0-9A-Za-z+/_-]{24,}={0,2}`)
 	homeRe   = regexp.MustCompile(`(?i)([a-z]:\\Users\\|/Users/|/home/)[^\\/\s"]+`)
 	pairRe   = regexp.MustCompile(`(?i)\b(password|passwd|secret|token|uuid|psk|key)(["']?\s*[:=]\s*["']?)[^\s"',}]+`)

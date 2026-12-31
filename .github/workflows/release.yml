@@ -11,11 +11,15 @@ on:
         required: true
 
 permissions:
-  contents: write
+  contents: read
 
+# 三步：Linux 上打两个 zip 并签名 → Windows 上编译图形安装包 → 一起放进 Release
 jobs:
-  release:
+  package:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      ver: ${{ steps.meta.outputs.ver }}
     steps:
       - uses: actions/checkout@v4
 
@@ -51,19 +55,57 @@ jobs:
           KIT_SIGNING_KEY: ${{ secrets.KIT_SIGNING_KEY }}
         run: bash .github/release/build.sh
 
+      - uses: actions/upload-artifact@v4
+        with: { name: dist, path: dist, retention-days: 3, compression-level: 0 }
+
+  setup:
+    needs: package
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: dist, path: dist }
+      - name: 编译图形安装包
+        shell: powershell
+        run: .github\release\build-setup.ps1
+      - name: 真的装一遍再卸掉
+        shell: powershell
+        run: .github\ci\setup-smoke.ps1 -Setup dist\mihomo-kit-setup.exe -Quick
+      - uses: actions/upload-artifact@v4
+        with: { name: setup, path: dist/*setup*.exe, retention-days: 3, compression-level: 0, if-no-files-found: error }
+
+  publish:
+    needs: [package, setup]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: dist, path: dist }
+      - uses: actions/download-artifact@v4
+        with: { name: setup, path: dist }
+      - name: 校验值
+        run: cd dist && sha256sum -- *.zip *.exe > SHA256SUMS.txt && cat SHA256SUMS.txt
+
       - name: Release notes
         run: |
-          VER="${{ steps.meta.outputs.ver }}"
+          VER="${{ needs.package.outputs.ver }}"
           {
             echo "## 下载哪个？"
             echo
             echo "| 文件 | 说明 |"
             echo "| --- | --- |"
-            echo "| **mihomo-kit-$VER-offline.zip** | **推荐**。离线完整包，已内置 mihomo 内核、WinSW、zashboard 面板与规则集，解压即装，不用连 GitHub |"
+            echo "| **mihomo-kit-setup.exe** | **Windows 推荐**。双击就装，三步点完；内核、面板、规则集都在里面，不用连 GitHub |"
+            echo "| mihomo-kit-setup-lite.exe | 同上，体积小，安装时联网下载 |"
+            echo "| mihomo-kit-$VER-offline.zip | macOS 和习惯命令行的人用。离线完整包，已内置 mihomo 内核、WinSW、zashboard 面板与规则集，解压即装，不用连 GitHub |"
             echo "| mihomo-kit-$VER-lite.zip | 精简包，只有脚本；首次运行 install.cmd 时联网下载其余文件 |"
             echo "| SHA256SUMS.txt | 校验值 |"
             echo
-            echo "**安装**：解压到没有空格的英文路径（如 \`C:\\mihomo\`）→ 把订阅链接存为 \`config\\private\\subscription.txt\`（或放入 \`nodes.yaml\` + \`infra-direct.yaml\`）→ 双击 \`install.cmd\`。详见 [README](https://github.com/${{ github.repository }}#readme)。"
+            echo "**Windows**：双击 \`mihomo-kit-setup.exe\` → 粘贴订阅或节点（也可以稍后再填）→ 一键安装。安装包没有买代码签名证书，Windows 可能提示「已保护你的电脑」，点「更多信息 → 仍要运行」；不放心可以先核对 SHA256SUMS.txt。"
+            echo
+            echo "**用压缩包装**：解压到没有空格的英文路径（如 \`C:\\mihomo\`）→ 把订阅链接存为 \`config\\private\\subscription.txt\`（或放入 \`nodes.yaml\` + \`infra-direct.yaml\`）→ 双击 \`install.cmd\`。详见 [README](https://github.com/${{ github.repository }}#readme)。"
             echo
             echo "> 包内不含任何节点凭据；面板密钥在安装时随机生成。"
             echo
@@ -77,7 +119,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="${{ steps.meta.outputs.tag }}"
+          TAG="${{ needs.package.outputs.tag }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
             gh release edit "$TAG" --notes-file notes.md
