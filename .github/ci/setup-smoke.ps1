@@ -35,6 +35,9 @@ try {
     Write-Host '== 全新安装，节点稍后再填'
     $rc = Install @()
     Assert ($rc -eq 0) "安装程序退出码 $rc"
+    $l = [regex]::Match([IO.File]::ReadAllText($log), '布局1 检查结果 (\d+)\+(\d+)，空间提示 (\d+)\+(\d+)，页面高 (\d+)')
+    Write-Host "  $($l.Value)"
+    Assert ($l.Success -and [int]$l.Groups[2].Value -ge 70 -and [int]$l.Groups[1].Value + [int]$l.Groups[2].Value -le [int]$l.Groups[3].Value) '第 1 页放得下检查结果'
     Assert (Running) '系统服务在跑'
     Assert ((Api '/version').version -match '\d') '内核答得上来'
     Assert (-not (Api '/configs').tun.enable) '没有节点时没有接管网络'

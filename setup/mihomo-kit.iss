@@ -228,15 +228,16 @@ begin
   Checks.Left := 0;
   Checks.Top := Top;
   Checks.Width := WizardForm.SelectDirPage.ClientWidth;
-  Checks.Height := ScaleY(96);
+  Checks.Height := WizardForm.DiskSpaceLabel.Top - Top - ScaleY(12); // 下面留给「至少需要多少空间」
   Checks.Anchors := [akLeft, akTop, akRight];
   Recheck := TNewButton.Create(WizardForm);
   Recheck.Parent := WizardForm.SelectDirPage;
   Recheck.Caption := '重新检查';
-  Recheck.Left := 0;
-  Recheck.Top := Top + Checks.Height + ScaleY(4);
   Recheck.Width := ScaleX(90);
   Recheck.Height := WizardForm.NextButton.Height;
+  Recheck.Left := WizardForm.SelectDirPage.ClientWidth - Recheck.Width;
+  Recheck.Top := WizardForm.DiskSpaceLabel.Top + WizardForm.DiskSpaceLabel.Height - Recheck.Height;
+  Recheck.Anchors := [akRight, akBottom];
   Recheck.OnClick := @RecheckClick;
 
   NodesPage := CreateCustomPage(wpSelectDir, '第 2 步，共 3 步：粘贴订阅或节点', '机场或朋友给你的链接，贴进来就行，可以好几条');
@@ -262,6 +263,9 @@ begin
   Found.Top := Nodes.Top + Nodes.Height + ScaleY(8);
   Found.Width := NodesPage.SurfaceWidth;
   Found.Anchors := [akLeft, akBottom];
+  // 自动检查照着这两行看有没有叠在一起、有没有放不下
+  Log(Format('布局1 检查结果 %d+%d，空间提示 %d+%d，页面高 %d', [Checks.Top, Checks.Height, WizardForm.DiskSpaceLabel.Top, WizardForm.DiskSpaceLabel.Height, WizardForm.SelectDirPage.ClientHeight]));
+  Log(Format('布局2 输入框 %d+%d，识别结果 %d，页面高 %d', [Nodes.Top, Nodes.Height, Found.Top, NodesPage.SurfaceHeight]));
 end;
 
 function BadDir(const Dir: String): String;
