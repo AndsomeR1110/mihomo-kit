@@ -93,7 +93,7 @@ func configSubscriptions(text string) map[string]string {
 func (q *Quota) get(ctx context.Context, u string) (http.Header, error) {
 	var hdr http.Header
 	err := fmt.Errorf("连不上订阅服务器")
-	for _, c := range q.app.updater.clients() {
+	for _, c := range q.app.clients() {
 		// 订阅常见的域名跳转要跟，但不能从 https 掉到 http
 		c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 			if len(via) > 5 || (via[0].URL.Scheme == "https" && req.URL.Scheme != "https") {

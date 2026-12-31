@@ -40,6 +40,10 @@ type App struct {
 	kernel    *Kernel
 	settings  *SettingsStore
 	updater   *Updater
+	kernelUp  *KernelUpdater
+	panelUp   *PanelUpdater
+	rulesUp   *RulesUpdater
+	gate      *updateGate
 	usage     *UsageStore
 	collector *Collector
 	quota     *Quota
@@ -64,7 +68,16 @@ func newApp(p Paths) (*App, error) {
 	}
 	a := &App{paths: p, kernel: newKernel(p), settings: openSettings(p), version: appVersion(p), started: time.Now(),
 		token: tok, tickets: map[string]time.Time{}, stop: func() {}}
+	a.gate = &updateGate{extra: func() string {
+		if j := liveSwap(p); j != nil {
+			return compKernel
+		}
+		return ""
+	}}
 	a.updater = newUpdater(a)
+	a.kernelUp = newKernelUpdater(a)
+	a.panelUp = newPanelUpdater(a)
+	a.rulesUp = newRulesUpdater(a)
 	a.usage = openUsage(p, a.settings)
 	a.collector = newCollector(a)
 	a.quota = newQuota(a)
@@ -89,14 +102,21 @@ type handler func(*http.Request) (any, error)
 
 func (a *App) routes() map[string]handler {
 	return map[string]handler{
-		"GET /api/status":         a.apiStatus,
-		"GET /api/settings":       a.apiSettings,
-		"PATCH /api/settings":     a.apiSettingsPatch,
-		"GET /api/update":         a.apiUpdate,
-		"POST /api/update/check":  a.apiUpdateCheck,
-		"POST /api/update/apply":  a.apiUpdateApply,
-		"POST /api/update/skip":   a.apiUpdateSkip,
-		"POST /api/update/snooze": a.apiUpdateSnooze,
+		"GET /api/status":            a.apiStatus,
+		"GET /api/settings":          a.apiSettings,
+		"PATCH /api/settings":        a.apiSettingsPatch,
+		"GET /api/update":            a.apiUpdate,
+		"POST /api/update/check":     a.apiUpdateCheck,
+		"POST /api/update/apply":     a.apiUpdateApply,
+		"POST /api/update/skip":      a.apiUpdateSkip,
+		"POST /api/update/snooze":    a.apiUpdateSnooze,
+		"GET /api/updates":           a.apiUpdates,
+		"POST /api/updates/check":    a.apiUpdatesCheck,
+		"POST /api/updates/apply":    a.apiUpdatesApply,
+		"POST /api/updates/rollback": a.apiUpdatesRollback,
+		"POST /api/updates/skip":     a.apiUpdatesSkip,
+		"POST /api/updates/snooze":   a.apiUpdatesSnooze,
+
 		"GET /api/live":           a.apiLive,
 		"GET /api/quota":          a.apiQuota,
 		"POST /api/quota/refresh": a.apiQuotaRefresh,
@@ -349,6 +369,7 @@ func (a *App) apiShutdown(*http.Request) (any, error) {
 
 type settingsView struct {
 	UpdateCheck bool   `json:"update_check"`
+	RulesAuto   bool   `json:"rules_auto"` // 规则集自动静默更新
 	Autostart   bool   `json:"autostart"`
 	UsageRecord bool   `json:"usage_record"` // 记用量
 	UsageSites  bool   `json:"usage_sites"`  // 记到主域名；关掉只记到服务
@@ -372,7 +393,7 @@ func (a *App) settingsView() settingsView {
 	if !ok {
 		thm = ""
 	}
-	return settingsView{UpdateCheck: !s.UpdateCheckOff, Autostart: autostartOn(a.paths), Port: a.port,
+	return settingsView{UpdateCheck: !s.UpdateCheckOff, RulesAuto: s.RulesAuto, Autostart: autostartOn(a.paths), Port: a.port,
 		UsageRecord: !s.UsageOff, UsageSites: !s.UsageHideSites, UsageDays: days, Palette: pal, Theme: thm}
 }
 
@@ -398,6 +419,7 @@ func (p *patchString) UnmarshalJSON(b []byte) error {
 func (a *App) apiSettingsPatch(r *http.Request) (any, error) {
 	var in struct {
 		UpdateCheck *bool       `json:"update_check"`
+		RulesAuto   *bool       `json:"rules_auto"`
 		Autostart   *bool       `json:"autostart"`
 		UsageRecord *bool       `json:"usage_record"`
 		UsageSites  *bool       `json:"usage_sites"`
@@ -439,6 +461,9 @@ func (a *App) apiSettingsPatch(r *http.Request) (any, error) {
 	err := a.settings.Update(func(s *Settings) {
 		if in.UpdateCheck != nil {
 			s.UpdateCheckOff = !*in.UpdateCheck
+		}
+		if in.RulesAuto != nil {
+			s.RulesAuto = *in.RulesAuto
 		}
 		if in.UsageRecord != nil {
 			s.UsageOff = !*in.UsageRecord
@@ -579,5 +604,5 @@ func (a *App) run(ctx context.Context) error {
 
 // jobs：后台一直跑的活
 func (a *App) jobs() []func(context.Context) {
-	return []func(context.Context){a.updater.loop, a.collector.loop, a.quota.loop, a.switcher.loop}
+	return []func(context.Context){a.updateLoop, a.kernelUp.recoverLoop, a.collector.loop, a.quota.loop, a.switcher.loop}
 }

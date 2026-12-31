@@ -94,16 +94,22 @@ kit help                       全部命令
 | `kit_import` | `POST /api/import` | 导入订阅或节点 | `text` `replace`? |
 | `kit_changes` | `GET /api/changes` | 看配置改过什么 |  |
 | `kit_undo` | `POST /api/undo` | 撤销最近一次改配置 |  |
-| `kit_update_check` | `GET /api/update` | 看有没有新版 |  |
+| `kit_updates` | `GET /api/updates` | 更新中心：四样东西的版本 |  |
+| `kit_updates_check` | `POST /api/updates/check` | 马上查一次新版 |  |
+| `kit_updates_apply` | `POST /api/updates/apply` | 更新其中一样 | `component` `version`? |
+| `kit_updates_rollback` | `POST /api/updates/rollback` | 退回上一版 | `component` |
+| `kit_update_check` | `GET /api/update` | 只看套件自己有没有新版 |  |
 | `kit_update_apply` | `POST /api/update/apply` | 更新套件 |  |
 | — | `POST /api/quota/refresh` | 马上问一次剩余流量 |  |
 | — | `DELETE /api/usage` | 清除用量记录 | `before`? |
 | — | `GET /api/live` | 此刻的网速和在用流量的服务 |  |
-| — | `POST /api/update/check` | 马上查一次新版 |  |
+| — | `POST /api/updates/skip` | 跳过某一样的这一版 | `component` `version`? |
+| — | `POST /api/updates/snooze` | 过几天再提醒某一样 | `component` `days`? |
+| — | `POST /api/update/check` | 马上查一次套件的新版 |  |
 | — | `POST /api/update/skip` | 跳过这一版 | `version` |
 | — | `POST /api/update/snooze` | 过几天再提醒 | `days`? |
 | — | `GET /api/settings` | 助手自己的设置 |  |
-| — | `PATCH /api/settings` | 改助手自己的设置 | `update_check`? `autostart`? `usage_record`? `usage_sites`? `usage_days`? `palette`? `theme`? |
+| — | `PATCH /api/settings` | 改助手自己的设置 | `update_check`? `rules_auto`? `autostart`? `usage_record`? `usage_sites`? `usage_days`? `palette`? `theme`? |
 | — | `GET /api/panel` | 进阶面板 zashboard 的免密地址 |  |
 | — | `GET /api/agent` | 接入方法要用的几个路径 |  |
 | — | `GET /api/openapi.json` | 这份说明的 OpenAPI 版 |  |

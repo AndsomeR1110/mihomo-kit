@@ -14,6 +14,11 @@ type Settings struct {
 	UpdateCheckOff    bool      `json:"update_check_off"`              // true = 不自动查新版
 	UpdateSkip        string    `json:"update_skip,omitempty"`         // 用户说「跳过这一版」的版本号
 	UpdateSnooze      time.Time `json:"update_snooze,omitempty"`       // 「稍后再说」到什么时候
+	KernelSkip        string    `json:"kernel_skip,omitempty"`         // 内核：跳过的版本
+	KernelSnooze      time.Time `json:"kernel_snooze,omitempty"`       // 内核：稍后再说
+	PanelSkip         string    `json:"panel_skip,omitempty"`          // 网页面板：跳过的版本
+	PanelSnooze       time.Time `json:"panel_snooze,omitempty"`        // 网页面板：稍后再说
+	RulesAuto         bool      `json:"rules_auto,omitempty"`          // 规则集自动静默更新
 	UsageOff          bool      `json:"usage_off,omitempty"`           // true = 不记用量
 	UsageHideSites    bool      `json:"usage_hide_sites,omitempty"`    // true = 只记到服务，不记主域名
 	UsageDays         int       `json:"usage_days,omitempty"`          // 明细留多少天，0 = 90

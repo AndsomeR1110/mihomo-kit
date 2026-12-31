@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,9 +27,12 @@ type applyJob struct {
 	To     string   `json:"to"`
 	Stage  string   `json:"stage"`
 	Backup string   `json:"backup"`
-	PID    int      `json:"pid"`   // 换装进程
-	Files  []string `json:"files"` // 要换的（相对套件目录，/ 分隔）
-	Ready  bool     `json:"ready"` // 旧文件已经全部备份好、可以开始换了；这时 Files 里备份没有的就是新增的
+	PID    int      `json:"pid"`              // 换装进程
+	Files  []string `json:"files"`            // 要换的（相对套件目录，/ 分隔）
+	Kind   string   `json:"kind,omitempty"`   // rollback = 退回上一版
+	Raw    bool     `json:"raw,omitempty"`    // 暂存目录里就是装好以后的样子（退回用的备份），不用再按安装包的规则对
+	Remove []string `json:"remove,omitempty"` // 换完要去掉的（那次更新新增的文件）
+	Ready  bool     `json:"ready"`            // 旧文件已经全部备份好、可以开始换了；这时 Files 里备份没有的就是新增的
 }
 
 // ApplyRecord：上一次更新的结果，给网页、托盘看
@@ -39,29 +43,32 @@ type ApplyRecord struct {
 	Error string    `json:"error,omitempty"`
 	Note  string    `json:"note,omitempty"`
 	At    time.Time `json:"at"`
+
+	Kind         string `json:"kind,omitempty"`          // update / rollback
+	RolledBack   bool   `json:"rolled_back,omitempty"`   // 没成功，已经自动换回原来的
+	NeedsRestore bool   `json:"needs_restore,omitempty"` // 没成功，也没能自动换回来：要用户点一下「恢复」
+	Backup       string `json:"backup,omitempty"`        // 恢复时用哪份备份（backup/ 下的目录名）
 }
 
 func applyRecordFile(p Paths) string { return filepath.Join(p.Data(), "last-update.json") }
 func journalFile(p Paths) string     { return filepath.Join(p.UpdateDir(), "journal.json") }
 
-func readApplyRecord(p Paths) *ApplyRecord {
-	var r ApplyRecord
-	if readJSONFile(applyRecordFile(p), &r) != nil {
-		return nil
-	}
-	return &r
-}
+func readApplyRecord(p Paths) *ApplyRecord { return readRecord(applyRecordFile(p)) }
 
 // startApply 试跑新程序、写好任务单、启动换装进程
 func startApply(p Paths, stage, from, to string) error {
-	files, err := stagedFiles(stage)
+	return startJob(p, applyJob{From: from, To: to, Stage: stage})
+}
+
+func startJob(p Paths, job applyJob) error {
+	files, err := stagedFiles(job.Stage)
 	if err != nil {
 		return err
 	}
-	if err := trialRun(stage, to); err != nil {
+	if err := trialRun(job.Stage, job.To, job.Raw); err != nil {
 		return err
 	}
-	job := applyJob{From: from, To: to, Stage: stage, Files: files, Backup: p.join("backup", "update-"+from)}
+	job.Files, job.Backup = files, p.join("backup", "update-"+job.From)
 	runner := filepath.Join(p.UpdateDir(), "updater"+exeSuffix())
 	if err := copyFile(p.DaemonExe(), runner, 0o755); err != nil {
 		// 开发时不是从 bin/ 里跑的：用正在运行的这个
@@ -80,9 +87,9 @@ func startApply(p Paths, stage, from, to string) error {
 }
 
 // trialRun：新程序先在暂存目录里跑一下，跑不起来（系统不支持、被杀毒拦了）就不换
-func trialRun(stage, to string) error {
+func trialRun(stage, to string, raw bool) error {
 	name := "bin/kit" + map[string]string{"windows": ".exe"}[runtime.GOOS]
-	if runtime.GOOS != "windows" {
+	if runtime.GOOS != "windows" && !raw {
 		name = "bin/kit-" + runtime.GOOS + "-" + runtime.GOARCH
 	}
 	exe := filepath.Join(stage, filepath.FromSlash(name))
@@ -134,8 +141,9 @@ func runApply(p Paths) error {
 			err = fmt.Errorf("新版助手没有正常起来：%w", err)
 		}
 	}
-	rec := ApplyRecord{From: job.From, To: job.To, OK: err == nil, At: time.Now()}
+	rec := ApplyRecord{Kind: job.Kind, From: job.From, To: job.To, OK: err == nil, At: time.Now()}
 	if err != nil {
+		rec.RolledBack = true
 		log.Printf("%v，退回 %s", err, job.From)
 		rec.Error = err.Error()
 		stopDaemon(p)
@@ -183,8 +191,12 @@ func swapIn(p Paths, job *applyJob) error {
 	// 先把要换的旧文件全部备份好，再动第一个文件
 	type step struct{ src, dst string }
 	var steps []step
+	var added []string
 	for _, rel := range orderFiles(job.Files) {
 		dst, rule := packageRule(rel, runtime.GOOS, runtime.GOARCH)
+		if job.Raw {
+			dst, rule = rel, ruleReplace
+		}
 		if rule == ruleSkip {
 			continue
 		}
@@ -199,8 +211,24 @@ func swapIn(p Paths, job *applyJob) error {
 			if err := copyFile(target, filepath.Join(job.Backup, filepath.FromSlash(dst)), fi.Mode().Perm()); err != nil {
 				return fmt.Errorf("备份 %s：%w", dst, err)
 			}
+		} else {
+			added = append(added, dst)
 		}
 		steps = append(steps, step{filepath.Join(job.Stage, filepath.FromSlash(rel)), dst})
+	}
+	for _, rel := range job.Remove {
+		target := p.join(filepath.FromSlash(rel))
+		if fi, err := os.Lstat(target); err == nil && fi.Mode().IsRegular() {
+			if err := copyFile(target, filepath.Join(job.Backup, filepath.FromSlash(rel)), fi.Mode().Perm()); err != nil {
+				return fmt.Errorf("备份 %s：%w", rel, err)
+			}
+		}
+	}
+	if err := os.MkdirAll(job.Backup, 0o755); err != nil {
+		return err
+	}
+	if err := writeJSONFile(filepath.Join(job.Backup, backupList), added); err != nil {
+		return err
 	}
 	job.Files, job.Ready = nil, true
 	for _, s := range steps {
@@ -222,6 +250,11 @@ func swapIn(p Paths, job *applyJob) error {
 			return fmt.Errorf("换 %s：%w", s.dst, err)
 		}
 	}
+	for _, rel := range job.Remove {
+		if err := os.Remove(p.join(filepath.FromSlash(rel))); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			log.Printf("去掉 %s：%v", rel, err) // 留着也不影响使用
+		}
+	}
 	return nil
 }
 
@@ -230,7 +263,7 @@ func swapBack(p Paths, job *applyJob) error {
 		return nil // 还没开始换
 	}
 	var errs []error
-	for _, rel := range job.Files {
+	for _, rel := range append(append([]string{}, job.Files...), job.Remove...) {
 		dst := p.join(filepath.FromSlash(rel))
 		old := filepath.Join(job.Backup, filepath.FromSlash(rel))
 		fi, err := os.Stat(old)
@@ -328,6 +361,10 @@ func replaceFile(src, dst string, perm os.FileMode) error {
 		os.Remove(tmp)
 		return err
 	}
+	return renameOver(tmp, dst)
+}
+
+func renameOver(tmp, dst string) error {
 	var err error
 	for i := 0; i < 20; i++ {
 		if err = os.Rename(tmp, dst); err == nil {
@@ -365,4 +402,79 @@ func hashFile(name string) (sum string, size int64, err error) {
 	h := sha256.New()
 	size, err = io.Copy(h, f)
 	return hex.EncodeToString(h.Sum(nil)), size, err
+}
+
+// ---------- 套件退回上一版 ----------
+
+// previousKitDir：上次更新时换下来的旧文件（backup/update-<版本>），版本要比现在旧
+func previousKitDir(p Paths, cur string) (dir, version string) {
+	dirs, _ := filepath.Glob(filepath.Join(p.Backup(), "update-*"))
+	for _, d := range dirs {
+		v := strings.TrimPrefix(filepath.Base(d), "update-")
+		_, known := parseVersion(v)
+		_, noExe := os.Stat(filepath.Join(d, "bin", filepath.Base(p.DaemonExe())))
+		if known && v != cur && noExe == nil && strings.TrimSpace(strings.TrimPrefix(readText(filepath.Join(d, "VERSION")), "\ufeff")) == v {
+			if version == "" || newer(v, version) {
+				dir, version = d, v
+			}
+		}
+	}
+	return
+}
+
+func previousKit(p Paths, cur string) string {
+	_, v := previousKitDir(p, cur)
+	return v
+}
+
+// Rollback 把套件换回上次更新前的版本：走的是和更新一样的换装流程，换回去起不来也会再换回来
+func (u *Updater) Rollback() error {
+	p := u.app.paths
+	dir, v := previousKitDir(p, u.app.version)
+	if v == "" {
+		return fail(http.StatusConflict, "no_backup", "没有留着的上一版套件")
+	}
+	if err := u.app.gate.take(compKit); err != nil {
+		return err
+	}
+	u.set("applying", 100, nil)
+	go func() {
+		defer u.app.gate.free(compKit)
+		err := func() error {
+			if err := freshDir(p.UpdateDir()); err != nil {
+				return err
+			}
+			stage := filepath.Join(p.UpdateDir(), "stage")
+			if err := copyTree(dir, stage); err != nil {
+				return err
+			}
+			_ = os.Remove(filepath.Join(stage, backupList))
+			job := applyJob{Kind: "rollback", From: u.app.version, To: v, Stage: stage, Raw: true, Remove: addedFiles(dir)}
+			if err := startJob(p, job); err != nil {
+				return err
+			}
+			_ = u.app.settings.Update(func(s *Settings) { s.UpdateSkip = u.app.version })
+			time.Sleep(time.Minute)
+			return errors.New("换装程序没有启动")
+		}()
+		log.Printf("套件退回 %s 没成功：%v", v, err)
+		u.set("idle", 0, fmt.Errorf("没有退回，现在的版本没动：%w", err))
+	}()
+	return nil
+}
+
+// backupList：备份目录里的清单，记着那次更新新增了哪些文件，退回时一起去掉。
+// 1.2.0 的助手换装时还不写它，那就只换回旧文件，多出来的留着，不影响使用
+const backupList = "added.json"
+
+func addedFiles(dir string) []string {
+	var list []string
+	_ = readJSONFile(filepath.Join(dir, backupList), &list)
+	var out []string
+	for _, f := range list {
+		if filepath.IsLocal(filepath.FromSlash(f)) && !strings.Contains(f, `\`) && !strings.HasPrefix(f, "config/") && !strings.HasPrefix(f, "data/") {
+			out = append(out, f)
+		}
+	}
+	return out
 }

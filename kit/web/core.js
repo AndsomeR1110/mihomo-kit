@@ -43,9 +43,9 @@ export const token = {
 };
 // 从托盘或 kit 命令打开时，地址里带着一张用一次就作废的票据，换成钥匙后立刻从地址栏抹掉
 export async function signIn() {
-  const m = location.hash.match(/^#t=([0-9a-f]+)$/);
+  const m = location.hash.match(/^#t=([0-9a-f]+)(?:&go=([a-z]+))?$/); // go：换好钥匙后直接到哪一页
   if (!m) return;
-  history.replaceState(null, '', '#/');
+  history.replaceState(null, '', '#/' + (m[2] || ''));
   const r = await fetch('/api/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ticket: m[1] }) });
   if (r.ok) token.set((await r.json()).token);
 }

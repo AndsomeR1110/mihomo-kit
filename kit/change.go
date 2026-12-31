@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/url"
@@ -55,9 +56,17 @@ func (c *Changer) check(text string) error {
 		return err
 	}
 	defer os.Remove(file)
+	if err := testConfig(c.paths.Kernel(), c.paths.Config(), file); err != nil {
+		return fail(http.StatusUnprocessableEntity, "bad_config", "内核不认这样改出来的配置，没有生效：%v", err)
+	}
+	return nil
+}
+
+// testConfig 用 bin 这个内核检查一份配置（mihomo -t）；不行就返回它说的原因
+func testConfig(bin, dir, file string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, c.paths.Kernel(), "-t", "-d", c.paths.Config(), "-f", file)
+	cmd := exec.CommandContext(ctx, bin, "-t", "-d", dir, "-f", file)
 	hideWindow(cmd)
 	out, err := cmd.CombinedOutput()
 	if err == nil && strings.Contains(string(out), "test is successful") {
@@ -75,7 +84,10 @@ func (c *Changer) check(text string) error {
 			why = why[len(why)-300:]
 		}
 	}
-	return fail(http.StatusUnprocessableEntity, "bad_config", "内核不认这样改出来的配置，没有生效：%s", hideLinks(why))
+	if why == "" {
+		why = fmt.Sprint(err)
+	}
+	return errors.New(hideLinks(why))
 }
 
 // write 写回 config.yaml，权限和原来一样

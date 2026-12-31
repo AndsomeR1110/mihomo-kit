@@ -32,6 +32,23 @@ type Manifest struct {
 	File    string `json:"file"`
 	Size    int64  `json:"size"`
 	SHA256  string `json:"sha256"`
+
+	Kernel *KernelRelease `json:"kernel,omitempty"` // 推荐的 mihomo 内核。1.2.0 及更早的助手不认识这一项，会直接忽略
+}
+
+// KernelRelease：一个内核版本，以及各系统该下载哪个文件
+type KernelRelease struct {
+	Version string                 `json:"version"` // 不带 v
+	Date    string                 `json:"date,omitempty"`
+	Notes   string                 `json:"notes,omitempty"`
+	Assets  map[string]KernelAsset `json:"assets"` // 键：windows-amd64、darwin-arm64……
+}
+
+type KernelAsset struct {
+	File      string `json:"file"`
+	Size      int64  `json:"size,omitempty"`
+	SHA256    string `json:"sha256"`               // 压缩包的
+	BinSHA256 string `json:"bin_sha256,omitempty"` // 解开以后程序本身的
 }
 
 type envelope struct {
@@ -72,7 +89,55 @@ func openManifest(pub string, data []byte) (*Manifest, error) {
 		!regexp.MustCompile(`^[A-Za-z0-9._-]+\.zip$`).MatchString(m.File) {
 		return nil, errors.New("更新说明内容不完整")
 	}
+	if m.Kernel != nil && !m.Kernel.valid() { // 内核这一项写坏了不影响套件自己更新
+		m.Kernel = nil
+	}
 	return &m, nil
+}
+
+var (
+	hexSum     = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+	kernelFile = regexp.MustCompile(`^mihomo-[A-Za-z0-9._-]+\.(zip|gz)$`)
+)
+
+func (r *KernelRelease) valid() bool {
+	if _, ok := parseVersion(r.Version); !ok || len(r.Assets) == 0 {
+		return false
+	}
+	for _, a := range r.Assets {
+		if !a.valid() {
+			return false
+		}
+	}
+	return true
+}
+
+func (a KernelAsset) valid() bool {
+	return kernelFile.MatchString(a.File) && a.Size >= 0 && hexSum.MatchString(a.SHA256) && (a.BinSHA256 == "" || hexSum.MatchString(a.BinSHA256))
+}
+
+// pinnedKernel：发布时把 scripts/trusted-assets.sha256 里固定的那一版内核写进更新说明，作为推荐版本
+func pinnedKernel(version, pins string) (*KernelRelease, error) {
+	sums := map[string]string{}
+	for _, l := range strings.Split(pins, "\n") {
+		if f := strings.Fields(l); len(f) == 2 && hexSum.MatchString(f[0]) {
+			sums[f[1]] = strings.ToLower(f[0])
+		}
+	}
+	version = strings.TrimPrefix(version, "v")
+	r := &KernelRelease{Version: version, Assets: map[string]KernelAsset{}}
+	for platform, ext := range map[string][2]string{"windows-amd64": {".zip", ".exe"}, "darwin-amd64": {".gz", ""}, "darwin-arm64": {".gz", ""}} {
+		file := "mihomo-" + platform + "-v" + version + ext[0]
+		a := KernelAsset{File: file, SHA256: sums[file], BinSHA256: sums["mihomo-"+platform+ext[1]]}
+		if a.SHA256 == "" || a.BinSHA256 == "" {
+			return nil, errors.New("摘要清单里缺 " + file)
+		}
+		r.Assets[platform] = a
+	}
+	if !r.valid() {
+		return nil, errors.New("内核版本或摘要写得不对")
+	}
+	return r, nil
 }
 
 func parseSeed(s string) ([]byte, error) {

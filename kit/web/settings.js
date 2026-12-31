@@ -1,13 +1,13 @@
 import { h, api, act, toast, toggle, live, refresh, hashQuery, currentRoute, isRoute, nextSub, isSub, onSubCleanup, providerDate, providerUpdateResult, ApiError } from './core.js';
 import { lookPicker } from './theme.js';
 import { seg } from './charts.js';
-import { updateCard, lastUpdate, checkNow } from './update.js';
+import { drawUpdates } from './update.js';
 import { advanced } from './switch.js';
 import { openPanel } from './proxies.js';
 import { renderAgent } from './agent.js';
 import { writes, exclusive, onExternalWrite } from './ops.js';
 
-const TABS = [['general', '常规与外观'], ['kernel', '内核与规则集'], ['agent', 'Agent 与 MCP']];
+const TABS = [['general', '常规与外观'], ['updates', '更新中心'], ['kernel', '内核与规则集'], ['agent', 'Agent 与 MCP']];
 const setting = (title, text, control) => h('.setting', null, h('div', null, h('h3', null, title), text && h('p.quiet.small', null, text)), control);
 
 async function drawKernel(body, alive, scope) {
@@ -164,30 +164,20 @@ export async function settings(page, opts = {}) {
     if (!isRoute(rt) || !isSub(st)) return;
     const reqSeq = ++generalReqSeq;
     const isCurrent = () => isRoute(rt) && isSub(st) && reqSeq === generalReqSeq;
-    const result = await Promise.all([api('GET', '/api/settings'), api('GET', '/api/update'), api('GET', '/api/switch')])
+    const result = await Promise.all([api('GET', '/api/settings'), api('GET', '/api/switch')])
       .catch((err) => { if (isCurrent()) throw err; });
     if (!isCurrent() || !result) return;
-    const [set, u, v] = result;
+    const [set, v] = result;
     const patch = (k) => (val) => api('PATCH', '/api/settings', { [k]: val });
-    const checked = u.checked_at ? '上次查新版：' + new Date(u.checked_at).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }) : '还没查过新版';
-    const reloadGeneral = () => drawGeneral(st);
     refresh(body, [
       h('section.card.gallery', null,
         h('header', null, h('h2', null, '外观与 8 套配色'), h('span.quiet.small', null, '仅影响当前浏览器')), lookPicker()),
-      updateCard({ ...u, showAll: true }, reloadGeneral),
       advanced(v),
       h('section.card', null,
         h('header', null, h('h2', null, '助手与进阶面板')),
         setting('随登录启动', '关掉后不影响上网，但不再提示更新、不再记流量', toggle(set.autostart, '随登录启动', patch('autostart'))),
         setting('进阶面板 zashboard', '查看完整规则集、连接详情与原生 mihomo 面板',
           h('button', { type: 'button', onclick: act(openPanel) }, '打开 zashboard'))),
-      h('section.card', null,
-        h('header', null, h('h2', null, '更新')),
-        setting('套件 ' + u.current, u.supported ? checked : '这是自己编译的开发版，不能自动更新',
-          u.supported && h('button', { type: 'button', onclick: act(async () => { await checkNow(); await reloadGeneral(); }) }, '查一下新版')),
-        setting('自动查新版', '一天两次，有新版就在托盘和首页提示，不会自己装', toggle(set.update_check, '自动查新版', patch('update_check'))),
-        u.error && !u.available && h('p.small.bad', null, u.error),
-        lastUpdate(u)),
       h('section.card', null,
         h('header', null, h('h2', null, '用量记录')),
         h('p.lede.quiet.small', null, '只存在这台电脑的 data/usage 里，不上传。记的是主域名（如 youtube.com），不记具体打开了哪个网页。'),
@@ -210,6 +200,8 @@ export async function settings(page, opts = {}) {
     try {
       if (tab === 'agent') {
         await renderAgent(body, alive);
+      } else if (tab === 'updates') {
+        await drawUpdates(body, alive, (ms, fn) => live(ms, fn, { rt, sub: st }));
       } else if (tab === 'kernel') {
         await drawKernel(body, alive, { rt, sub: st });
       } else {
@@ -219,11 +211,6 @@ export async function settings(page, opts = {}) {
           }
         }));
         await drawGeneral(st);
-        if (!alive()) return;
-        live(4000, async () => {
-          const u = await api('GET', '/api/update');
-          if (alive() && u.state !== 'idle') await drawGeneral(st);
-        }, { rt, sub: st });
       }
     } catch (e) {
       if (!alive()) return;
@@ -237,14 +224,15 @@ export async function settings(page, opts = {}) {
   const drawBar = () => {
     tabBar.replaceChildren(seg(TABS, tab, (k) => switchTab(k), '设置分组'));
     if (tab !== 'kernel') {
-      tabBar.append(h('span.quiet.small', null, tab === 'agent'
-        ? '通过自然语言、CLI 或 MCP 协议让 AI Agent 安全接管配置'
-        : '代理接管方式、助手运维、自动更新与外观配色'));
+      tabBar.append(h('span.quiet.small', null, {
+        agent: '通过自然语言、CLI 或 MCP 协议让 AI Agent 安全接管配置',
+        updates: '套件、内核、面板和规则集都在这里更新和退回，不用再跑命令',
+      }[tab] || '代理接管方式、助手运维与外观配色'));
     }
   };
 
   const showTab = (query, alias) => {
-    const requested = alias === 'agent' ? 'agent' : query.get('tab');
+    const requested = alias === 'agent' || alias === 'updates' ? alias : query.get('tab');
     const next = TABS.some(([key]) => key === requested) ? requested : 'general';
     if (next !== tab) return switchTab(next);
   };

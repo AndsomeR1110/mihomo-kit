@@ -634,3 +634,66 @@ func TestRealKernelImport(t *testing.T) {
 		return err == nil && len(regionNodes(all)["TW"]) == 1
 	})
 }
+
+// 真的把一个内核换成另一个：真下载、真解压、真 -t、真的由单独的进程停启和探活。
+// MIHOMO_BIN 是旧的，MIHOMO_BIN_NEW 是新的；系统服务用一个脚本代替（Windows 上真的服务见 .github/ci/kernel-update-smoke.ps1）
+func TestRealKernelSwap(t *testing.T) {
+	old, next := os.Getenv("MIHOMO_BIN"), os.Getenv("MIHOMO_BIN_NEW")
+	if old == "" || next == "" || runtime.GOOS == "windows" {
+		t.Skip("没设 MIHOMO_BIN 和 MIHOMO_BIN_NEW")
+	}
+	a := testApp(t)
+	p := a.paths
+	root := p.Root
+	write(t, root, "config/config.yaml", fmt.Sprintf("mixed-port: %d\nexternal-controller: 127.0.0.1:%d\nsecret: s\nmode: rule\nproxies: [{name: a, type: socks5, server: 127.0.0.1, port: 1}]\nproxy-groups: [{name: 默认出口, type: select, proxies: [a]}]\nrules: ['MATCH,默认出口']\n", freePort(t), freePort(t)))
+	svc := filepath.Join(root, "svc.sh")
+	write(t, root, "svc.sh", `#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+alive() { [ -f svc.pid ] && kill -0 "$(cat svc.pid)" 2>/dev/null; }
+case "$1" in
+  running) alive ;;
+  stop) alive && kill "$(cat svc.pid)"; i=0; while alive && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; ! alive ;;
+  start) alive || { nohup ./bin/mihomo -d ./config >core.log 2>&1 & echo $! > svc.pid; } ;;
+esac
+`)
+	_ = os.Chmod(svc, 0o755)
+	if out, err := exec.Command("go", "build", "-ldflags", "-X main.testService="+svc+" -X main.kernelSettle=1s", "-o", p.DaemonExe(), ".").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if err := copyFile(old, p.Kernel(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sys := scriptKernel(svc)
+	if err := sys.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sys.Stop() })
+	waitUntil(t, "旧内核", 20*time.Second, func() bool { return a.kernel.version() != "" })
+	from, to := trimV(a.kernel.version()), ""
+	if v, err := kernelVersionOf(next); err != nil {
+		t.Fatal(err)
+	} else {
+		to = v
+	}
+	srv := httptest.NewServer(http.FileServer(http.Dir(filepath.Join(root, "pkg"))))
+	t.Cleanup(srv.Close)
+	pkg := packCore(t, next)
+	write(t, root, "pkg/"+kernelAssetName(to), string(pkg))
+	k := a.kernelUp
+	k.fileURLs = func(_, f string) []string { return []string{srv.URL + "/" + f} }
+	k.service = func(Paths) kernelService { return sys }
+	k.upstream = &KernelRelease{Version: to, Assets: map[string]KernelAsset{kernelPlatform(): {File: kernelAssetName(to), Size: int64(len(pkg)), SHA256: sumOf(pkg)}}}
+	run := func(do func() error, want string) {
+		t.Helper()
+		if err := do(); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, "换完", 60*time.Second, func() bool { return k.component().State == "idle" })
+		v := k.component()
+		if v.Last == nil || !v.Last.OK || v.Current != want || trimV(a.kernel.version()) != want {
+			t.Fatalf("应该是 %s：%+v %+v，跑的是 %s\n%s", want, v, v.Last, a.kernel.version(), read(t, root, "logs/helper.log"))
+		}
+	}
+	run(func() error { return k.Apply("") }, to)
+	run(k.Rollback, from)
+}

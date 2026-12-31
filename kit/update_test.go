@@ -304,6 +304,27 @@ func TestUpdateEndToEnd(t *testing.T) {
 		t.Fatalf("接口钥匙被动过：%q", tok)
 	}
 
+	// 手动退回上一版，再更新回来
+	if out, err := run("rollback", "kit"); err != nil || !strings.Contains(out, "已退回到 1.0.0") {
+		t.Fatalf("退回：%v\n%s\n%s", err, out, log())
+	}
+	if read(t, root, "VERSION") != "1.0.0\n" || read(t, root, "scripts/a.ps1") != "old" || read(t, root, "config/dns/on.yaml") != "我改过" {
+		t.Fatal("没有退回成旧文件")
+	}
+	if _, err := os.Stat(filepath.Join(root, "scripts", "added.ps1")); err == nil {
+		t.Error("那次更新新增的文件应该一起去掉")
+	}
+	if e, err := findDaemon(p); err != nil || e.Version != "1.0.0" {
+		t.Fatalf("%+v %v", e, err)
+	}
+	if out, err := run("api", "GET", "/api/update"); err != nil || !strings.Contains(out, `"notify":false`) {
+		t.Fatalf("刚退回来的那一版不该又提示：%v %s", err, out)
+	}
+	if out, err := run("update"); err != nil || !strings.Contains(out, "已更新到 1.1.0") {
+		t.Fatalf("再更新：%v\n%s\n%s", err, out, log())
+	}
+	check("再更新后")
+
 	// 2. 装得上但起不来：自动退回
 	publish("1.2.0", "故意坏的", map[string]string{"scripts/a.ps1": "broken", "scripts/more.ps1": "x"})
 	out, err := run("update")

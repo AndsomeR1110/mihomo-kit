@@ -6,7 +6,7 @@ const out = path.resolve(process.argv[2] || 'shots'), chrome = process.argv[3] |
 const kit = path.join(__dirname, '../../kit'), web = path.join(kit, 'web');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
-const PAGES = fs.readFileSync(path.join(web, 'main.js'), 'utf8').match(/const PAGES = \[([\s\S]*?)\];/)[1].match(/\['([a-z]*)', '/g).map((s) => s.slice(2, -4));
+const PAGES = fs.readFileSync(path.join(web, 'main.js'), 'utf8').match(/const PAGES = \[([\s\S]*?)\];/)[1].match(/\['([a-z]*)', '/g).map((s) => s.slice(2, -4)).concat('updates');
 
 // 在页面里量：溢出的、被切掉的
 const MEASURE = `(() => {

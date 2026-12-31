@@ -295,7 +295,7 @@ export async function home(page, opts = {}) {
 
   const drawHeroAndGroups = async (isCurrent) => {
     const [u, v, g] = await Promise.all([
-      api('GET', '/api/update'),
+      api('GET', '/api/updates').catch(() => null),
       api('GET', '/api/switch'),
       api('GET', '/api/groups').catch(() => null),
     ]);
