@@ -107,15 +107,25 @@ function Install-Finish {
     return $any
 }
 
+# WScript.Shell 只认系统代码页里有的字：英文 Windows 上中文文件名存不了也读不出，所以一律经临时的英文名转一道
+function Get-LnkTarget([string]$Path) {
+    $tmp = Join-Path $env:TEMP ('kit-' + [guid]::NewGuid().ToString('N') + '.lnk')
+    try {
+        Copy-Item -LiteralPath $Path -Destination $tmp -Force
+        return [string](New-Object -ComObject WScript.Shell).CreateShortcut($tmp).TargetPath
+    } catch { return '' } finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+}
+
 function Install-User {
-    $wsh = New-Object -ComObject WScript.Shell
-    $s = $wsh.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Startup')) $TrayLnk))
+    Start-KitHelper
+    $tmp = Join-Path $env:TEMP ('kit-' + [guid]::NewGuid().ToString('N') + '.lnk')
+    $s = (New-Object -ComObject WScript.Shell).CreateShortcut($tmp)
     $s.TargetPath = $TrayExe
     $s.WorkingDirectory = Split-Path -Parent $TrayExe
     $s.IconLocation = (Join-Path $Root 'panel-icon.ico') + ',0'
-    $s.Description = '渡光托盘'
+    $s.Description = 'mihomo-kit'
     $s.Save()
-    Start-KitHelper
+    Move-Item -LiteralPath $tmp -Destination (Join-Path ([Environment]::GetFolderPath('Startup')) $TrayLnk) -Force
     if (Test-IsAdmin) { Start-Process -FilePath 'explorer.exe' -ArgumentList (Format-WindowsArgument $TrayExe) }
     else { Start-Process -FilePath $TrayExe -WorkingDirectory (Split-Path -Parent $TrayExe) }
 }
@@ -146,7 +156,6 @@ function Uninstall-Kit {
         if (-not $r.Ok) { $notes.Add("IPv6 设置没能还原：$($r.Why)") }
     }
     # 快捷方式：只删指向本目录的
-    $wsh = New-Object -ComObject WScript.Shell
     $dirs = @([Environment]::GetFolderPath('CommonDesktopDirectory'))
     foreach ($u in @(Get-ChildItem (Split-Path -Parent $env:PUBLIC) -Directory -Force -ErrorAction SilentlyContinue)) {
         $dirs += Join-Path $u.FullName 'Desktop'
@@ -155,7 +164,7 @@ function Uninstall-Kit {
     $dirs += [Environment]::GetFolderPath('Desktop')
     foreach ($d in ($dirs | Where-Object { $_ } | Select-Object -Unique)) {
         foreach ($f in @(Get-ChildItem -LiteralPath $d -Filter '*.lnk' -ErrorAction SilentlyContinue)) {
-            try { if ([string]$wsh.CreateShortcut($f.FullName).TargetPath -like "$Root\*") { Remove-Item -LiteralPath $f.FullName -Force } } catch { }
+            if ((Get-LnkTarget $f.FullName) -like "$Root\*") { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue }
         }
     }
     # 还占着文件的都请走
