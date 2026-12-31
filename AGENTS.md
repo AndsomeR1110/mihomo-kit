@@ -39,7 +39,7 @@ kit help                       全部命令
 ## 规矩
 
 1. **不读、不改、不外传 `config/private/`、`data/token` 的内容和订阅链接**。那是用户的节点凭据和接口钥匙。接口返回的配置里它们已经盖掉，不要想办法绕开。
-2. **会影响上网的事只在用户要求时做**：关代理、换出口、改配置、更新套件。做完一句话说清楚改了什么、怎么撤销。
+2. **会影响上网的事只在用户要求时做**：关代理、换出口、改配置、更新套件或内核（换内核会断网几秒，Windows 上还要用户点一次管理员确认）。做完一句话说清楚改了什么、怎么撤销。
 3. **先用专门的工具**，不够用再改配置：换国家用 `kit_exit`，某个服务或网站单独走用 `kit_route_*`。
 4. **改 `config.yaml` 一律走 `kit_config_edit`**（或 `POST /api/config`），不要直接写文件。它会先让内核检查、热加载、失败退回、记下来能撤销。`# >>> … >>>` 标记之间的内容由程序生成，不要手改。
 5. 返回 `region_down` 表示那个国家的节点现在都不通。先告诉用户，用户坚持再加 `force`。
@@ -124,7 +124,7 @@ kit help                       全部命令
 
 - 目录：`kit/`（助手，Go，只用标准库）、`scripts/`（Windows，PowerShell 5.1）、`macos/`（bash 3.2 + Swift）、`tray/`（Windows 托盘，C# 5）、`config/`（出厂配置）、`assets/`（配色和图标）。
 - 颜色只改 `assets/palette.json`，再跑 `python3 assets/palette.py`。
-- 检查：`cd kit && go vet . && go test ./...`；接真内核测：`MIHOMO_BIN=<内核> go test -run RealKernel .`；页面：`node .github/ci/helper-pages.js shots`。
+- 检查：`cd kit && go vet . && go test ./...`；接真内核测：`MIHOMO_BIN=<内核> go test -run RealKernel .`，再加 `MIHOMO_BIN_NEW=<新内核>` 会真的换一次内核；页面：`node .github/ci/helper-pages.js shots`。
 - 加接口要同时在 `kit/apidoc.go` 写说明，再跑 `KIT_WRITE_DOCS=1 go test -run DocsCoverRoutes .` 更新上面的表。
 - 任何节点、订阅链接、密钥都不能进仓库。
 - `VERSION` 一改并进 main，已安装的用户就会收到更新提示；发布步骤见 `docs/RELEASE.md`，没有用户同意不要动。
