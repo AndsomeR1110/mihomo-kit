@@ -92,6 +92,8 @@ function Install-Finish {
         if (-not (Test-AnyNodes)) { [void](Set-TunOff) }
     }
     $any = Test-AnyNodes
+    # 第一次打开渡光面板时出现新手引导（助手看完就删）
+    if ($fresh) { [IO.File]::WriteAllText((Join-Path $Root '.welcome'), '') }
 
     Step 3
     [void](Protect-PrivateRuntime)

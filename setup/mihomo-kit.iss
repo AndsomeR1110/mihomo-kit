@@ -141,17 +141,17 @@ end;
 
 procedure Inspect;
 var
-  Out, Text: String;
+  OutFile, Text: String;
   Code: Integer;
 begin
   ExtractTemporaryFile('inspect.ps1');
-  Out := ExpandConstant('{tmp}\inspect.txt');
-  DeleteFile(Out);
+  OutFile := ExpandConstant('{tmp}\inspect.txt');
+  DeleteFile(OutFile);
   SetArrayLength(Info, 0);
   Checks.Caption := '正在检查…';
   WizardForm.Refresh;
-  Exec(PowerShell, PSArgs(ExpandConstant('{tmp}\inspect.ps1'), '-Out "' + Out + '" -Root "' + RegisteredDir + '"'), '', SW_HIDE, ewWaitUntilTerminated, Code);
-  LoadStringsFromFile(Out, Info);
+  Exec(PowerShell, PSArgs(ExpandConstant('{tmp}\inspect.ps1'), '-Out "' + OutFile + '" -Root "' + RegisteredDir + '"'), '', SW_HIDE, ewWaitUntilTerminated, Code);
+  LoadStringsFromFile(OutFile, Info);
   Inspected := GetArrayLength(Info) > 0;
   KitDir := Value(Info, 'kit');
   KitVersion := Value(Info, 'version');

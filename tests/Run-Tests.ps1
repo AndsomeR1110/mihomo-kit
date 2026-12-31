@@ -2187,7 +2187,7 @@ public sealed class KitTrayTestOneShotHttp
                 $modelType.GetField('MoreExpanded').SetValue($cm, $true)
                 $modelType.GetField('DnsState').SetValue($cm, 'on')
                 $noop = [Action]{ }
-                foreach ($cb in 'OnToggleDns', 'OnRestart', 'OnOpenImport', 'OnOpenCustomNodes', 'OnOpenUpdates', 'OnOpenReport', 'OnExitApp', 'OnToggleUpdate', 'OnUpdateApply', 'OnOpenHome', 'OnUpdateSnooze', 'OnUpdateSkip') {
+                foreach ($cb in 'OnToggleDns', 'OnRestart', 'OnOpenImport', 'OnOpenCustomNodes', 'OnOpenUpdates', 'OnOpenRescue', 'OnOpenReport', 'OnExitApp', 'OnToggleUpdate', 'OnUpdateApply', 'OnOpenHome', 'OnUpdateSnooze', 'OnUpdateSkip') {
                     $popupType.GetField($cb).SetValue($pm, $noop)
                 }
                 $maxAllowed = 720 - [int][Math]::Round(16.0 * 168 / 96.0)

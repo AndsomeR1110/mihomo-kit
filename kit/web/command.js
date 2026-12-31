@@ -37,6 +37,7 @@ const NAV_COMMANDS = [
   ['#/traffic?tab=logs', '实时日志', '内核与助手运行日志', 'rizhi rz logs kernel helper'],
   ['#/settings?tab=general', '常规与外观', '代理方式、助手与配色', 'shezhi sz settings general'],
   ['#/updates', '更新中心', '套件、内核、面板与规则集的更新和退回', 'gengxin gx updates upgrade kernel rollback'],
+  ['#/rescue', '急救与体检', '一键诊断、修好代理、恢复直连、导出脱敏报告', 'jijiu jj tijian tj zhenduan xiufu rescue doctor checkup report help'],
   ['#/settings?tab=kernel', '内核与规则集', '局域网共享、重载、Fake-IP 与规则集', 'neihe nh kernel rule providers'],
   ['#/settings?tab=agent', 'Agent 与 MCP', 'AI 助手与 CLI 接入指南', 'agent mcp cli'],
 ];

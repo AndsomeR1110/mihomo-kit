@@ -25,6 +25,7 @@ type Settings struct {
 	Way               string    `json:"way,omitempty"`                 // 打开代理用哪种办法：空 = 全局接管（TUN），system = 只设系统代理
 	SystemProxy       bool      `json:"system_proxy,omitempty"`        // 系统代理是助手打开的
 	SystemProxyPaused bool      `json:"system_proxy_paused,omitempty"` // 内核停了，暂时关掉，等它回来
+	WelcomeDone       bool      `json:"welcome_done,omitempty"`        // 新手引导看完了
 	AutostartSet      bool      `json:"autostart_set"`                 // 登录自启已经按默认打开过一次，之后听用户的
 	Port              int       `json:"port,omitempty"`                // 网页和接口的端口，0 = 9098
 	Palette           string    `json:"palette,omitempty"`             // 外观配色 ID（默认 mist-atlas）

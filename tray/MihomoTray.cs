@@ -66,6 +66,7 @@ namespace MihomoTray
         public static readonly string DnsOverrideScript = Path.Combine(RootDir, @"scripts\dns-override.ps1");
         public static readonly string DnsSchemeDir = Path.Combine(RootDir, @"config\dns");
         public static readonly string ImportScript = Path.Combine(RootDir, @"scripts\import-subscription.ps1");
+        public static readonly string DoctorScript = Path.Combine(RootDir, @"scripts\doctor.ps1");
         public static readonly string UpdatePanelScript = Path.Combine(RootDir, @"scripts\update-panel.ps1");
         public static readonly string CustomNodeScript = Path.Combine(RootDir, @"scripts\custom-node.ps1");
         public static readonly string HelperCli = Path.Combine(RootDir, @"bin\kit.exe");
@@ -310,6 +311,7 @@ namespace MihomoTray
             menu.OnOpenImport = OpenImport;
             menu.OnOpenCustomNodes = OpenCustomNodes;
             menu.OnOpenUpdates = OpenUpdates;
+            menu.OnOpenRescue = OpenRescue;
             menu.OnOpenReport = OpenReport;
             menu.OnExitApp = ExitApp;
             menu.OnToggleUpdate = ToggleUpdateExpanded;
@@ -1546,6 +1548,13 @@ namespace MihomoTray
         {
             if (File.Exists(Config.HelperCli)) OpenHelperPage("updates");
             else RunScriptWindow(Config.UpdatePanelScript, null);
+        }
+
+        // 急救与体检也在助手的页面里；没装助手就跑命令行版的诊断
+        void OpenRescue()
+        {
+            if (File.Exists(Config.HelperCli)) OpenHelperPage("rescue");
+            else RunScriptWindow(Config.DoctorScript, null);
         }
 
         void OpenHelperPage(string page)
@@ -4348,7 +4357,7 @@ namespace MihomoTray
         // 回调动作
         public Action OnToggleProxy, OnToggleTun, OnToggleSysProxy, OnOpenHome, OnOpenPanel;
         public Action OnToggleMore, OnOpenNodes, OnBackToMain, OnToggleDns, OnRestart;
-        public Action OnOpenImport, OnOpenCustomNodes, OnOpenUpdates, OnOpenReport, OnExitApp;
+        public Action OnOpenImport, OnOpenCustomNodes, OnOpenUpdates, OnOpenRescue, OnOpenReport, OnExitApp;
         public Action OnToggleUpdate, OnUpdateApply, OnUpdateSnooze, OnUpdateSkip, OnMenuClosed;
         public Action<string> OnSetMode, OnPickGroup, OnTestGroup;
         public Action<string, string> OnSelectNode;
@@ -4807,6 +4816,8 @@ namespace MihomoTray
                 AddMoreItem("more-custom", "server", "自建节点", null, new Rectangle(mx, my, mw, S(MoreRowH)), model.ActionsEnabled, 0, false, false, OnOpenCustomNodes);
                 my += S(MoreRowH);
                 AddMoreItem("more-updates", "update", "更新中心", "套件、内核等", new Rectangle(mx, my, mw, S(MoreRowH)), true, 0, false, false, OnOpenUpdates);
+                my += S(MoreRowH);
+                AddMoreItem("more-rescue", "shield", "急救与体检", "一键修复", new Rectangle(mx, my, mw, S(MoreRowH)), true, 0, false, false, OnOpenRescue);
                 my += S(MoreRowH);
                 AddMoreItem("more-report", "report", "详细状态报告", null, new Rectangle(mx, my, mw, S(MoreRowH)), true, 0, false, false, OnOpenReport);
                 my += S(MoreRowH);

@@ -94,6 +94,13 @@ var endpoints = []endpoint{
 		{"text", "string", "要导入的内容", nil, true}, {"replace", "boolean", "替换现在的主订阅；默认是追加", nil, false}}},
 	{"GET", "/api/changes", "kit_changes", "看配置改过什么", "谁在什么时候改了什么，新的在前。", nil},
 	{"POST", "/api/undo", "kit_undo", "撤销最近一次改配置", "可以连着撤销多次。", nil},
+	{"GET", "/api/checkup", "kit_checkup", "体检", "从内核、配置、节点、系统代理到国内外网站看一遍，只看不动。上不了网时先用它。最长十几秒。", nil},
+	{"POST", "/api/rescue", "kit_rescue", "一键急救", "会断网或改变上网方式，用户要求时再用。Windows 上可能弹一次系统确认框。返回做了什么和重新体检的结果。", []param{
+		{"action", "string", "direct = 关掉代理先恢复直连；repair = 把没在运行或没反应的代理修好；restart = 重启内核", []string{"direct", "repair", "restart"}, true}}},
+	{"GET", "/api/report", "kit_report", "脱敏排查报告", "体检结果、状态和最近的警告，节点、网站、地址和密钥都已隐藏，可以发给别人看。", nil},
+	{"GET", "/api/egress", "", "经代理看出口在哪个国家、多少毫秒", "", nil},
+	{"GET", "/api/welcome", "", "新手引导该不该出现", "", nil},
+	{"POST", "/api/welcome/done", "", "新手引导看完了", "", nil},
 	{"GET", "/api/updates", "kit_updates", "更新中心：四样东西的版本", "套件、mihomo 内核、网页面板、规则集各自的当前版本、最新版本、更新说明、进度、上次结果和能退回到哪一版。", nil},
 	{"POST", "/api/updates/check", "kit_updates_check", "马上查一次新版", "四样一起查，只查不装。", nil},
 	{"POST", "/api/updates/apply", "kit_updates_apply", "更新其中一样", "更不更新由用户决定，用户明确说了再用。马上返回，进度看 kit_updates。换内核前会先检查配置，切换时断网几秒，Windows 会弹一次系统确认框；没起来会自动换回旧内核。", []param{

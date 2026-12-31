@@ -94,6 +94,9 @@ kit help                       全部命令
 | `kit_import` | `POST /api/import` | 导入订阅或节点 | `text` `replace`? |
 | `kit_changes` | `GET /api/changes` | 看配置改过什么 |  |
 | `kit_undo` | `POST /api/undo` | 撤销最近一次改配置 |  |
+| `kit_checkup` | `GET /api/checkup` | 体检 |  |
+| `kit_rescue` | `POST /api/rescue` | 一键急救 | `action` |
+| `kit_report` | `GET /api/report` | 脱敏排查报告 |  |
 | `kit_updates` | `GET /api/updates` | 更新中心：四样东西的版本 |  |
 | `kit_updates_check` | `POST /api/updates/check` | 马上查一次新版 |  |
 | `kit_updates_apply` | `POST /api/updates/apply` | 更新其中一样 | `component` `version`? |
@@ -103,6 +106,9 @@ kit help                       全部命令
 | — | `POST /api/quota/refresh` | 马上问一次剩余流量 |  |
 | — | `DELETE /api/usage` | 清除用量记录 | `before`? |
 | — | `GET /api/live` | 此刻的网速和在用流量的服务 |  |
+| — | `GET /api/egress` | 经代理看出口在哪个国家、多少毫秒 |  |
+| — | `GET /api/welcome` | 新手引导该不该出现 |  |
+| — | `POST /api/welcome/done` | 新手引导看完了 |  |
 | — | `POST /api/updates/skip` | 跳过某一样的这一版 | `component` `version`? |
 | — | `POST /api/updates/snooze` | 过几天再提醒某一样 | `component` `days`? |
 | — | `POST /api/update/check` | 马上查一次套件的新版 |  |

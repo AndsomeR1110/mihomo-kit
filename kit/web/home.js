@@ -4,6 +4,7 @@ import { icon, signal, setText, exitColor, paintStatus } from './ferry.js';
 import { go } from './switch.js';
 import { latency, delayOf, groupKind, testAll } from './proxies.js';
 import { updateBanner } from './update.js';
+import { welcome } from './welcome.js';
 import { msText } from './parse.js';
 import { setProxySwitch, selectGroup, testNodes, updateSubscriptions, onExternalWrite } from './ops.js';
 import { openCommand, openPicker } from './command.js';
@@ -242,6 +243,9 @@ function bentoTodayCard(u, link) {
 export async function home(page, opts = {}) {
   const rt = opts.rt ?? currentRoute();
   const alive = () => isRoute(rt);
+  const first = await api('GET', '/api/welcome').catch(() => null);
+  if (!alive()) return;
+  if (first?.show) return welcome(page, first, { alive, done: () => home(page, opts) });
   let readSeq = 0;
   let mutatingCount = 0;
   let mutGen = 0;

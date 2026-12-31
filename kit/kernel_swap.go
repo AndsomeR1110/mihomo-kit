@@ -410,3 +410,8 @@ func (k *KernelUpdater) recover(ctx context.Context, wait time.Duration) {
 	_ = writeJSONFile(kernelRecordFile(p), rec)
 	log.Printf("上次换内核没收好尾：%+v", rec)
 }
+
+// launchSwap 启动换内核的进程
+func launchSwap(p Paths, sum string) (func() error, error) {
+	return runPrivileged(p, "更换 mihomo 内核", "__kernel", sum)
+}
